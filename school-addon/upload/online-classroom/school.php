@@ -179,6 +179,12 @@ function cl_school_user(PDO $db, array $session, string $year): array
         ?? throw new ClassroomError(403, 'این حساب برای کلاس آنلاین مجوز فعال ندارد.');
 }
 
+function cl_is_super_admin(PDO $db, ?array $actor): bool
+{
+    return ($actor['role'] ?? null) === 'admin'
+        && cl_query($db,'SELECT role FROM admins WHERE id=? AND status=1',[$actor['id']])->fetchColumn() === 'super_admin';
+}
+
 function cl_is_staff(array $actor): bool
 {
     return $actor['role'] !== 'student';

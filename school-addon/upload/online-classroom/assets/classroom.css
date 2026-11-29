@@ -505,3 +505,16 @@ body:has(.board-card.expanded) { overflow: hidden; }
 .entry-lite ul { list-style: none; padding: 0; margin-block-end: 0; }
 .entry-lite li { border-block-start: 1px solid var(--edge); padding-block: .4rem; }
 .entry-lite li p { white-space: pre-wrap; }
+
+/* The default edition is temporary. Resources are an explicit, separate library. */
+.board-book-status { margin: 0; padding: .3rem .7rem; font-size: .8rem; color: var(--muted); border-bottom: 1px solid var(--edge); }
+.board-files #board-book-actions, .board-resource { flex: 1 0 100%; min-width: 0; }
+.board-resource { border-top: 1px solid var(--edge); }
+.board-resource p { margin: .45rem 0 .25rem; font-size: .82rem; }
+.book-form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: end; gap: .7rem; margin: 1rem 0; }
+.book-form label { min-width: 0; display: grid; gap: .25rem; }
+.book-form :is(input,select) { width: 100%; min-width: 0; box-sizing: border-box; }
+.book-wide { grid-column: 1 / -1; }
+.book-admin details { margin-top: 1rem; }
+.book-admin summary { cursor: pointer; }
+@media (max-width: 520px) { .book-form { grid-template-columns: 1fr; } }

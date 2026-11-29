@@ -727,18 +727,57 @@ try {
     submit($db,$site,'prepare-update');
     expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.31.zip'), 'upgrade the .30 site');
     $row = mpm_row($db,$slug);
-    expect(MPM_VERSION === '0.1.38' && $row['version'] === '0.4.31' && $row['state'] === 'disabled'
+    expect($row['version'] === '0.4.31' && $row['state'] === 'disabled'
         && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='recording' AND item=?",[$historicId])->fetchColumn() === $historicRecording
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup,
         'page delivery keeps the pairing, settings, ownership, lesson history and recorder intact');
+    submit($db,$site,'enable');
+    submit($db,$site,'prepare-update');
+    expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.32.zip'), 'upgrade the .31 site');
+    $row = mpm_row($db,$slug);
+    expect(MPM_VERSION === '0.1.39' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
+        && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
+        && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
+        && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup
+        && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='recording' AND item=?",[$historicId])->fetchColumn() === $historicRecording,
+        'catalog update keeps encrypted settings, private ownership, and recording/lesson history');
     mpm_write_settings($db,$dir,$row,$savedAttendance);
     unset($GLOBALS['MPM_CLI_SITE_PATH']);
     if ($previousScript === null) unset($_SERVER['SCRIPT_NAME']); else $_SERVER['SCRIPT_NAME'] = $previousScript;
     submit($db,$site,'enable');
     denied(fn()=>mpm_dispatch($db,$site,$slug,'job'));
     expect(http_response_code()===404, 'attendance recovery remains internal and is not a public job endpoint');
+    $db->exec('CREATE TABLE class_schedules (subject_name VARCHAR(100), academic_year VARCHAR(24))');
+    $_GET = ['view'=>'textbooks','year'=>'1405/1406','book'=>'7:religion'];
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    foreach ([['student_id'=>1],['admin_id'=>2],['admin_id'=>3]] as $unauthorized) {
+        $_SESSION = $unauthorized;
+        ob_start(); mpm_dispatch($db,$site,$slug,'page'); $bookDenial = ob_get_clean();
+        expect(http_response_code() === 403 && !str_contains($bookDenial,'name="pdf"'), 'only super-admin can edit future editions');
+    }
+    $_SESSION = ['admin_id'=>1]; http_response_code(200);
+    ob_start(); mpm_dispatch($db,$site,$slug,'page'); $bookForm = ob_get_clean();
+    expect(http_response_code() === 200 && str_contains($bookForm,'C741.pdf') && !str_contains($bookForm,$recordingKey),
+        'the manager can prepare next year and inspect the initial religion edition without secrets');
+    preg_match('/name="csrf" value="([a-f0-9]{64})"/',$bookForm,$bookToken);
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+    $_POST = ['csrf'=>'forged','op'=>'edition','year'=>'1405/1406','grade'=>'7','slug'=>'religion','name'=>'چاپ آزمون','code'=>'742',
+        'pdf'=>'https://chap.sch.ir/sites/default/files/1405-1406/moved.pdf'];
+    ob_start(); mpm_dispatch($db,$site,$slug,'page'); ob_end_clean();
+    expect(http_response_code() === 403, 'forged catalog submission rejected');
+    $_POST['csrf'] = $bookToken[1];
+    $_SERVER['HTTP_ORIGIN'] = 'https://unrelated.test';
+    ob_start(); mpm_dispatch($db,$site,$slug,'page'); ob_end_clean();
+    expect(http_response_code() === 403, 'cross-origin catalog submission rejected');
+    unset($_SERVER['HTTP_ORIGIN']); http_response_code(200);
+    ob_start(); mpm_dispatch($db,$site,$slug,'page'); ob_end_clean();
+    expect(http_response_code() === 303, 'authorized next-year catalog update redirects');
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    ob_start(); mpm_dispatch($db,$site,$slug,'page'); $updatedBook = ob_get_clean();
+    expect(str_contains($updatedBook,'moved.pdf') && str_contains($updatedBook,'742') && cl_current_year($db) === '1404/1405',
+        'new PDF and code persist without touching the academic year or timetable');
     $_GET = ['view'=>'recordings','class'=>22];
     foreach ([['student_id'=>1],['admin_id'=>2],['admin_id'=>3]] as $unauthorized) {
         $_SESSION = $unauthorized;

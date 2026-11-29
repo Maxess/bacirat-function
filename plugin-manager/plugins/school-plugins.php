@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-const MPM_VERSION = '0.1.38';
+const MPM_VERSION = '0.1.39';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -12,7 +12,7 @@ const MPM_CLASSROOM_PUPIL_TRIAL = '0.4.3';
 const MPM_REGISTRY = 'mtg_plugin_registry';
 const MPM_SITE = 'mtg_plugin_site';
 const MPM_MAX_ZIP = 4 * 1024 * 1024;
-const MPM_MAX_FILES = 33; // Reviewed payload files, excluding plugin.json.
+const MPM_MAX_FILES = 37; // Reviewed payload files, excluding plugin.json.
 const MPM_BELL_LABELS = [1=>'۱', 2=>'۲', 3=>'۳', 4=>'۴'];
 const MPM_CATALOG = [
     'school-classroom' => [
@@ -53,6 +53,7 @@ const MPM_CATALOG = [
         '0.4.29' => '7446afd57e77c1fef8207a95e7922b18c438f5a84457efd5abab1576b583a728',
         '0.4.30' => '2b738ae95ad220c09bd7769ad0a4d3591798afd9a144ff6de54ad80f76e29c76',
         '0.4.31' => '25a2a6fa017b0da5b659794200619659a2047c4cc425fd48629c0529ece64db1',
+        '0.4.32' => '147d3d3ef5af698aad4df10d29861521b69a006ed65447ae9a3e78f714288ed1',
     ],
 ];
 

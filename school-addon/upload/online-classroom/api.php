@@ -15,7 +15,7 @@ cl_json_reply(static function (): array {
     $isUpload = str_starts_with(strtolower((string)($_SERVER['CONTENT_TYPE'] ?? '')), 'multipart/form-data;');
     $body = $isUpload ? $_POST + ['action'=>'upload'] : cl_json_body(32768)[1];
     $action = is_array($body) ? ($body['action'] ?? null) : null;
-    if (!is_string($action) || ($isUpload && !in_array($action, ['upload','board-page','board-preview'], true))) {
+    if (!is_string($action) || ($isUpload && !in_array($action, ['upload','board-page','board-preview','book-accept'], true))) {
         throw new ClassroomError(400, 'عملیات شناخته نشد.');
     }
     if ($isUpload) $body['board'] = cl_id($body['board'] ?? null);
@@ -23,6 +23,7 @@ cl_json_reply(static function (): array {
     $year = cl_current_year($s->db);
     $actor = cl_school_user($s->db, $session, $year);
     $class = cl_classes($s->db, $year)[cl_id($body['class'] ?? null)] ?? throw new ClassroomError(403, 'این کلاس برای حساب تو در دسترس نیست.');
+    if ($action === 'book-import') return cl_book_import($s,$cfg,$class,$actor,$body);
     $rpc = static fn(string $method, string $room, array $data): array => cl_rpc($cfg, $room, $method, $data);
     return cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload) {
         $now = time();
@@ -137,6 +138,14 @@ cl_json_reply(static function (): array {
         if ($action === 'set-wake') return cl_set_wake($s, $lesson, $actor, $body);
         if ($action === 'set-quality') return cl_set_quality($s, $cfg, $class, $lesson, $actor, $body, $now);
         if ($action === 'set-access') return cl_set_access($s, $cfg, $lesson, $actor, $body, $now, $rpc);
+        if (in_array($action,['book-accept','book-hold','book-reject','book-retry'],true)) {
+            cl_require_board_control($lesson,$actor,$body,$now);
+            return cl_book_action($s,$class,$lesson,$body,$action,$isUpload ? cl_preview_upload($_FILES['preview'] ?? null) : null);
+        }
+        if (in_array($action,['resources','resource-save','resource-use','resource-remove'],true)) {
+            cl_require_board_control($lesson,$actor,$body,$now);
+            return cl_resource_action($s,$class,$lesson,$actor,$body,$action);
+        }
         if ($action === 'board-page' || ($isUpload && ($action === 'board-preview' || $action === 'upload'))) {
             cl_require_board_control($lesson, $actor, $body, $now);
             $preview = $isUpload ? cl_preview_upload($_FILES['preview'] ?? null) : null;

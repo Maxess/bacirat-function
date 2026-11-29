@@ -28,8 +28,9 @@ $refresh = cl_href($go + ['view'=>'lite']);
         <p>آخرین دریافت: <bdi dir="ltr"><?= cl_html(cl_tehran_clock($snapshot['at'])) ?></bdi> به وقت تهران</p>
         <?php if ($doc): ?>
             <p>صفحهٔ <?= cl_persian_digits((string)$snapshot['page']) ?> از فایل
-                <bdi><?= cl_html($doc['name']) ?></bdi> · <?= cl_persian_digits((string)ceil($doc['bytes']/1024)) ?> کیلوبایت ·
-                <a href="<?= cl_html(cl_lite_file_href($class['id'], $snapshot)) ?>">دریافت فایل اصلی</a>
+                <bdi><?= cl_html($doc['name']) ?></bdi>
+                <?php if (!cl_book_official($doc)): ?> · <?= cl_persian_digits((string)ceil($doc['bytes']/1024)) ?> کیلوبایت ·
+                <a href="<?= cl_html(cl_lite_file_href($class['id'], $snapshot)) ?>">دریافت فایل اصلی</a><?php endif; ?>
             </p>
         <?php endif; ?>
         <?php if ($paths === null): ?>

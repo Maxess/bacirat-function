@@ -65,4 +65,19 @@ if ($seed === 'record') {
         'protocol'=>CL_REC_PROTOCOL,'layout_capable'=>true,'live'=>true,'begin'=>$now-6,'deadline'=>$lesson['deadline'],'target'=>['title'=>'test','provider'=>'bale']]);
 }
 $s->put('lesson',$lesson['id'],$lesson);
+if ($seed === 'book') {
+    $class = cl_classes($db,cl_current_year($db))[22];
+    $manager = cl_school_user($db,['admin_id'=>1],$class['year']);
+    cl_book_import($s,$cfg,$class,$manager,['lesson'=>$lesson['id'],'epoch'=>$epoch,'sid'=>'PA_Manager'],
+        static function (array $edition, $fp, callable $needed): int {
+            if ($edition['code'] !== '705' || !$needed()) throw new RuntimeException('wrong planned edition');
+            fwrite($fp,file_get_contents('/fixture-book.pdf'));
+            // Size and end marker are representative of the official path; real PDF.js rendering is tested separately.
+            fseek($fp,34 * 1024 * 1024);
+            fwrite($fp,"%%EOF\n");
+            cl_book_validate_bytes($fp,$bytes = ftell($fp));
+            return $bytes;
+        });
+}
+if ($seed === 'finish') cl_close_lesson($s,$cfg,$lesson,$now,static fn()=>[]);
 echo json_encode(['lesson'=>$lesson['id'],'epoch'=>$epoch,'teacher'=>$lesson['teacher']], JSON_THROW_ON_ERROR);

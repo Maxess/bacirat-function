@@ -5,6 +5,7 @@ require_once __DIR__ . '/store.php';
 require_once __DIR__ . '/quality.php';
 require_once __DIR__ . '/recording.php';
 require_once __DIR__ . '/notifications.php';
+require_once __DIR__ . '/textbooks.php';
 
 const CL_SAMPLE_TTL = 11;
 const CL_SAMPLE_INTERVAL = 3;
@@ -316,6 +317,11 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
     // Record this generation before asking the SFU; a failed reply must not orphan it.
     ($ctx['write_runtime'])('scheduled-v2');
     $s->tx(static function () use ($s, $class, $lesson, $id) {
+        if (!cl_is_friday_test($lesson) && $s->get('activity',$id) === null) {
+            $state = cl_activity($s,$id);
+            $state['book'] = cl_book_for_slot($s,$class,$lesson['subject']);
+            $s->put('activity',$id,$state);
+        }
         $s->put('lesson', $id, $lesson);
         $s->put('active', (string)$class['id'], ['id'=>$id]);
     });
@@ -442,11 +448,18 @@ function cl_retire_transport(ClassroomStore $s, array $cfg, array $lesson, int $
 {
     $lesson['last_attempt'] = $now;
     $s->put('lesson', $lesson['id'], $lesson); // Keep access closed even if the RPC is not reachable.
+    $bookCleanupError = null;
+    if ($lesson['phase'] === 'closing') {
+        try { cl_book_close($s,$lesson); }
+        catch (ClassroomError $error) { $bookCleanupError = $error; }
+    }
     if ($lesson['room'] !== null && !$gone) {
         if (cl_room_class($cfg, $lesson['room']) !== $lesson['class_id']) throw new LogicException('Invalid owned room record');
         cl_delete_room($lesson['room'], $rpc);
     }
     if ($lesson['phase'] === 'closing') {
+        // Revoke media even when storage is unavailable; retain the cleanup journal for cron.
+        if ($bookCleanupError !== null) throw $bookCleanupError;
         cl_finish_lesson($s, $cfg, $lesson, $now);
         return null;
     }

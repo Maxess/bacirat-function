@@ -18,9 +18,9 @@ if ($mode !== 'after-response') {
         try {
             cl_class_lock($s, $cfg, (int)$id, static function () use ($s, $id, $cfg, $now, $rpc, $testOnly) {
                 $lesson = cl_active($s, (int)$id);
-                if ($lesson && (!$testOnly || cl_is_friday_test($lesson))
-                    && (cl_lesson_expired($cfg, $lesson, $now) || $lesson['phase'] === 'closing')) {
-                    cl_close_lesson($s, $cfg, $lesson, $now, $rpc);
+                if ($lesson && (!$testOnly || cl_is_friday_test($lesson))) {
+                    if (cl_lesson_expired($cfg,$lesson,$now) || $lesson['phase'] === 'closing') cl_close_lesson($s,$cfg,$lesson,$now,$rpc);
+                    elseif (!$testOnly) cl_book_tick($s,$lesson,cl_activity($s,$lesson['id']),$now);
                 }
             });
         } catch (ClassroomError $error) {

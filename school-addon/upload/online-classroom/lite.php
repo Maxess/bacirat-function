@@ -43,7 +43,7 @@ function cl_lite_payload(int $class, array $snapshot): array
     $preview = $snapshot['preview'];
     return ['lesson'=>$snapshot['lesson'],'epoch'=>$snapshot['epoch'],'subject'=>$snapshot['subject'],
         'clock'=>cl_tehran_clock($snapshot['at'], true), 'page'=>$snapshot['page'],
-        'doc'=>$doc === null ? null : ['name'=>$doc['name'],'href'=>cl_lite_file_href($class, $snapshot)],
+        'doc'=>$doc === null ? null : ['name'=>$doc['name']] + (cl_book_official($doc) ? [] : ['href'=>cl_lite_file_href($class,$snapshot)]),
         'preview'=>$preview === null ? null : ['href'=>cl_lite_preview_href($class, $snapshot),'width'=>$preview['width'],'height'=>$preview['height']],
         'paths'=>cl_lite_paths($snapshot['ink'], $snapshot['undone']),
         'chat'=>array_values(array_map(static fn($msg) => ['by'=>$msg['by'],'text'=>$msg['text']], $snapshot['chat']))];

@@ -28,9 +28,13 @@
         let aimPending = null, laserFrame, fastLaser = null, cursorTimer;
         const remoteCursor = el('board-remote-cursor');
         let library, pdfSession, rendering, imageLoad, imageFile, localOriginal;
-        let pageWait, previewKey, previewTransfer, allowOnlineRetry, singleRanges = false, rangeBytes = 0;
+        let pageWait, previewKey, previewTransfer, allowOnlineRetry;
         const encodedPages = new Map();
-        const rangesRead = new Map();
+        const newRanges = () => ({read:new Map(),bytes:0,single:false});
+        let activeRanges = newRanges();
+        const bookStatus = el('board-book-status'), resourcePanel = el('board-resources');
+        const lastPages = new Map();
+        let bookTask, bookNextAt = 0, resources = [], libraryBusy = false;
         const pdfChunk = 16 * 1024, pdfBatch = 16; // Multi-range cap matches content.php.
         const previewLimit = 96*1024, previewSide = 1440, rangeCacheLimit = 4*1024*1024;
         const staff = root.dataset.moderator === 'yes';
@@ -55,6 +59,9 @@
         function clearPDF() {
             const session = pdfSession;
             pdfSession = null;
+            stopPDF(session);
+        }
+        function stopPDF(session) {
             clearTimeout(session?.timer);
             session?.controller.abort();
             session?.task?.destroy().catch(() => {});
@@ -67,7 +74,7 @@
             cancelRender();
             documentVersion++;
             clearPDF(); clearImage();
-            if (!keepRanges) { rangesRead.clear(); rangeBytes = 0; singleRanges = false; previewTransfer = null; }
+            if (!keepRanges) { activeRanges = newRanges(); previewTransfer = null; }
         }
         function forgetLocalOriginal() {
             localOriginal?.task?.destroy().catch(() => {});
@@ -167,18 +174,19 @@
             };
             return run(0);
         }
-        function remember(a,b,bytes,signal) {
+        function remember(cache,a,b,bytes,signal) {
             const key = `${a}-${b}`;
-            if (signal.aborted || rangesRead.has(key) || bytes.length > rangeCacheLimit) return;
-            while (rangeBytes + bytes.length > rangeCacheLimit) {
-                const oldest = rangesRead.keys().next().value;
-                rangeBytes -= rangesRead.get(oldest).length;
-                rangesRead.delete(oldest);
+            if (signal.aborted || cache.read.has(key) || bytes.length > rangeCacheLimit) return;
+            while (cache.bytes + bytes.length > rangeCacheLimit) {
+                const oldest = cache.read.keys().next().value;
+                cache.bytes -= cache.read.get(oldest).length;
+                cache.read.delete(oldest);
             }
-            rangesRead.set(key,bytes.slice()); rangeBytes += bytes.length;
+            cache.read.set(key,bytes.slice()); cache.bytes += bytes.length;
         }
-        async function pdfBytes(source, length, signal, begin, end, allowWhole) {
-            const cached = rangesRead.get(`${begin}-${end}`);
+        async function pdfBytes(source, length, session, begin, end, allowWhole) {
+            const {controller:{signal}, cache} = session;
+            const cached = cache.read.get(`${begin}-${end}`);
             if (cached) return cached.slice(); // PDF.js may transfer ownership of the returned buffer.
             const ranged = !allowWhole || end - begin < length;
             const bytes = await retryTransfer(() => boardFetch(source,signal,ranged ? `bytes=${begin}-${end-1}` : null,async (response,read) => {
@@ -190,14 +198,14 @@
                 if (data.length !== expected) throw new TransferFailure('network');
                 return data;
             }),signal);
-            remember(begin,end,bytes,signal);
+            remember(cache,begin,end,bytes,signal);
             return bytes;
         }
         async function pdfParts(source, length, session, ranges) {
-            const {signal} = session.controller;
-            const retained = new Map(ranges.map(([a,b])=>[`${a}-${b}`,rangesRead.get(`${a}-${b}`)]));
+            const {controller:{signal}, cache} = session;
+            const retained = new Map(ranges.map(([a,b])=>[`${a}-${b}`,cache.read.get(`${a}-${b}`)]));
             const missing = ranges.filter(([a,b]) => !retained.get(`${a}-${b}`));
-            if (missing.length > 1 && !singleRanges) {
+            if (missing.length > 1 && !cache.single) {
                 try {
                     const chunks = await boardFetch(source,signal,'bytes=' + missing.map(([a,b]) => `${a}-${b-1}`).join(','),async (res,read) => {
                         if (![200,206,416].includes(res.status)) throw httpFailure(res.status);
@@ -220,7 +228,7 @@
                         if (at !== bytes.length) throw new TransferFailure('format');
                         return parts;
                     });
-                    missing.forEach(([a,b],i)=>remember(a,b,chunks[i],signal));
+                    missing.forEach(([a,b],i)=>remember(cache,a,b,chunks[i],signal));
                     // Assemble from the local results even if a large chunk evicts older cache entries.
                     return ranges.map(([a,b]) => {
                         const index = missing.findIndex(([x,y]) => x === a && y === b);
@@ -230,11 +238,11 @@
                     if (signal.aborted || error?.kind === 'access') throw error;
                     // Middleboxes and interrupted batches: only retry the needed
                     // spans as single requests, never a second whole-file transfer.
-                    singleRanges = true;
+                    cache.single = true;
                 }
             }
             const parts = [];
-            for (const [a,b] of ranges) parts.push(await pdfBytes(source,length,signal,a,b,false));
+            for (const [a,b] of ranges) parts.push(await pdfBytes(source,length,session,a,b,false));
             return parts;
         }
         async function openPDF(pdf, source, length, session) {
@@ -242,13 +250,13 @@
             const end = length > 128*1024 ? pdfChunk : length;
             // Don't start a full GET just to discover range support. Seed the worker with the
             // first range; a host that ignores Range can still supply one complete response.
-            const data = await pdfBytes(source,length,signal,0,end,true);
+            const data = await pdfBytes(source,length,session,0,end,!session.strict || end === length);
             if (signal.aborted) throw signal.reason;
             let input = {data};
             if (data.length < length) {
                 input = {range:new class extends pdf.PDFDataRangeTransport {
                     requestDataRange(begin,end) {
-                        if (pdfSession !== session || signal.aborted) return;
+                        if (signal.aborted) return;
                         session.queue.push([begin,end]);
                         session.timer ??= setTimeout(() => this.flush(),8);
                     }
@@ -264,7 +272,7 @@
                                 const parts = await pdfParts(source,length,session,group);
                                 if (!signal.aborted) group.forEach(([a],j) => this.onDataRange(a,parts[j]));
                             }
-                        }).catch(error => { if (session === pdfSession) documentFailed(error); });
+                        }).catch(error => { if (!signal.aborted) session.failed(error); });
                     }
                     abort() { session.controller.abort(); }
                 }(length,data,true)};
@@ -275,7 +283,8 @@
         function activePDF(pdf, doc, scope) {
             if (localOriginal?.id === doc.id && localOriginal.file) return localOriginal.file;
             if (!pdfSession) {
-                const session = pdfSession = {controller:new AbortController(),queue:[]};
+                const session = pdfSession = {controller:new AbortController(),queue:[],cache:activeRanges,
+                    strict:doc.source === 'official',failed:documentFailed};
                 session.promise = openPDF(pdf,documentURL(doc,scope),doc.bytes,session);
             }
             return pdfSession.promise;
@@ -897,13 +906,19 @@
             fileRetry.hidden = true; allowOnlineRetry = false;
             stage.classList.toggle('has-document', !!view.doc);
             if (originalLink) {
-                originalLink.hidden = !view.doc || !pageDelivery;
-                if (view.doc && pageDelivery) originalLink.href = documentURL(view.doc,scope);
+                originalLink.hidden = !view.doc || !pageDelivery || view.doc.source === 'official';
+                if (!originalLink.hidden) originalLink.href = documentURL(view.doc,scope);
                 else originalLink.removeAttribute('href');
             }
             if (!view.doc) return;
             const doc = view.doc;
+            const previewOnly = doc.source === 'official' && !controlsView();
             try {
+                if (previewOnly) {
+                    if (view.preview) return await loadPreview(view,scope,ticket);
+                    fileRetry.hidden = false;
+                    return; // Official originals are served only to the active presenter.
+                }
                 if (pageDelivery && !controlsView() && !originalOnly && 'preview' in view) {
                     if (view.preview) return await loadPreview(view,scope,ticket);
                     if (!waited) {
@@ -950,7 +965,7 @@
                 if (ticket !== renderVersion || err?.name === 'RenderingCancelledException') return;
                 // A complete but undecodable image (e.g. a browser without WebP)
                 // can use the legacy renderer. A broken link never triggers this.
-                if (!originalOnly && err?.kind === 'decode') return show(view,scope,true,true);
+                if (!previewOnly && !originalOnly && err?.kind === 'decode') return show(view,scope,true,true);
                 documentFailed(err);
             }
         }
@@ -994,6 +1009,107 @@
             el('page-number').disabled = el('page-go').disabled = !navigate || pages === 1;
             el('page-prev').disabled = !navigate || n <= 1;
             el('page-next').disabled = !navigate || n >= pages;
+            if (bookStatus) fileState(navigate);
+        }
+        const sameTransport = scope => transport && scope.lesson === transport.lesson && scope.epoch === transport.epoch && scope.sid === transport.sid;
+        const pendingBook = status => ['queued','fetching','staged'].includes(status);
+        function fileState(navigate) {
+            const b = data?.book;
+            const status = b?.status;
+            const year = b ? b.year.replace(/[0-9]/g,n=>'۰۱۲۳۴۵۶۷۸۹'[n]) : '';
+            let text = '';
+            if (status === 'queued' || status === 'fetching') text = `دریافت کتاب ${year}: ${b.name} · کلاس و فایل‌های دیگر آماده‌اند.`;
+            if (status === 'staged') text = `آماده‌سازی صفحهٔ اول: ${b.name}`;
+            if (status === 'failed' || status === 'unmapped') text = `کتاب ${year}: ${b.reason} از «فایل‌های کلاس» استفاده کن.`;
+            if (status === 'ready') text = `کتاب پیش‌فرض ${year}: ${b.name} · فقط برای این زنگ`;
+            bookStatus.hidden = !b || !text;
+            if (bookStatus.textContent !== text) bookStatus.textContent = text;
+            const hold = el('board-book-hold'), retryBook = el('board-book-retry'), save = el('board-resource-save');
+            hold.hidden = !pendingBook(status) || b.hold === true;
+            retryBook.hidden = !['failed','unmapped'].includes(status) || !b.retry;
+            el('board-book-actions').hidden = hold.hidden && retryBook.hidden;
+            hold.disabled = retryBook.disabled = !navigate;
+            resourcePanel.hidden = !b; // Friday practice is not a real class library.
+            save.hidden = !b || !data?.doc || !!data.doc.source || resources.some(row=>row.id === data.doc.id);
+            save.disabled = !navigate || libraryBusy;
+            const row = resources.find(row=>row.id === el('board-resource').value);
+            el('board-resource-use').disabled = !navigate || libraryBusy || !row;
+            el('board-resource-remove').hidden = !row?.remove;
+            el('board-resource-remove').disabled = !navigate || libraryBusy;
+        }
+        function resetFilePanel() {
+            stopPDF(bookTask?.pdf);
+            bookTask = null; bookNextAt = 0;
+            lastPages.clear();
+            if (resourcePanel) replaceResources([]);
+        }
+        function replaceResources(rows) {
+            resources = rows;
+            const select = el('board-resource'), previous = select.value;
+            const choice = (id,name) => { const opt = document.createElement('option'); opt.value = id; opt.textContent = name; return opt; };
+            select.replaceChildren(choice('', rows.length ? 'فایل را انتخاب کن' : 'هنوز فایلی ذخیره نشده'),...rows.map(row=>choice(row.id,row.name)));
+            select.value = rows.some(row=>row.id === previous) ? previous : '';
+        }
+        async function resourcesAction(action, doc) {
+            if (!canNavigate() || !data.book || libraryBusy) return;
+            const scope = transport;
+            libraryBusy = true; toolState();
+            try {
+                const reply = await options.send(action,doc ? {doc} : {});
+                if (sameTransport(scope) && controlsView() && Array.isArray(reply.resources)) replaceResources(reply.resources);
+            } catch (error) {
+                if (sameTransport(scope)) message(options.explain(error));
+            } finally { libraryBusy = false; toolState(); }
+        }
+        async function loadDefaultBook(view, scope) {
+            const book = view.book;
+            if (!bookStatus || !sameTransport(scope) || data !== view || !controlsView() || !options.canEdit() || !book || bookTask || performance.now() < bookNextAt) return;
+            if (book.status === 'queued') {
+                const task = bookTask = {};
+                let delay = 400;
+                try { await options.send('book-import',{}); }
+                catch { delay = 6000 + Math.random()*1800; } // One bounded transfer slot per school.
+                finally { if (bookTask === task) { bookTask = null; bookNextAt = performance.now()+delay; } }
+                return;
+            }
+            if (book.status !== 'staged' || !book.id) return;
+            const task = bookTask = {};
+            const current = () => bookTask === task && sameTransport(scope) && options.canEdit() && controlsView()
+                && data?.book?.id === book.id && data.book.status === 'staged';
+            let timer, preview, pages;
+            try {
+                try {
+                    if (!previewPublisher) throw new Error('Page preview unavailable');
+                    const pdf = await pdfLib();
+                    if (!current()) return;
+                    const controller = new AbortController();
+                    const failed = new Promise((_,reject) => {
+                        task.pdf = {controller,queue:[],cache:newRanges(),strict:true,failed:reject};
+                        timer = setTimeout(() => reject(new Error('Book preview timed out')),65000);
+                    });
+                    const first = async () => {
+                        const file = await openPDF(pdf,documentURL(book,{...scope,book:'1'}),book.bytes,task.pdf);
+                        if (!current()) return null;
+                        pages = file.numPages;
+                        return pages > 0 && pages <= 3000 ? pdfPreview(pdf,file,1,current,controller.signal) : null;
+                    };
+                    preview = await Promise.race([first(),failed]);
+                    if (!preview) throw new Error('Book preview unavailable');
+                } catch {
+                    if (current()) await options.send('book-reject',{book:book.id});
+                    return;
+                }
+                if (!current()) return;
+                cachePreview(book.id,1,preview);
+                // Honor a gesture or a file selection which hasn't reached PHP yet.
+                const hold = busy || pointer !== null || candidate || pending.length || writing || retry;
+                await options.send('book-accept',{book:book.id,pages,hold:hold ? '1' : '0'},null,preview);
+            } catch (error) {
+                if (current() && error.status !== 409) message(options.explain(error));
+            } finally {
+                clearTimeout(timer); stopPDF(task.pdf);
+                if (bookTask === task) { bookTask = null; bookNextAt = performance.now()+3000; }
+            }
         }
         function recover() {
             if (options.rasterOnly) message('ترتیب تاریخچهٔ تخته معتبر نیست.');
@@ -1076,7 +1192,8 @@
                 clearTimeout(cue.timer); cue.label.remove(); labels.delete(id);
             }
             showRemoteLaser(next.rev < targetRev ? null : next.laser, requestedAt);
-            if (rival) encodedPages.clear();
+            if (rival) { encodedPages.clear(); resetFilePanel(); }
+            if (wasNavigating && !controlsView()) resetFilePanel();
             if (rival || (localOriginal && next.rev >= localOriginal.rev && next.doc?.id !== localOriginal.id)) forgetLocalOriginal();
             if (reloadDoc || changedPreview) clearDocument();
             else if (changedPaper) { clearImage(); previewTransfer = null; }
@@ -1098,19 +1215,25 @@
             if (el('board-page-label').textContent !== caption) el('board-page-label').textContent = caption;
             el('board-footer').hidden = !caption;
             if (controlsView()) {
-                const stamp = next.docs.map(d => d.id).join(',');
+                if (next.doc) lastPages.set(next.doc.id,next.page);
+                const book = next.book?.doc;
+                const docs = book && !next.docs.some(d=>d.id === book.id) ? [...next.docs,book] : next.docs;
+                const stamp = docs.map(d => d.id).join(',');
                 const select = el('board-doc');
                 if (stamp !== docsKey) {
                     docsKey = stamp;
                     const blank = document.createElement('option'); blank.value=''; blank.textContent='تختهٔ خالی';
-                    select.replaceChildren(blank,...next.docs.map(d => {
-                        const opt = document.createElement('option'); opt.value=d.id; opt.textContent=d.name; return opt;
+                    select.replaceChildren(blank,...docs.map(d => {
+                        const opt = document.createElement('option'); opt.value=d.id;
+                        opt.textContent = d.source === 'official' ? `کتاب پیش‌فرض · ${d.name}` : d.name;
+                        return opt;
                     }));
                 }
                 select.value = next.doc?.id || '';
                 if (resetPage || document.activeElement !== el('page-number')) el('page-number').value = String(next.page);
             }
             toolState(); scheduleWrite();
+            if (next.book && next.navigate) queueMicrotask(() => { void loadDefaultBook(next,scope); });
             // A fast-forwarded archive must wait for the selected page, not capture
             // a blank canvas at the time when the live UI would still be loading it.
             return paperReady;
@@ -1118,7 +1241,7 @@
         function reset() {
             data = transport = null; zoomLevel = 1; framing = fullView;
             cancelAnimationFrame(viewFrame); viewFrame = undefined;
-            wipeInk(); clearDocument(); forgetLocalOriginal(); encodedPages.clear(); previewKey = null; fileRetry.hidden = true;
+            wipeInk(); clearDocument(); forgetLocalOriginal(); resetFilePanel(); encodedPages.clear(); previewKey = null; fileRetry.hidden = true;
             if (originalLink) { originalLink.hidden = true; originalLink.removeAttribute('href'); }
             stage.classList.remove('has-document');
             fit(1600,1000);
@@ -1168,6 +1291,7 @@
                 if (!canNavigate()) return;
                 files.hidden = !files.hidden;
                 toggle.setAttribute('aria-expanded', String(!files.hidden));
+                if (!files.hidden && resourcePanel) void resourcesAction('resources');
             });
         }
         function setTool(value) {
@@ -1495,7 +1619,24 @@
             el('page-prev').addEventListener('click',() => page(data?.doc?.id || null,data.page-1));
             el('page-next').addEventListener('click',() => page(data?.doc?.id || null,data.page+1));
             el('page-go').addEventListener('click',() => page(data?.doc?.id || null,Number(el('page-number').value)));
-            el('board-doc').addEventListener('change',e => page(e.target.value||null,1));
+            el('board-doc').addEventListener('change',e => page(e.target.value||null,lastPages.get(e.target.value)||1));
+            if (bookStatus) {
+                el('board-book-hold').addEventListener('click',() => act(() => options.send('book-hold',{}),true));
+                el('board-book-retry').addEventListener('click',() => act(() => options.send('book-retry',{}),true));
+                el('board-resource').addEventListener('change',toolState);
+                el('board-resource-use').addEventListener('click',() => {
+                    const doc = el('board-resource').value;
+                    if (doc) act(() => options.send('resource-use',{doc,board:data.rev}),true);
+                });
+                el('board-resource-save').addEventListener('click',() => {
+                    const doc = data?.doc;
+                    if (doc && !doc.source && window.confirm('این فایل در منابع خصوصی همین کلاس برای زنگ‌های بعد بماند؟')) void resourcesAction('resource-save',doc.id);
+                });
+                el('board-resource-remove').addEventListener('click',() => {
+                    const doc = el('board-resource').value;
+                    if (doc && window.confirm('این فایل از منابع زنگ‌های بعد حذف شود؟ فایل‌های همین زنگ حذف نمی‌شوند.')) void resourcesAction('resource-remove',doc);
+                });
+            }
             el('board-clear').addEventListener('click',() => {
                 if (window.confirm('فقط نوشته‌های همین صفحه پاک شود؟')) changePage('board-clear',{});
             });
@@ -1505,6 +1646,8 @@
                     const field = el('board-file'), file = field.files[0];
                     if (!file) return;
                     if (file.size > 16*1024*1024) { message('حداکثر حجم هر فایل ۱۶ مگابایت است.'); return; }
+                    if (pendingBook(data.book?.status) && !data.book.hold) await options.send('book-hold',{});
+                    if (!current()) return;
                     const rev = data.rev;
                     let pages = 1, loading, original, image, preview, keep = false;
                     try {

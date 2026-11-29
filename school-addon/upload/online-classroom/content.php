@@ -23,9 +23,11 @@ try {
             if (!cl_readable_lesson($cfg, $live, $class, $actor, $now) || !cl_match_transport($live, $_GET)
                 || array_key_exists('photo', $_GET)) throw new ClassroomError(404, '');
             $state = cl_activity($s, $live['id']);
-            if ($state['doc'] === null || ($_GET['doc'] ?? null) !== $state['doc']) throw new ClassroomError(404, '');
+            if ($state['doc'] === null || ($_GET['doc'] ?? null) !== $state['doc']
+                || (!$preview && cl_book_official($state['docs'][$state['doc']]))) throw new ClassroomError(404, '');
             return $preview ? cl_board_preview($live, $state, $_GET) : cl_board_file($live, $state, $state['doc']);
         }
+        if ($live && $live['year'] !== $class['year']) throw new ClassroomError(404,'');
         $live = cl_check_live($cfg, $live, $actor, $_GET, $now);
         if ($preview) {
             if (array_key_exists('photo', $_GET)) throw new ClassroomError(404, '');
@@ -46,8 +48,15 @@ try {
         }
         $key = $_GET['doc'] ?? null;
         $state = cl_activity($s, $live['id']);
+        if (($_GET['book'] ?? null) === '1') {
+            cl_require_board_control($live,$actor,$_GET,$now);
+            $book = $state['book'] ?? [];
+            if (($book['status'] ?? null) !== 'staged' || $key !== $book['id'] || $book['until'] <= $now) throw new ClassroomError(404,'');
+            return [cl_book_pdf($book,1),cl_open_private_file($live['id'],$key)];
+        }
         if (!is_string($key) || !preg_match('/^[a-f0-9]{32}$/D', $key) || !isset($state['docs'][$key])
-            || (!cl_is_staff($actor) && $state['doc'] !== $key)) throw new ClassroomError(404, '');
+            || (!cl_is_staff($actor) && $state['doc'] !== $key)
+            || (cl_book_official($state['docs'][$key]) && !cl_controls_board($live,$actor,$now))) throw new ClassroomError(404, '');
         return cl_board_file($live, $state, $key);
     });
     if (isset($content['photo'])) {

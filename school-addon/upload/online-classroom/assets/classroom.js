@@ -7,14 +7,14 @@
     async function request(root, action, data = {}, {multipart = false, keepalive = false} = {}) {
         const ctl = new AbortController();
         const timeout = multipart ? (action === 'upload' ? 90000 : 18000) : action === 'board-sync' ? 2300 : action === 'board-ink' && Number.isSafeInteger(data.seq) ? 3000
-            : action === 'open' || action === 'ticket' || (action === 'status' && !data.sid) ? 14000 : 7000;
+            : action === 'book-import' ? 45000 : action === 'open' || action === 'ticket' || (action === 'status' && !data.sid) ? 14000 : 7000;
         const timer = setTimeout(() => ctl.abort(), timeout);
         try {
             const headers = {'X-Classroom-CSRF': root.dataset.csrf};
             let body;
             if (multipart) body = data;
             else { headers['Content-Type'] = 'application/json'; body = JSON.stringify({action, ...data}); }
-            const priority = ['status','open','ticket','leave'].includes(action) ? 'high' : 'auto';
+            const priority = ['status','open','ticket','leave'].includes(action) ? 'high' : action === 'book-import' ? 'low' : 'auto';
             const res = await fetch(root.dataset.api, {method:'POST', credentials:'same-origin', cache:'no-store',
                 headers, body, signal:ctl.signal, keepalive, priority, redirect:'manual'});
             if (res.type === 'opaqueredirect' || res.redirected) throw new PublicError('صفحهٔ کلاس را از پنل مدرسه دوباره باز کن.', 401);
@@ -292,7 +292,7 @@
             schedulePoll();
         },
         async send(action, data, file, preview) {
-            if (!hasAccess() || (!staff && action !== 'board-ink') || ((file || preview || action === 'board-page') && state.board?.navigate !== true)) {
+            if (!hasAccess() || (!staff && action !== 'board-ink') || ((file || preview || action === 'board-page' || action.startsWith('book-') || action.startsWith('resource')) && state.board?.navigate !== true)) {
                 throw new PublicError('ویرایش تخته در این وضعیت مجاز نیست.');
             }
             const link = active, local = scope(link);
@@ -848,7 +848,8 @@
         };
         const boardTitle = text('h3', `${subject} · تختهٔ کلاس`);
         const nodes = [boardTitle];
-        if (doc) {
+        if (doc && !doc.href) nodes.push(text('p', `${doc.name} · صفحهٔ ${persian.format(page)}`));
+        if (doc?.href) {
             const url = new URL(doc.href, document.baseURI);
             if (url.origin === new URL(document.baseURI).origin && url.searchParams.get('light') === '1') {
                 const file = text('a', `دریافت فایل جاری: ${doc.name} · صفحهٔ ${persian.format(page)}`);

@@ -483,3 +483,157 @@ if (process.env.MPM_BOARD_BENCH_LEGACY === '1') test('exact 0.4.30 cold and seco
     const secondMs=performance.now()-t1, second=payload(requests.slice(n));
     t.diagnostic(`BACI_PAGE_BASE exact .30 ${pdf.length} B 48 pages, ${JSON.stringify({first,firstMs,second,secondMs})}`);
 });
+
+test('a slow official import leaves the exam on the board, then either file can be presented again', {skip,timeout:50_000}, async t => {
+    const f=packaged(t), staffHTML=f.render('teacher',true), pupilHTML=f.render('student',true);
+    const bookPDF=scanPDF(128,true), examPDF=persianPDF();
+    assert.ok(bookPDF.length>34*1024*1024);
+    const docBook={id:'b'.repeat(32),name:'ریاضی هفتم',mime:'application/pdf',source:'official',pages:128,bytes:bookPDF.length,editionYear:'1405/1406'};
+    const exam={id:'a'.repeat(32),name:'نمونه سؤال.pdf',mime:'application/pdf',pages:2,bytes:examPDF.length};
+    const lesson='a'.repeat(32), epoch='e'.repeat(24);
+    const book={status:'queued',year:'1405/1406',name:docBook.name};
+    let current=null, preview=null, n=1, rev=1, uploads=0, imports=0, saved=[], fixtureError;
+    const docs=[], gets=[];
+    let release;
+    const transfer=new Promise(resolve=>{release=resolve;});
+    t.after(release);
+    const {browser,origin}=await serveBrowser(t,async(req,res,url)=>{
+        const isStaff=new URL(req.headers.referer || '/',url).pathname==='/teacher';
+        if (url.pathname==='/teacher' || url.pathname==='/student') return send(res,'text/html; charset=UTF-8',url.pathname==='/teacher'?staffHTML:pupilHTML);
+        if (url.pathname==='/fixture.js') return send(res,'text/javascript',`(${pageRoom})();`);
+        try {
+            if (url.searchParams.get('route')==='content') {
+                const key=url.searchParams.get('doc');
+                const variant=url.searchParams.get('preview');
+                gets.push({key,isStaff,variant,range:req.headers.range});
+                if (variant) {
+                    if (!preview || key!==current?.id || variant!==preview.meta.id) return res.writeHead(404).end();
+                    return send(res,preview.meta.mime,preview.bytes);
+                }
+                assert.equal(isStaff,true,'the pupil never requests the original');
+                if (url.searchParams.get('book')==='1') assert.equal(book.status,'staged');
+                const pdf=key===docBook.id?bookPDF:examPDF;
+                const ranges=req.headers.range?.slice(6).split(',').map(r=>r.split('-').map(Number));
+                const headers={'Content-Type':'application/pdf','Accept-Ranges':'bytes'};
+                if (!ranges) { assert.notEqual(key,docBook.id); return send(res,'application/pdf',pdf); }
+                let bytes;
+                if (ranges.length===1) {
+                    const [a,b]=ranges[0];
+                    bytes=pdf.subarray(a,b+1); headers['Content-Range']=`bytes ${a}-${b}/${pdf.length}`;
+                } else {
+                    headers['Content-Type']='multipart/byteranges; boundary=synthetic-book';
+                    bytes=Buffer.concat([...ranges.flatMap(([a,b])=>[Buffer.from(`--synthetic-book\r\nContent-Type: application/pdf\r\nContent-Range: bytes ${a}-${b}/${pdf.length}\r\n\r\n`),pdf.subarray(a,b+1),Buffer.from('\r\n')]),Buffer.from('--synthetic-book--\r\n')]);
+                }
+                return res.writeHead(206,{...headers,'Content-Length':bytes.length}).end(bytes);
+            }
+            if (url.searchParams.get('route')==='api') {
+                const chunks=[]; for await(const c of req) chunks.push(c);
+                const type=req.headers['content-type'], raw=Buffer.concat(chunks);
+                const input=type.startsWith('multipart/form-data;') ? Object.fromEntries(await new Response(raw,{headers:{'Content-Type':type}}).formData()) : JSON.parse(raw);
+                const out={ok:true,phase:'live',ready:true,lesson,epoch,slot:1,joinable:true,mediaMode:'audio'};
+                const sid=isStaff?'PA_Teacher':'PA_Pupil';
+                const frame=async(file,stamp)=>{
+                    assert.ok(file?.size>0 && file.size<=96*1024);
+                    const bytes=Buffer.from(await file.arrayBuffer()), [width,height]=webpDimensions(bytes);
+                    assert.ok(width<=1440 && height<=1440);
+                    return {meta:{id:String(stamp).padStart(32,'0'),width,height,bytes:bytes.length,mime:file.type},bytes};
+                };
+                if (input.action==='ticket') Object.assign(out,{url:origin.replace('http','ws'),token:'isolated'});
+                else if (['status','board-sync'].includes(input.action)) {
+                    if (input.sid===sid) {
+                        const reset=input.board!==rev;
+                        out.admitted=true;
+                        out.board={rev,head:0,cursor:0,write:isStaff,navigate:isStaff,preview:preview?.meta??null,
+                            ...(isStaff?{book:{...book}}:{}),...(reset?{reset,doc:current,docs:isStaff?docs:[],page:n,writeSeq:0,ops:[]}: {})};
+                    }
+                } else if (input.action==='leave') { /* cleanup */ }
+                else {
+                    assert.ok(isStaff && input.sid===sid && input.epoch===epoch);
+                    switch (input.action) {
+                        case 'book-import':
+                            assert.equal(++imports,1);
+                            book.status='fetching';
+                            await transfer;
+                            Object.assign(book,{status:'staged',id:docBook.id,bytes:bookPDF.length});
+                            break;
+                        case 'book-hold': book.hold=true; break;
+                        case 'book-accept': {
+                            assert.equal(input.book,docBook.id);
+                            assert.equal(Number(input.pages),docBook.pages);
+                            assert.equal(input.file,undefined);
+                            await frame(input.preview,rev);
+                            assert.equal(book.hold,true);
+                            assert.equal(current.id,exam.id,'a completed import does not displace the exam');
+                            docs.push(docBook); Object.assign(book,{status:'ready',doc:docBook}); delete book.id;
+                            Object.assign(out,{docId:docBook.id,boardRev:rev,selected:false});
+                            break;
+                        }
+                        case 'upload':
+                            assert.equal(book.hold,true,'manual intent arrives before the upload');
+                            assert.deepEqual(Buffer.from(await input.file.arrayBuffer()),examPDF);
+                            uploads++; current=exam; docs.push(exam); n=1; preview=await frame(input.preview,++rev);
+                            Object.assign(out,{docId:exam.id,boardRev:rev}); break;
+                        case 'board-page':
+                            assert.equal(Number(input.board),rev);
+                            current=docs.find(d=>d.id===input.doc); n=Number(input.page);
+                            rev++; preview=input.preview ? await frame(input.preview,rev) : null;
+                            out.boardRev=rev; break;
+                        case 'board-preview':
+                            if (Number(input.board)===rev && input.doc===current.id && Number(input.page)===n) {
+                                preview=await frame(input.preview,rev); out.previewReady=true; out.boardRev=rev;
+                            }
+                            break;
+                        case 'resources': out.resources=saved; break;
+                        case 'resource-save':
+                            assert.equal(input.doc,exam.id);
+                            out.resources=saved=[{...exam,remove:true}]; break;
+                        default: throw Error(`unexpected action ${input.action}`);
+                    }
+                }
+                return send(res,'application/json',JSON.stringify(out));
+            }
+        } catch (error) { fixtureError=error; throw error; }
+        if (!f.serve(url,res)) res.writeHead(404).end();
+    });
+    const staff=await browser.newPage(), pupil=await browser.newPage({viewport:{width:430,height:800}});
+    const errors=[]; staff.on('pageerror',e=>errors.push(e.message)); pupil.on('pageerror',e=>errors.push(e.message));
+    for (const page of [staff,pupil]) {
+        page.setDefaultTimeout(10_000);
+        await page.addInitScript(()=>Object.defineProperty(document,'hidden',{get:()=>false}));
+    }
+    const painted = (page,digit,cyan) => page.waitForFunction(({digit,cyan})=>{
+        const c=document.getElementById('board-paper');
+        if (document.getElementById('board-page-label').textContent!==digit) return false;
+        const [r,g,b] = c.getContext('2d').getImageData(c.width>>1,c.height>>1,1,1).data;
+        return cyan ? r<40 && g>210 && b>210 : r>210 && g<40 && b>210;
+    },{digit,cyan},{timeout:10_000});
+    try {
+        await Promise.all([staff.goto(origin+'/teacher'),pupil.goto(origin+'/student')]);
+        await Promise.all([staff.locator('#live-panel').waitFor(),pupil.locator('#live-panel').waitFor()]);
+        for (let i=0;i<50 && !imports;i++) await delay(50);
+        assert.equal(imports,1,'the import begins after staff admission');
+        await staff.locator('#toggle-files').click();
+        await staff.locator('#board-file').setInputFiles({buffer:examPDF,name:exam.name,mimeType:'application/pdf'});
+        await staff.locator('#board-upload button').click();
+        await staff.waitForFunction(id=>document.getElementById('board-doc').value===id,exam.id);
+        assert.equal(book.status,'fetching','pupil joined and the exam was uploaded while the source was stalled');
+        release();
+        await staff.waitForFunction(id=>[...document.getElementById('board-doc').options].some(o=>o.value===id && o.label.includes('کتاب پیش‌فرض')),docBook.id);
+        assert.equal(await staff.locator('#board-doc').inputValue(),exam.id);
+        staff.once('dialog',d=>d.accept()); await staff.locator('#board-resource-save').click();
+        await staff.waitForFunction(id=>[...document.getElementById('board-resource').options].some(o=>o.value===id),exam.id);
+        await staff.locator('#board-doc').selectOption(docBook.id); await painted(pupil,'۱',false);
+        assert.equal(await pupil.locator('#board-file-original').isVisible(),false);
+        await staff.locator('#page-next').click(); await painted(pupil,'۲',true);
+        await staff.locator('#board-doc').selectOption(exam.id);
+        await pupil.waitForFunction(()=>document.getElementById('board-page-label').textContent==='۱' && !document.getElementById('board-file-original').hidden);
+        await staff.locator('#board-doc').selectOption(docBook.id); await painted(pupil,'۲',true);
+        await staff.locator('#board-doc').selectOption(exam.id);
+        await staff.waitForFunction(id=>document.getElementById('board-doc').value===id,exam.id);
+        assert.equal(uploads,1);
+        assert.ok(gets.some(r=>r.key===docBook.id && !r.isStaff && r.variant));
+        assert.ok(gets.every(r=>r.variant || r.isStaff));
+        assert.ok(gets.filter(r=>r.key===docBook.id && !r.variant).every(r=>r.range));
+        assert.deepEqual(errors,[]);
+    } catch (error) { throw fixtureError ?? error; }
+});

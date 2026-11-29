@@ -21,6 +21,10 @@ try {
     }
     $cfg = cl_config();
     $s = cl_store();
+    if ($view === 'textbooks') {
+        require __DIR__ . '/textbooks-view.php';
+        return;
+    }
     if ($view === 'recordings') {
         require __DIR__ . '/recordings-view.php';
         return;
@@ -74,6 +78,7 @@ if ($liteJson) {
     return;
 }
 $staff = $actor !== null && cl_is_staff($actor);
+$bookAdmin = $staff && $errorMessage === null && cl_is_super_admin($s->db,$actor);
 $actorLabel = match ($actor['office'] ?? $actor['role'] ?? '') {
     'student'=>'دانش‌آموز', 'teacher'=>'دبیر', 'deputy'=>'معاون / ناظم', 'admin'=>'مدیر', default=>'',
 };
@@ -107,6 +112,7 @@ $pageTitle = $roomPage ? trim($schoolName . ' ' . $classLabel)
             <a href="<?= cl_html(cl_site_href($panel)) ?>">بازگشت به پنل</a>
             <?php if ($actor): ?><a href="<?= cl_html(cl_href(['view'=>'classes'])) ?>">کلاس مجازی</a><?php endif; ?>
             <?php if ($staff): ?><a href="<?= cl_html(cl_href(['view'=>'reports'])) ?>">حضور و غیاب کلاس مجازی</a><?php endif; ?>
+            <?php if ($bookAdmin): ?><a href="<?= cl_html(cl_href(['view'=>'textbooks'])) ?>">کتاب‌های درسی</a><?php endif; ?>
         </nav>
         <p class="eyebrow">مدرسه · یادگیری آنلاین</p>
         <h1><?= cl_html($pageTitle) ?></h1>

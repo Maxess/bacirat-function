@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__ . '/lesson.php';
+require_once __DIR__ . '/book-import.php';
+require_once __DIR__ . '/class-files.php';
 
 const CL_FILE_LIMIT = 16 * 1024 * 1024;
 const CL_PDF_RANGE_LIMIT = 16;
@@ -57,7 +59,7 @@ function cl_layer(ClassroomStore $s, string $lesson, array $state): array
 function cl_activity_sync(ClassroomStore $s, array $lesson, array $actor, array $input, ?int $at = null): array
 {
     $id = $lesson['id'];
-    $state = cl_activity($s, $id);
+    $state = cl_book_tick($s,$lesson,cl_activity($s,$id),$at ?? time());
     $n = cl_id($input['chat'] ?? null);
     $chat = $n !== $state['messages'] ? array_values($s->rows('chat:' . $id, 40, cl_seq($n))) : [];
     $fresh = time() - 6;
@@ -112,7 +114,12 @@ function cl_board_writer(ClassroomStore $s, array $lesson, array $state, string 
 // A null actor is the read-only recorder. It gets normalized laser points, never their author or SID.
 function cl_board_view(ClassroomStore $s, string $id, ?array $actor, array $input, array $state, ?array $lesson = null, ?int $at = null): array
 {
-    $layer = cl_layer($s, $id, $state);
+    $doc = $state['docs'][$state['doc'] ?? ''] ?? null;
+    // Existing Recorder keeps originals and has a 16 MiB limit. While a temporary
+    // book is shown, omit its board background AND its page ink from the archive.
+    // Other sources (including ordinary board attachments) continue unchanged.
+    $omit = $actor === null && cl_book_official($doc);
+    $layer = $omit ? ['seq'=>0] : cl_layer($s, $id, $state);
     $clock = $layer['clock'] ?? $layer['seq']; // Older rows are one tick each.
     $wire = cl_board_wire($input);
     $rev = cl_board_rev($state, $input);
@@ -144,10 +151,14 @@ function cl_board_view(ClassroomStore $s, string $id, ?array $actor, array $inpu
             $ops[] = $op;
         }
     }
-    $doc = $state['doc'] === null ? null : $state['docs'][$state['doc']];
+    $doc = $omit || $doc === null ? null : cl_board_doc_summary($doc);
     $write = $actor && $lesson && cl_may_write($lesson, $actor);
-    $frame = $state['view'] ?? null;
+    $frame = $omit ? null : ($state['view'] ?? null);
     $shared = $actor && $lesson && cl_controls_board($lesson, $actor, $at ?? (int)$now) ? ['navigate'=>true] : [];
+    if ($actor && cl_is_staff($actor) && isset($state['book'])) {
+        $shared['book'] = cl_book_status($state['book'],!empty($shared['navigate']));
+        if ($state['book']['status'] === 'ready') $shared['book']['doc'] = cl_board_doc_summary($state['docs'][$state['book']['id']]);
+    }
     if ($actor && $lesson && ($input['pageWire'] ?? null) === 1) {
         $shared['preview'] = cl_public_preview($lesson, $state);
     }
@@ -176,7 +187,7 @@ function cl_board_view(ClassroomStore $s, string $id, ?array $actor, array $inpu
         if ($frame['value'] !== CL_VIEW_FULL) $shared['view'] = $frame['value'];
         if ($frame['at'] > $now - 1.2) $shared['viewMoving'] = true;
     }
-    $laser = $state['laser'] ?? null;
+    $laser = $omit ? null : ($state['laser'] ?? null);
     $aim = null;
     if ($lesson && isset($laser['points']) && $laser['rev'] === $state['rev'] && $laser['epoch'] === cl_epoch($lesson)
         && ($lesson['staff'][$laser['by']] ?? null) === $laser['sid']) {
@@ -198,10 +209,10 @@ function cl_board_view(ClassroomStore $s, string $id, ?array $actor, array $inpu
             + ($cursor < $clock ? ['more'=>true] : []) + ($ops ? ['ops'=>$ops] : [])
             + ($moving ? ['moving'=>true] : []) + ($aim ? ['laser'=>$aim] : []) + $shared;
     }
-    return ['doc'=>$doc, 'page'=>$state['page'], 'rev'=>$rev, 'cursor'=>$cursor, 'more'=>$cursor < $clock,
+    return ['doc'=>$doc, 'page'=>$omit ? 1 : $state['page'], 'rev'=>$rev, 'cursor'=>$cursor, 'more'=>$cursor < $clock,
         'reset'=>$reset, 'write'=>$write, 'owner'=>$write ? cl_ink_prefix($id, $actor['identity']) : null,
         'ops'=>$ops, 'moving'=>$moving, 'laser'=>$aim,
-        'docs'=>$actor && cl_is_staff($actor) ? array_values($state['docs']) : []] + $shared;
+        'docs'=>$actor && cl_is_staff($actor) ? array_values(array_map('cl_board_doc_summary',$state['docs'])) : []] + $shared;
 }
 
 function cl_may_write(array $lesson, array $actor): bool
@@ -254,9 +265,9 @@ function cl_ink_input(array $lesson, array $actor, array $body): array
 function cl_board_read(ClassroomStore $s, array $lesson, array $actor, array $body, ?float $receivedAt = null, ?int $at = null): array
 {
     $id = $lesson['id'];
-    $state = cl_activity($s, $id);
     $now = microtime(true);
     $at ??= (int)$now;
+    $state = cl_book_tick($s,$lesson,cl_activity($s,$id),$at);
     $changed = false;
     if (array_key_exists('view', $body)) {
         cl_require_board_control($lesson, $actor, $body, $at);
@@ -323,19 +334,19 @@ function cl_board_action(ClassroomStore $s, array $lesson, array $input, string 
         $page = cl_id($input['page'] ?? null);
         if (!$page || ($doc !== null && (!is_string($doc) || !isset($state['docs'][$doc])))
             || $page > ($doc === null ? 1 : $state['docs'][$doc]['pages'])) throw new ClassroomError(400, 'صفحه یا فایل تخته معتبر نیست.');
+        $book = $state['book'] ?? null;
+        cl_book_hold($state);
         if ($doc !== $state['doc'] || $page !== $state['page']) {
-            $state['doc'] = $doc;
-            $state['page'] = $page;
-            $state['rev']++;
-            unset($state['laser'], $state['view']);
+            cl_select_board_doc($state,$doc,$page);
             cl_commit_page($s, $lesson, $state, $doc === null ? null : $preview);
-        } elseif ($doc !== null && $preview !== null && !cl_public_preview($lesson, $state)) {
+        } elseif (($doc !== null && $preview !== null && !cl_public_preview($lesson, $state)) || ($state['book'] ?? null) !== $book) {
             cl_commit_page($s, $lesson, $state, $preview);
         }
         return ['boardRev'=>cl_board_rev($state, $input)] + ($doc !== null && $preview !== null ? ['previewReady'=>true] : []);
     }
     $layer = cl_layer($s, $id, $state);
     if ($action === 'board-clear') {
+        cl_book_hold($state);
         $state['rev']++;
         unset($state['laser']);
         $s->tx(static function () use ($s, $id, $state, $layer) {
@@ -476,6 +487,7 @@ function cl_board_action(ClassroomStore $s, array $lesson, array $input, string 
             $tail = $op;
         }
         if ($clock !== $start) {
+            cl_book_hold($state);
             $layer['clock'] = $clock;
             $layer['seq'] += $added;
             $layer['changed_at'] = $stamp;
@@ -526,10 +538,16 @@ function cl_file_span($file, int $start, int $bytes): void
 function cl_lesson_dir(string $id, bool $create): ?string
 {
     if (!preg_match('/^[a-f0-9]{32}$/D', $id)) throw new LogicException('Invalid lesson document directory');
+    return cl_private_subdir(['documents',$id],$create);
+}
+
+/** All roots are manager-owned, verified, outside the web root. */
+function cl_private_subdir(array $parts, bool $create): ?string
+{
     $path = cl_manager_context()['plugin_dir'] ?? null;
     if ($path === null && !$create) return null;
     if (!is_string($path) || realpath($path) !== $path) throw new ClassroomError(503, 'فضای خصوصی تخته در دسترس نیست.');
-    foreach (['documents', $id] as $part) {
+    foreach ($parts as $part) {
         $path .= '/' . $part;
         if (!file_exists($path) && !is_link($path)) {
             if (!$create) return null;
@@ -591,6 +609,28 @@ function cl_commit_page(ClassroomStore $s, array $lesson, array $state, ?array $
     }
 }
 
+function cl_board_doc_summary(array $doc): array
+{
+    return array_intersect_key($doc,array_flip(['id','name','mime','pages','bytes','width','height','source','editionYear']));
+}
+
+function cl_select_board_doc(array &$state, ?string $key, int $page = 1): void
+{
+    $state['doc'] = $key;
+    $state['page'] = $page;
+    $state['rev']++;
+    unset($state['laser'],$state['view']);
+}
+
+function cl_file_budget(array $docs, int $bytes): void
+{
+    $ordinary = array_filter($docs,static fn($doc) => !cl_book_official($doc));
+    if ($bytes < 1 || $bytes > CL_FILE_LIMIT || count($ordinary) >= CL_FILE_COUNT
+        || array_sum(array_column($ordinary,'bytes')) + $bytes > CL_LESSON_FILE_LIMIT) {
+        throw new ClassroomError(413, 'حد هر فایل ۱۶ مگابایت و مجموع فایل‌ها ۴۸ مگابایت (تا ۱۲ فایل) است.');
+    }
+}
+
 function cl_upload(ClassroomStore $s, array $lesson, array $input, array $file, ?array $preview = null): array
 {
     $state = cl_activity($s, $lesson['id']);
@@ -600,9 +640,7 @@ function cl_upload(ClassroomStore $s, array $lesson, array $input, array $file, 
         throw new ClassroomError(413, 'فایل دریافت نشد؛ حجم فایل و حد آپلود PHP را بررسی کن.');
     }
     $bytes = filesize($tmp);
-    if (!$bytes || $bytes > CL_FILE_LIMIT || count($state['docs']) >= 12 || array_sum(array_column($state['docs'], 'bytes')) + $bytes > CL_LESSON_FILE_LIMIT) {
-        throw new ClassroomError(413, 'حد هر فایل ۱۶ مگابایت و مجموع فایل‌های هر زنگ ۴۸ مگابایت (تا ۱۲ فایل) است.');
-    }
+    cl_file_budget($state['docs'],(int)$bytes);
     if (!class_exists('finfo')) throw new ClassroomError(503, 'برای بررسی فایل تخته، PHP Fileinfo روی هاست لازم است.');
     $mime = (new finfo(FILEINFO_MIME_TYPE))->file($tmp);
     if ($mime === 'application/pdf') {
@@ -626,10 +664,8 @@ function cl_upload(ClassroomStore $s, array $lesson, array $input, array $file, 
     $name = cl_safe_label(basename(str_replace('\\', '/', (string)($file['name'] ?? ''))), 110) ?: 'فایل تخته';
     $state['docs'][$doc] = ['id'=>$doc, 'name'=>$name, 'mime'=>$mime, 'pages'=>$pages, 'bytes'=>$bytes];
     if (isset($dimensions)) $state['docs'][$doc] += ['width'=>$dimensions[0], 'height'=>$dimensions[1]];
-    $state['doc'] = $doc;
-    $state['page'] = 1;
-    $state['rev']++;
-    unset($state['laser'], $state['view']);
+    cl_book_hold($state);
+    cl_select_board_doc($state,$doc);
     try { cl_commit_page($s, $lesson, $state, $preview); }
     catch (Throwable $error) { @unlink($target); throw $error; }
     return ['boardRev'=>cl_board_rev($state, $input), 'docId'=>$doc];

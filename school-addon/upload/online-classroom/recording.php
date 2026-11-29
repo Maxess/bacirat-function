@@ -620,7 +620,7 @@ function cl_rec_worker(ClassroomStore $s, array $cfg, array $input, int $now, ca
             }
             $doc = $input['doc'] ?? null;
             // Copy a displayed attachment even if the presenter flips to a different file before the fetch.
-            if (!cl_rec_id($doc) || !isset($state['docs'][$doc])) throw new ClassroomError(404, 'فایل تختهٔ این زنگ پیدا نشد.');
+            if (!cl_rec_id($doc) || !isset($state['docs'][$doc]) || cl_book_official($state['docs'][$doc])) throw new ClassroomError(404, 'فایل تختهٔ این زنگ پیدا نشد.');
             return ['file'=>cl_board_file($lesson, $state, $doc)];
         }
         if ($action !== 'poll') throw new ClassroomError(400, 'عملیات سرویس ضبط معتبر نیست.');

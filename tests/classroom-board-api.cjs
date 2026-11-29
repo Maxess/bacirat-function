@@ -9,7 +9,7 @@ const {join, resolve} = require('node:path');
 const test = require('node:test');
 const {twoPageBoardPDF,boardWebP:frame2} = require('./fixtures/classroom-board-docs.cjs');
 
-const {MPM_TEST_PHP_WASM:runtime, MPM_TEST_CLASSROOM_ZIP:archive=join(__dirname,'../artifacts/school-classroom-plugin-v0.4.31.zip')} = process.env;
+const {MPM_TEST_PHP_WASM:runtime, MPM_TEST_CLASSROOM_ZIP:archive=join(__dirname,'../artifacts/school-classroom-plugin-v0.4.32.zip')} = process.env;
 
 test('packaged API restores board controls for the admitted manager in normal and Friday lessons', {skip:!runtime,timeout:25000}, async t=>{
     const load = createRequire(resolve(runtime,'package.json'));
@@ -29,6 +29,8 @@ test('packaged API restores board controls for the admitted manager in normal an
     const crop={zoom:200,crop:[5000,1200,10000,7200]};
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGDkAAAAASUVORK5CYII=','base64');
     const pdf=twoPageBoardPDF();
+    php.writeFile('/fixture-book.pdf',pdf);
+    const textbookFeature = !!files['textbooks.php'];
     const frame1=Buffer.from('UklGRkQAAABXRUJQVlA4IDgAAADwAgCdASoYABIAPm00lkekIyIhKAgAgA2JZQAARXDkAAD+7icf//r0f/+ej//z0f6vBVd8gQAAAA==','base64');
     const strokes=[{tool:'pen',id:'c'.repeat(32),color:'#0099bb',size:4,points:[[6400,4000]]}];
 
@@ -80,6 +82,47 @@ test('packaged API restores board controls for the admitted manager in normal an
         await api('manager','board-sync',{sid:'PA_Stale',view:crop},409);
         await api('manager','board-sync',{epoch:'0'.repeat(24),view:crop},409);
         await api('manager','board-sync',{view:crop},403,'invalid');
+        let bookDoc;
+        if (textbookFeature) {
+            await api('pupil','book-import',{},403);
+            await api('deputy','book-import',{},403);
+            await api('manager','book-import',{},403,'invalid');
+            if (demo) {
+                assert.equal(manager.board.book,undefined);
+                await api('manager','book-import',{},403);
+                await api('manager','resources',{},403);
+            } else {
+                assert.equal(manager.board.book.status,'queued');
+                await seed('book');
+                const staged=(await api('manager','board-sync')).board.book;
+                bookDoc = staged.id;
+                assert.equal(staged.status,'staged');
+                assert.ok(staged.bytes > 34*1024*1024);
+                assert.equal((await api('deputy','board-sync')).board.book.id,undefined);
+                assert.equal((await api('pupil','board-sync')).board.book,undefined);
+                await variant('manager',{doc:bookDoc},404);
+                await variant('manager',{doc:bookDoc,book:1,epoch:'0'.repeat(24)},409);
+                await variant('pupil',{doc:bookDoc,book:1},403);
+                const range = await variant('manager',{doc:bookDoc,book:1},206,'bytes=0-11');
+                assert.equal(Buffer.from(range.bytes).toString(),pdf.subarray(0,12).toString());
+                await multipart('deputy','book-accept',{book:bookDoc,pages:2},webp(frame1),403);
+                await multipart('manager','book-accept',{book:bookDoc,pages:3001},webp(frame1),422);
+                const auto = await multipart('manager','book-accept',{book:bookDoc,pages:2},webp(frame1));
+                assert.equal(auto.selected,true);
+                assert.equal(auto.docId,bookDoc);
+                assert.equal(auto.boardRev,++board);
+                const official=(await api('pupil','board-sync',{board:0,pageWire:1})).board;
+                assert.equal(official.doc.editionYear,'1405/1406');
+                assert.equal(official.doc.source,'official');
+                assert.deepEqual(official.docs,[]);
+                await variant('pupil',{doc:bookDoc},404);
+                await variant('pupil',{doc:bookDoc,light:1},404);
+                await variant('manager',{doc:bookDoc,book:1},404,'bytes=0-11');
+                assert.deepEqual(Buffer.from((await variant('pupil',{doc:bookDoc,page:1,preview:official.preview.id},200)).bytes),frame1);
+                await api('manager','resource-save',{doc:bookDoc},422);
+                await api('pupil','resources',{},403);
+            }
+        }
         assert.deepEqual((await api('manager','board-sync',{view:crop})).board.view,crop);
 
         const imageUpload=await multipart('manager','upload',{pages:1},{file:[png,'image/png','diagram.png']});
@@ -127,6 +170,18 @@ test('packaged API restores board controls for the admitted manager in normal an
         assert.deepEqual([late.rev,late.head,!!late.reset],[noFrame.rev,noFrame.head,false]);
         assert.equal(late.doc,undefined,'same-head preview readiness needs no document or ink checkpoint');
         assert.deepEqual(Buffer.from((await variant('pupil',{doc:image.id,page:1,preview:late.preview.id},200)).bytes),frame1);
+        if (bookDoc) {
+            await api('deputy','resource-save',{doc},403);
+            const saved = await api('manager','resource-save',{doc});
+            assert.deepEqual(saved.resources.map(file=>file.id),[doc]);
+            assert.deepEqual((await api('manager','resource-save',{doc})).resources,saved.resources);
+            const list=(await api('manager','board-sync',{board:0})).board.docs;
+            assert.deepEqual(list.map(row=>row.id),[bookDoc,image.id,doc]);
+            assert.equal((await api('manager','board-page',{doc:bookDoc,page:1})).boardRev,++board);
+            assert.equal((await api('pupil','board-sync',{board:0})).board.doc.id,bookDoc);
+            assert.equal((await api('manager','resource-use',{doc})).boardRev,++board);
+            assert.equal((await api('pupil','board-sync',{board:0})).board.doc.id,doc,'returns to the exact cached exam, not a second upload');
+        }
         const page=await multipart('manager','board-page',{doc,page:2},webp(frame2));
         assert.equal(page.boardRev,++board);
         assert.equal(page.previewReady,true);
@@ -238,6 +293,16 @@ test('packaged API restores board controls for the admitted manager in normal an
             assert.equal(snapshot.json.board.doc.id,doc);
             const recordingFile=await reply('pupil','recording-api',request({...command,action:'document',doc}),200,'worker original');
             assert.deepEqual(Buffer.from(recordingFile.bytes),pdf);
+            if (bookDoc) {
+                assert.equal((await api('teacher','board-page',{doc:bookDoc,page:2})).boardRev,++board);
+                const archived = await reply('pupil','recording-api',request({...command,board:0,ink:0}),200,'worker view of book');
+                assert.equal(archived.json.board.doc,null);
+                assert.equal(archived.json.board.page,1);
+                assert.deepEqual(archived.json.board.ops,[]);
+                assert.equal(archived.json.archive.board,true);
+                await reply('pupil','recording-api',request({...command,action:'document',doc:bookDoc}),404,'worker never gets textbook');
+                assert.equal((await api('teacher','board-page',{doc,page:2})).boardRev,++board);
+            }
             await reply('pupil','recording-api',request({...command,room:'old-room'}),409,'stale worker room');
             await reply('pupil','recording-api',request({...command,action:'record-source',...filter}),400,'worker cannot select layout');
 
@@ -263,5 +328,14 @@ test('packaged API restores board controls for the admitted manager in normal an
         }
         await api('manager','set-access',{feature:'board',enabled:false});
         assert.equal((await api('pupil','board-sync')).board.write,false);
+        if (bookDoc) {
+            await multipart('manager','board-page',{doc:bookDoc,page:1,wire:1},webp(frame1));
+            const bookPreview=(await api('pupil','board-sync',{board:0,pageWire:1})).board.preview.id;
+            assert.ok(php.fileExists(`/classroom/documents/${lesson}/${bookDoc}`));
+            assert.ok(php.fileExists(`/classroom/documents/${lesson}/${bookPreview}`));
+            await seed('finish');
+            assert.ok(!php.fileExists(`/classroom/documents/${lesson}`));
+            assert.equal(php.listFiles('/classroom/class-resources').length,1);
+        }
     });
 });

@@ -79,6 +79,7 @@ function cl_room_icon(string $name): string
                 <button type="button" class="icon-button" id="toggle-access" aria-label="منوی کلاس" title="منوی کلاس" aria-expanded="false" aria-controls="access-menu"><?= cl_room_icon('menu') ?></button>
                 <div class="access-menu" id="access-menu" role="group" aria-labelledby="access-title" hidden>
                     <p id="access-title">منوی کلاس</p>
+                    <?php if (!empty($bookAdmin)): ?><a href="<?= cl_html(cl_href(['view'=>'textbooks'])) ?>" target="_blank" rel="noopener">مدیریت کتاب‌های درسی</a><?php endif; ?>
                     <div id="access-features" hidden>
                         <?php foreach (['mic'=>['mic','میکروفون'], 'camera'=>['camera','دوربین'], 'board'=>['pen','نوشتن روی تخته']] as $key=>[$icon,$label]): ?>
                         <div class="access-row" id="access-<?= $key ?>">
@@ -113,7 +114,7 @@ function cl_room_icon(string $name): string
     <?php if ($staff): ?>
     <dialog class="quality-dialog" id="record-start-dialog" aria-labelledby="record-start-title" aria-describedby="record-start-help">
         <h2 id="record-start-title">ضبط کلاس</h2>
-        <p id="record-start-help">صدای میکروفون‌ها، تصویر دوربین‌ها و صفحهٔ مشترکِ فعال، به همراه تخته و PDF ضبط می‌شود؛ نه چت یا فهرست حاضران. همه نشان ضبط را می‌بینند. ساخت فیلم حین کلاس انجام نمی‌شود. فقط با تأیید دبیر همین زنگ یا مدیر مجاز هنگام بستن کلاس، فیلم به گروه تعیین‌شدهٔ مدرسه ارسال می‌شود.</p>
+        <p id="record-start-help">صدای میکروفون‌ها، تصویر دوربین‌ها، صفحهٔ مشترکِ فعال و تخته با فایل‌های بارگذاری‌شده ضبط می‌شوند؛ نه چت یا فهرست حاضران. وقتی کتاب رسمی موقت روی تخته است، صفحه و نوشته‌های روی آن در فیلم نمی‌آید تا PDF به سرور ضبط منتقل نشود؛ صدا و تصویرهای فعال همچنان ضبط می‌شوند. همه نشان ضبط را می‌بینند. ساخت فیلم حین کلاس انجام نمی‌شود. فقط با تأیید دبیر همین زنگ یا مدیر مجاز هنگام بستن کلاس، فیلم به گروه تعیین‌شدهٔ مدرسه ارسال می‌شود.</p>
         <p id="record-practice-help" hidden>در آزمایش جمعه، ضبط حداکثر دو ساعت و تا پیش از نیمه‌شب تهران مجاز است. برای دریافت فیلم، قبل از پایان مهلت اتاق را ببند و ارسال را تأیید کن؛ در غیر این صورت فیلم ارسال نمی‌شود. آزمایش گزارش حضور و غیاب ندارد.</p>
         <div class="actions"><button type="button" id="record-start-yes">شروع ضبط</button><button type="button" class="secondary" id="record-start-cancel" autofocus>انصراف</button></div>
     </dialog>
@@ -244,7 +245,7 @@ function cl_room_icon(string $name): string
                         <button type="button" class="icon-button" id="page-go" aria-label="رفتن به صفحه" title="رفتن به صفحه" disabled><?= cl_room_icon('check') ?></button>
                         <button type="button" class="icon-button" id="page-next" aria-label="صفحهٔ بعدی" title="صفحهٔ بعدی" disabled><?= cl_room_icon('next') ?></button>
                     </div>
-                    <button type="button" class="icon-button file-toggle" id="toggle-files" aria-controls="board-files" aria-expanded="false" title="فایل‌های تخته" hidden><?= cl_room_icon('upload') ?><span>فایل</span></button>
+                    <button type="button" class="icon-button file-toggle" id="toggle-files" aria-controls="board-files" aria-expanded="false" title="فایل‌های کلاس" hidden><?= cl_room_icon('upload') ?><span>فایل‌های کلاس</span></button>
                     <?php endif; ?>
                     <div class="view-tools" role="group" aria-label="اندازهٔ نمایش تخته">
                         <?php if ($staff): ?>
@@ -258,12 +259,26 @@ function cl_room_icon(string $name): string
                 </div>
             </div>
             <?php if ($staff): ?>
+            <p class="board-book-status" id="board-book-status" role="status" hidden></p>
             <div class="board-files" id="board-files" hidden>
+                <div class="actions" id="board-book-actions" hidden>
+                    <button type="button" class="subtle-button" id="board-book-hold" hidden>فعلاً روی تخته نیاور</button>
+                    <button type="button" class="subtle-button" id="board-book-retry" hidden>تلاش دوباره برای کتاب</button>
+                </div>
                 <form id="board-upload" class="actions">
                     <label>تصویر یا PDF <input type="file" id="board-file" accept="image/png,image/jpeg,image/webp,application/pdf" required></label>
-                    <button type="submit">افزودن به تخته</button>
+                    <button type="submit">افزودن به این زنگ و نمایش</button>
                 </form>
-                <label>زمینهٔ تخته <select id="board-doc"><option value="">تختهٔ خالی</option></select></label>
+                <label>نمایش از فایل‌های این زنگ <select id="board-doc"><option value="">تختهٔ خالی</option></select></label>
+                <button type="button" class="subtle-button" id="board-resource-save" hidden>ذخیرهٔ فایل روی تخته برای زنگ‌های بعد</button>
+                <div class="board-resource" id="board-resources" hidden>
+                    <p>منابع خصوصی همین کلاس در سال جاری</p>
+                    <div class="actions">
+                        <label>فایل‌های ذخیره‌شده <select id="board-resource"><option value="">فایلی انتخاب نشده</option></select></label>
+                        <button type="button" class="subtle-button" id="board-resource-use" disabled>نمایش روی تخته</button>
+                        <button type="button" class="subtle-button" id="board-resource-remove" hidden>حذف از منابع</button>
+                    </div>
+                </div>
             </div>
             <?php endif; ?>
             <div class="board-file-receive" id="board-file-receive" hidden>
