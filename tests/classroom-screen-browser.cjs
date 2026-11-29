@@ -425,8 +425,12 @@ test('packaged teacher and admin recording controls, Friday retry, pupil notice 
             const controls=()=>recording ? {notice:'live', ...(staff?{id:rec,confirm:true,canSend:true,group:'گروه آزمایشی',messenger:'روبیکا',delayMinutes:165}:{})}
                 : staff ? {start:true}:null;
             if (input.action==='status') {
-                Object.assign(result,closed?{phase:'idle',ready:true}:{phase:'live',lesson,epoch,ready:true,joinable:true,slot,
-                    admitted:input.sid===`PA_${identity}`,recording:controls(), quality:{levels:{}}});
+                // The demo hasn't started yet. First open creates it but loses the reply below;
+                // an already live room must use ticket (not open) on a late staff click.
+                Object.assign(result,closed ? {phase:'idle',ready:true}
+                    : staff && slot==='friday-test' && !opens ? {phase:'idle',ready:true,schedule:{choices:[{id:slot,label:'آزمایش جمعه'}]}}
+                    : {phase:'live',lesson,epoch,ready:true,joinable:true,slot,
+                        admitted:input.sid===`PA_${identity}`,recording:controls(), quality:{levels:{}}});
             } else if (input.action==='open') {
                 assert.equal(input.slot,'friday-test');
                 assert.equal(++opens,1,'other requests reuse the existing Friday room');
