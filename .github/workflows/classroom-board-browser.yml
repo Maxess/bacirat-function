@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           export MPM_TEST_CLASSROOM_ZIP="$GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.30.zip" MPM_TEST_PHP=php8.3
           log="$RUNNER_TEMP/board-chromium.log"
-          trap 'proof=$(head -38 "$log" | paste -sd "|"); echo "::error title=Chromium board::${proof:0:3700}"' ERR
+          trap 'proof=$(grep -A13 -E '^not ok|^# Error:' "$log" | tail -45 | paste -sd "|"); echo "::error title=Chromium board::${proof:0:3700}"' ERR
           (cd artifacts && sha256sum --strict -c SHA256SUMS-v0.4.30.txt)
           node --test --test-concurrency=1 tests/classroom-entry-browser.cjs tests/classroom-board-livekit-browser.cjs \
             tests/classroom-screen-browser.cjs tests/classroom-pdf-browser.cjs 2>&1 | tee "$log"
@@ -105,11 +105,12 @@ jobs:
           $log = "$env:RUNNER_TEMP/edge-classroom.log"
           $PSNativeCommandUseErrorActionPreference = $false
           node --test --test-concurrency=1 tests/classroom-entry-browser.cjs tests/classroom-board-livekit-browser.cjs 2>&1 | Tee-Object -FilePath $log
-          if ($LASTEXITCODE -ne 0) {
+          $result = $LASTEXITCODE
+          Select-String -Path $log -Pattern 'BACI_(BOARD_RTC|ENTRY) ' | ForEach-Object { Write-Host "::notice title=Windows Edge rehearsal::$($_.Line)" }
+          if ($result -ne 0) {
             $failures = (Select-String -Path $log -Pattern '^not ok|^Error:|^# Error:|^# fail' -Context 0,16 | ForEach-Object { $_.Line; $_.Context.PostContext }) -join ' | '
             if (!$failures) { $failures = (Get-Content $log -Tail 20) -join ' | ' }
             Write-Host "::error title=Windows Edge fixture::$($failures.Substring(0,[Math]::Min(4200,$failures.Length)))"
             throw 'Packaged classroom failed on Microsoft Edge'
           }
           if ((Get-Content $log) -notcontains '# skipped 0') { throw 'Browser tests were skipped' }
-          Select-String -Path $log -Pattern 'BACI_(BOARD_RTC|ENTRY) ' | ForEach-Object { Write-Host "::notice title=Windows Edge rehearsal::$($_.Line)" }

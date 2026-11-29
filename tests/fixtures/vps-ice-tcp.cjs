@@ -16,9 +16,9 @@ const room = 'baci-tcp-qa';
 const ids = ['teacher-11', 'student-12'];
 const encode = data => Buffer.from(JSON.stringify(data)).toString('base64url');
 
-function jwt(video, sub) {
+function jwt(video, sub, ttl = 120) {
     const now = Math.floor(Date.now() / 1000);
-    const message = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ iss: pair.api_key, sub, nbf: now - 5, exp: now + 120, video })}`;
+    const message = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ iss: pair.api_key, sub, nbf: now - 5, exp: now + ttl, video })}`;
     return `${message}.${createHmac('sha256', pair.api_secret).update(message).digest('base64url')}`;
 }
 
@@ -29,6 +29,32 @@ async function rpc(method, body) {
             'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     assert.equal(response.status, 200, `${method}: signed request not accepted`);
+}
+
+const listener = { roomJoin: true, room, canSubscribe: true, canPublish: false, canPublishData: false };
+async function admissionProbe(page) {
+    const edge = new URL(signal.replace('wss:', 'https:'));
+    const verify = new URL('/rtc/validate', edge).href;
+    const health = new URL('/healthz', edge).href;
+    const expired = jwt(listener, ids[1], -1);
+    const get = (url, headers) => fetch(url, { headers, signal: AbortSignal.timeout(8000), redirect: 'error' });
+    assert.equal((await get(health)).status, 200);
+    const origin = new URL(school).origin;
+    const authorize = token => get(verify, { Origin: origin, Authorization: `Bearer ${token}` });
+    assert.equal((await authorize(jwt(listener, ids[1]))).status, 200, 'valid listener reaches LiveKit validation');
+    assert.equal((await authorize(expired)).status, 403, 'expired listener is refused by admission');
+    // The gate runs before LiveKit. Without an exposed CORS response, the SDK
+    // cannot report the raw HTTP status even though the media host is reachable.
+    const visible = await page.evaluate(async ({ health, verify, expired }) => {
+        const check = opts => ({ ...opts, credentials: 'omit', referrerPolicy: 'no-referrer',
+            redirect: 'error', signal: AbortSignal.timeout(8000) });
+        const healthResponse = await fetch(health, check({ mode: 'no-cors' }));
+        const denial = await fetch(verify, check({ headers: { Authorization: `Bearer ${expired}` } }))
+            .then(response => response.status, () => 'opaque-to-script');
+        return { https: healthResponse.type, denial };
+    }, { health, verify, expired });
+    assert.deepEqual(visible, { https: 'opaque', denial: 'opaque-to-script' });
+    console.log('QA_RESILIENCE Trusted Caddy HTTPS is reachable, but an expired listener gets an admission 403 not exposed to browser JavaScript.');
 }
 
 let stage = 'create';
@@ -45,7 +71,7 @@ let stage = 'create';
             await page.route(`${school}**`, r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Isolated no-ICE QA</title>' }));
             await page.goto(school);
             await page.addScriptTag({ path: join(dir, 'livekit-client.umd.js') });
-            const token = jwt({ roomJoin: true, room, canSubscribe: true, canPublish: false, canPublishData: false }, ids[0]);
+            const token = jwt(listener, ids[0]);
             const result = await page.evaluate(async ({ signal, token }) => {
                 const r = new LivekitClient.Room();
                 let signaling = false, connected = false;
@@ -68,8 +94,13 @@ let stage = 'create';
             const page = await ctx.newPage();
             pages.push(page);
             await page.goto(school);
+            if (id === ids[0]) {
+                stage = 'production Caddy and listener admission';
+                await admissionProbe(page);
+                stage = `join-${id}`;
+            }
             await page.addScriptTag({ path: join(dir, 'livekit-client.umd.js') });
-            const token = jwt({ roomJoin: true, room, canSubscribe: true, canPublish: false, canPublishData: false }, id);
+            const token = jwt(listener, id);
             await page.evaluate(async ({ signal, token }) => {
                 const r = window.qaRoom = new LivekitClient.Room({ adaptiveStream: false, dynacast: false });
                 await r.connect(signal, token, { maxRetries: 0, websocketTimeout: 10000, peerConnectionTimeout: 20000 });

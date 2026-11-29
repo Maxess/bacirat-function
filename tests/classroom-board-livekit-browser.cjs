@@ -5,14 +5,13 @@ const {test} = require('node:test');
 const {createHmac} = require('node:crypto');
 const {spawn} = require('node:child_process');
 const {mkdtempSync, rmSync, writeFileSync} = require('node:fs');
-const {tmpdir} = require('node:os');
+const {networkInterfaces, tmpdir} = require('node:os');
 const {join} = require('node:path');
 const {once} = require('node:events');
 const {connect} = require('node:net');
 const {setTimeout:delay} = require('node:timers/promises');
 const {packaged, serveBrowser, send, skip} = require('./fixtures/classroom-browser.cjs');
 const livekit = process.env.MPM_TEST_LIVEKIT;
-const tcpOnly = process.platform === 'win32';
 const key = 'qa_board_only_key', secret = 'disposable-board-browser-secret-never-in-a-deployment';
 const port=17880, tcp=17881, udp=17882, url=`http://127.0.0.1:${port}`;
 const room = 'classroom-board-browser';
@@ -37,17 +36,22 @@ async function dataGrant(identity, allowed, media = false) {
 async function isolatedSfu(t) {
     const dir=mkdtempSync(join(tmpdir(),'baci-board-sfu-'));
     const config=join(dir,'livekit.yaml');
+    // Keep loopback signaling on both runners. On Windows use the runner's
+    // private LAN address and ordinary UDP sockets for ICE, rather than relying
+    // on a loopback candidate or Linux's batched UDP path on Windows.
+    const windows = process.platform === 'win32';
+    const hostIP = windows ? Object.values(networkInterfaces()).flat().find(i=>!i.internal && i.family==='IPv4'
+        && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(i.address))?.address : '127.0.0.1';
+    assert.ok(hostIP,'the isolated SFU needs a private ICE address');
+    const ice = windows ? `  ips:\n    includes: ["${hostIP}/32"]\n  port_range_start: 17890\n  port_range_end: 17922` :
+        `  tcp_port: ${tcp}\n  udp_port: ${udp}\n  batch_io:\n    batch_size: 64\n    max_flush_interval: 1ms`;
     writeFileSync(config,`port: ${port}
 bind_addresses: [127.0.0.1]
 rtc:
-  node_ip: 127.0.0.1
+  node_ip: ${hostIP}
   use_external_ip: false
-  enable_loopback_candidate: true
-  tcp_port: ${tcp}
-${tcpOnly ? '  force_tcp: true' : `  udp_port: ${udp}
-  batch_io:
-    batch_size: 64
-    max_flush_interval: 1ms`}
+  enable_loopback_candidate: ${!windows}
+${ice}
 room:
   auto_create: true
 keys:
@@ -219,6 +223,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
                 room:window.boardQA?.room?.state,
                 board:window.boardQA?.widget?.position(),
                 signal:window.boardQA?.signal,connectError:window.boardQA?.connectError,
+                ice:window.boardQA?.room?.engine?.pcManager?.subscriber?.getICEConnectionState?.(),
                 waiting:document.getElementById('wait-message')?.textContent,
             }));
             throw new Error(`${lastStage} ${path}: ${JSON.stringify({state,actions:log.filter(r=>r.staff===(path==='/teacher')).slice(-8).map(r=>[r.action,!!r.sid,r.ink]),
@@ -365,17 +370,6 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     const priorTickets=log.filter(r=>r.action==='ticket').length;
     await rejoined.getByRole('checkbox',{name:/دریافت فقط صدا/}).check();
     await rejoined.waitForFunction(decoded,{owner,minAudio:received+10,minFrames:0,videoOff:true},{timeout:6000});
-    if (tcpOnly) {
-        const selected=await rejoined.evaluate(async owner=>{
-            const mic=window.boardQA.room.remoteParticipants.get(owner)?.getTrackPublication('microphone');
-            const stats=await mic.track.getRTCStatsReport();
-            const transport=[...stats.values()].find(r=>r.type==='transport' && r.selectedCandidatePairId);
-            const pair=stats.get(transport?.selectedCandidatePairId);
-            return stats.get(pair?.remoteCandidateId)?.protocol;
-        },owner);
-        assert.equal(selected,'tcp','Windows runner fixture should exchange audio on actual TCP ICE');
-        t.diagnostic('BACI_ENTRY Microsoft Edge on Windows: verified real Opus over TCP ICE in the isolated, TCP-only SFU fixture');
-    }
     assert.equal(await rejoined.evaluate(()=>window.boardQA.room.localParticipant.sid),newSID);
     assert.equal(log.filter(r=>r.action==='ticket').length,priorTickets);
     assert.equal(await rejoined.locator('#live-panel').isVisible(),true);
