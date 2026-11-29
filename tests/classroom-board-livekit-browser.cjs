@@ -12,6 +12,7 @@ const {connect} = require('node:net');
 const {setTimeout:delay} = require('node:timers/promises');
 const {packaged, serveBrowser, send, skip} = require('./fixtures/classroom-browser.cjs');
 const livekit = process.env.MPM_TEST_LIVEKIT;
+const tcpOnly = process.platform === 'win32';
 const key = 'qa_board_only_key', secret = 'disposable-board-browser-secret-never-in-a-deployment';
 const port=17880, tcp=17881, udp=17882, url=`http://127.0.0.1:${port}`;
 const room = 'classroom-board-browser';
@@ -43,10 +44,10 @@ rtc:
   use_external_ip: false
   enable_loopback_candidate: true
   tcp_port: ${tcp}
-  udp_port: ${udp}
+${tcpOnly ? '  force_tcp: true' : `  udp_port: ${udp}
   batch_io:
     batch_size: 64
-    max_flush_interval: 1ms
+    max_flush_interval: 1ms`}
 room:
   auto_create: true
 keys:
@@ -92,8 +93,9 @@ function observeRoom() {
             this.on(lk.RoomEvent.SignalConnected,()=>{ state.signal=true; });
             const connect=this.connect.bind(this);
             this.connect=async (...args) => {
+                state.connectError=null; state.signal=false;
                 try { return await connect(...args); }
-                catch (error) { state.connectError=error.reasonName || error.name; throw error; }
+                catch (error) { state.connectError=[error.name, Number.isInteger(error.reason) ? error.reason : null]; throw error; }
             };
         }
         on(event,callback) {
@@ -363,6 +365,17 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     const priorTickets=log.filter(r=>r.action==='ticket').length;
     await rejoined.getByRole('checkbox',{name:/دریافت فقط صدا/}).check();
     await rejoined.waitForFunction(decoded,{owner,minAudio:received+10,minFrames:0,videoOff:true},{timeout:6000});
+    if (tcpOnly) {
+        const selected=await rejoined.evaluate(async owner=>{
+            const mic=window.boardQA.room.remoteParticipants.get(owner)?.getTrackPublication('microphone');
+            const stats=await mic.track.getRTCStatsReport();
+            const transport=[...stats.values()].find(r=>r.type==='transport' && r.selectedCandidatePairId);
+            const pair=stats.get(transport?.selectedCandidatePairId);
+            return stats.get(pair?.remoteCandidateId)?.protocol;
+        },owner);
+        assert.equal(selected,'tcp','Windows runner fixture should exchange audio on actual TCP ICE');
+        t.diagnostic('BACI_ENTRY Microsoft Edge on Windows: verified real Opus over TCP ICE in the isolated, TCP-only SFU fixture');
+    }
     assert.equal(await rejoined.evaluate(()=>window.boardQA.room.localParticipant.sid),newSID);
     assert.equal(log.filter(r=>r.action==='ticket').length,priorTickets);
     assert.equal(await rejoined.locator('#live-panel').isVisible(),true);
