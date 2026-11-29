@@ -490,3 +490,15 @@ body:has(.board-card.expanded) { overflow: hidden; }
 .connection-tools label { cursor: pointer; }
 .connection-tools input { vertical-align: middle; }
 .lite-link { display: inline-block; padding: .2rem .35rem; }
+.waiting[data-study=yes] { min-height: 0; padding-block: .65rem; }
+.waiting[data-study=yes] .waiting-copy { padding-block: .85rem; }
+.waiting[data-study=yes] .waiting-icon { display: none; }
+.entry-details { margin-block: .7rem .2rem; color: var(--muted); font-size: .8rem; }
+.entry-details summary { cursor: pointer; }
+.entry-details code { display: inline-block; overflow-wrap: anywhere; }
+.entry-lite { margin-block: .55rem; padding: .85rem 1rem; border: 1px solid var(--edge); border-radius: .8rem; background: var(--surface); overflow-wrap: anywhere; }
+.entry-lite h2, .entry-lite h3, .entry-lite p { margin-block: 0 .5rem; }
+.entry-lite svg { width: min(100%, 40rem); height: auto; aspect-ratio: 2; background: #fff; border-radius: .35rem; }
+.entry-lite ul { list-style: none; padding: 0; margin-block-end: 0; }
+.entry-lite li { border-block-start: 1px solid var(--edge); padding-block: .4rem; }
+.entry-lite li p { white-space: pre-wrap; }

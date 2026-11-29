@@ -11,9 +11,14 @@ $connect = $year = $schoolName = $classLabel = '';
 $now = time();
 $view = $_GET['view'] ?? 'classes';
 $lite = $view === 'lite';
-$snapshot = null;
+$liteJson = $lite && ($_GET['format'] ?? null) === 'json';
+$snapshot = $lightPayload = null;
 $bellDate = cl_day($now)->format('Y-m-d');
 try {
+    if ($liteJson && ($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
+        header('Allow: GET');
+        throw new ClassroomError(405, 'فقط درخواست GET مجاز است.');
+    }
     $cfg = cl_config();
     $s = cl_store();
     if ($view === 'recordings') {
@@ -39,6 +44,7 @@ try {
             $choices = cl_staff_schedule($s, $cfg, $class, $actor, $now)['choices'];
         }
     }
+    if ($liteJson && $class === null) throw new ClassroomError(400, 'کلاس را انتخاب کن.');
     if ($class !== null) {
         $schoolName = cl_school_name($s->db);
         $classLabel = cl_class_label($class['name']);
@@ -46,6 +52,7 @@ try {
             require_once __DIR__ . '/lite.php';
             if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
             $snapshot = cl_lite_snapshot($s, $cfg, $class, $actor);
+            if ($liteJson && $snapshot !== null) $lightPayload = cl_lite_payload($class['id'], $snapshot);
         } else $connect = $cfg['api_url'] . ' ' . $cfg['signal_url'];
     }
 } catch (ClassroomError $error) {
@@ -60,6 +67,12 @@ try {
 }
 if ($lite) header("Content-Security-Policy: default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
 else header("Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; connect-src 'self' " . $connect);
+if ($liteJson) {
+    header('Content-Type: application/json; charset=UTF-8');
+    echo json_encode($errorMessage !== null ? ['ok'=>false] : ['ok'=>true,'snapshot'=>$lightPayload],
+        JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+    return;
+}
 $staff = $actor !== null && cl_is_staff($actor);
 $actorLabel = match ($actor['office'] ?? $actor['role'] ?? '') {
     'student'=>'دانش‌آموز', 'teacher'=>'دبیر', 'deputy'=>'معاون / ناظم', 'admin'=>'مدیر', default=>'',

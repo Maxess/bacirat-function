@@ -28,7 +28,7 @@ $refresh = cl_href($go + ['view'=>'lite']);
         <?php if ($doc): ?>
             <p>صفحهٔ <?= cl_persian_digits((string)$snapshot['page']) ?> از فایل
                 <bdi><?= cl_html($doc['name']) ?></bdi> · <?= cl_persian_digits((string)ceil($doc['bytes']/1024)) ?> کیلوبایت ·
-                <a href="<?= cl_html(cl_href($go + ['route'=>'content','light'=>'1','lesson'=>$snapshot['lesson'],'epoch'=>$snapshot['epoch'],'doc'=>$doc['id']])) ?>">دریافت فایل اصلی</a>
+                <a href="<?= cl_html(cl_lite_file_href($class['id'], $snapshot)) ?>">دریافت فایل اصلی</a>
             </p>
         <?php endif; ?>
         <?php if ($paths === null): ?>

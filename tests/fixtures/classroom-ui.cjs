@@ -28,6 +28,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
     const {realTime, http, onPublish, onBoard, peers, classroomScript=script, classId=22} = options;
     const clock = () => realTime ? performance.now() : now;
     const elements = Object.fromEntries(['classroom','status','status-dot','notice','people','live-panel','waiting','wait-title','wait-message',
+        'join','entry-details','entry-code','entry-lite','entry-lite-status','entry-lite-content','play-class-audio',
         'audio-only','audio-only-label','request-progress','camera','screen-toggle','camera-strip','camera-preview','camera-preview-video','camera-preview-name','screen-panel','screen-video','screen-label','audio-tracks','chat-log','chat-form','chat-text','leave','microphone','enable-audio','people-count',
         'toggle-people','toggle-chat','people-panel','chat-panel','chat-empty','lesson-start','lesson-start-time','speaker-strip','speakers','recording-status',
         ...(staff ? ['slot','open','close','close-label','staff-start','toggle-access','room-permissions','access-menu','access-features','access-camera','camera-unavailable','pupil-screen-hint','permission-icons',
@@ -35,10 +36,10 @@ function fixture(staff, autoSlot = 0, options = {}) {
             'record-start','record-start-dialog','record-start-yes','record-start-cancel',
             'record-close-dialog','record-close-help','record-close-yes','record-close-no','record-close-cancel',
             ...['teacherCamera','studentCamera','teacherScreen','studentScreen'].map(k=>`quality-${k}`),
-            ...['mic','camera','board'].flatMap(f=>[`all-${f}-give`,`all-${f}-cut`])] : ['join'])].map(id => [id,new Element(id)]));
+            ...['mic','camera','board'].flatMap(f=>[`all-${f}-give`,`all-${f}-cut`])] : [])].map(id => [id,new Element(id)]));
     elements['speaker-strip'].hidden = elements.notice.hidden = true;
     elements['people-panel'].hidden = !staff;
-    const documentEvents = {};
+    const documentEvents = {}, windowEvents = {};
     if (staff) {
         elements['access-menu'].hidden=true;
         elements['permission-icons'].content = {querySelector:()=>new Element('svg')};
@@ -46,7 +47,8 @@ function fixture(staff, autoSlot = 0, options = {}) {
     const date='2026-11-18';
     const choice = (id, label) => ({id, label});
     elements.classroom.dataset = { moderator:staff?'yes':'no',api:'/fixture',csrf:'session',class:String(classId),bellDate:date,content:'/content?class=22' };
-    const requests=[], scheduled=new Map(), boards=[];
+    if (options.lite) elements.classroom.dataset.lite='/fixture-lite';
+    const requests=[], studyReads=[], probes=[], scheduled=new Map(), boards=[];
     let timerSeq=0, now=0, lastRoom, cameraAttempts=0, boardConfig, aim, wakeChoice;
     const captures=[], cameraCaptures=[], crops=[], inputs=[], publications=[], subscriptions=[], wakeStates=[], cuePackets=[], cues=[];
     let lastBoard=null, fastLaserAt=-Infinity;
@@ -96,8 +98,8 @@ function fixture(staff, autoSlot = 0, options = {}) {
             await srv.onConnect?.(this);
             this.state='connected'; this.emit('ConnectionStateChanged');
         }
-        async disconnect() { this.state='disconnected'; this.emit('Disconnected',1); }
-        async startAudio() {}
+        async disconnect() { if (srv.beforeDisconnect) await srv.beforeDisconnect(); this.state='disconnected'; this.emit('Disconnected',1); }
+        async startAudio() { await srv.onStartAudio?.(this); }
     }
     const fixtureVideo = (source='camera') => ({kind:'video',source,stopped:false, mediaStreamTrack:{addEventListener(){}},
         attach(node) { node.track=this; }, detach(node) { if (node.track===this) node.track=null; }, stop() { this.stopped=true; }});
@@ -131,15 +133,17 @@ function fixture(staff, autoSlot = 0, options = {}) {
     const lk={Room,LocalVideoTrack:class { constructor(raw) { const track=fixtureVideo(); track.mediaStreamTrack=raw;
         track.stop=()=>{ track.stopped=true; raw.stop(); }; return track; } },
         ConnectionState:{Connected:'connected'},Track:{Kind:{Audio:'audio',Video:'video'},Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'screen_share'}},
-        DataPacket_Kind:{LOSSY:1,RELIABLE:0},DisconnectReason:{1:'CLIENT_INITIATED',2:'DUPLICATE_IDENTITY'},RoomEvent:new Proxy({}, {get:(_,key)=>key})};
+        DataPacket_Kind:{LOSSY:1,RELIABLE:0},DisconnectReason:{1:'CLIENT_INITIATED',2:'DUPLICATE_IDENTITY',4:'PARTICIPANT_REMOVED'},
+        ConnectionErrorReason:{NotAllowed:0,ServerUnreachable:1,InternalError:2,Cancelled:3,LeaveRequest:4,Timeout:5},
+        isBrowserSupported:()=>srv.browserSupported!==false,RoomEvent:new Proxy({}, {get:(_,key)=>key})};
     function change(identity, perm) {
         const p=identity===id?lastRoom.localParticipant:lastRoom.remoteParticipants.get(identity);
         const old=p.permissions; p.permissions=perm;
         lastRoom.emit('ParticipantPermissionsChanged',old,p);
     }
     vm.runInNewContext(classroomScript, {
-        window:{isSecureContext:true,LivekitClient:lk,MediaStream,addEventListener(){},confirm:()=>true,
-            navigator:{connection:options.network,mediaDevices:{async getUserMedia(opts) {
+        window:{isSecureContext:true,LivekitClient:lk,MediaStream,addEventListener(k,f){windowEvents[k]=f;},confirm:()=>true,
+            navigator:{connection:options.network,get onLine(){return !srv.offline;},mediaDevices:{async getUserMedia(opts) {
                 cameraAttempts++; cameraCaptures.push(opts); return srv.capture ? await srv.capture : stream(rawVideo());
             },async getDisplayMedia(opts) {
                 captures.push(opts); if (srv.screenPrompt) return srv.screenPrompt;
@@ -151,27 +155,32 @@ function fixture(staff, autoSlot = 0, options = {}) {
                 const value=aim; aim=null; return value ? {aim:value} : {};
             },sync:(...p)=>{lastBoard=p[0];boards.push(p); onBoard?.(p[0]);},reset:()=>{lastBoard=null;boards.push('reset');},
             remoteCue:(...p)=>{cues.push(structuredClone(p)); if (p[0]==='l') fastLaserAt=clock();},hasFastLaser:()=>clock()-fastLaserAt<430};}},
-        document:{getElementById:id=>elements[id],baseURI:'https://school.fixture.test/',createElement,addEventListener(k,f){documentEvents[k]=f;},get hidden(){return srv.hidden;}},
+        document:{getElementById:id=>elements[id],baseURI:'https://school.fixture.test/',createElement,createElementNS:(_,tag)=>createElement(tag),addEventListener(k,f){documentEvents[k]=f;},get hidden(){return srv.hidden;}},
         performance:{now:clock}, TextEncoder, TextDecoder, Uint8Array,
         setTimeout:realTime ? setTimeout : (fn,ms)=>{const t=++timerSeq; scheduled.set(t,{fn,at:now+ms});return t;},
         clearTimeout:realTime ? clearTimeout : t=>scheduled.delete(t), AbortController, URL,
         async fetch(url,opt){
+            if (url === '/fixture-lite') {
+                studyReads.push({url,opt,at:now});
+                return {ok:true,json:async()=>({ok:true,snapshot:srv.liteSnapshot ?? null})};
+            }
+            if (url === 'https://media.example.test/healthz') { probes.push({url,opt}); return {type:'opaque'}; }
             assert.equal(url,'/fixture'); assert.equal(opt.headers['X-Classroom-CSRF'],'session');
             const input=JSON.parse(opt.body); assert.equal(input.class,classId);
             if (http) return http(input,opt.signal);
             requests.push(input);
             const fault = srv.fault?.(input);
-            if (fault) return {ok:false,status:fault,json:async()=>({ok:false,message:'fixture connection error'})};
+            if (fault) return {ok:false,status:fault,type:fault===302?'opaqueredirect':'basic',json:async()=>({ok:false,message:'fixture connection error'})};
             let reply={ok:true}, status=200;
             if(input.action==='status'){
                 if (srv.beforeStatus) await srv.beforeStatus();
                 const phased = ['idle','reserved'].includes(srv.phase) ? {phase:srv.phase} : {phase:srv.phase,slot:srv.slot ?? 11, lesson:srv.lesson,epoch:srv.epoch,resumable:srv.resumable,startTime:srv.startTime ?? null,subject:'ریاضی',period:'زنگ یک'};
-                reply={...reply,ready:srv.ready,...phased,joinable:srv.phase==='live'||(staff&&srv.phase==='starting'&&srv.staffCanJoin)};
+                reply={...reply,ready:srv.ready,...phased,joinable:srv.ready&&(srv.phase==='live'||(staff&&srv.phase==='starting'&&srv.staffCanJoin))};
                 if (srv.startFailure) Object.assign(reply,{startFailure:srv.startFailure,callbackMissing:srv.startFailure==='callback'});
                 if (srv.recording) reply.recording=srv.recording;
                 if (staff && srv.phase==='idle') reply.schedule=srv.schedule;
                 if (!staff && srv.phase==='idle' && srv.practiceAvailable) reply.practiceAvailable=true;
-                if(input.sid && srv.phase==='live' && input.epoch===srv.epoch) {
+                if(input.sid && srv.phase==='live' && srv.ready && !srv.holdAdmission && input.epoch===srv.epoch) {
                     const profilesRev=JSON.stringify(srv.profiles);
                     if (input.people) reply.seconds=srv.seconds;
                     if (input.profilesRev!==profilesRev) reply.profiles=srv.profiles;
@@ -262,7 +271,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
         return pub;
     }
     function visibility(value) { srv.hidden=value; documentEvents.visibilitychange(); }
-    return {elements,srv,requests,boards,captures,cameraCaptures,crops,inputs,publications,subscriptions,visibility,remoteTrack,rawVideo,stream,wakeStates,cuePackets,cues,publishCue:(...p)=>boardConfig.publishCue(...p),boardSend:(...args)=>boardConfig.send(...args),chooseWake:mode=>wakeChoice(mode),time,status,change,controls,fixtureVideo,advance,aim(point){aim=point;boardConfig.aimSoon();},get position(){return lastBoard;},get cameraAttempts(){return cameraAttempts;},get room(){return lastRoom;}};
+    return {elements,srv,requests,studyReads,probes,networkEvent:(name)=>windowEvents[name]?.(),boards,captures,cameraCaptures,crops,inputs,publications,subscriptions,visibility,remoteTrack,rawVideo,stream,wakeStates,cuePackets,cues,publishCue:(...p)=>boardConfig.publishCue(...p),boardSend:(...args)=>boardConfig.send(...args),chooseWake:mode=>wakeChoice(mode),time,status,change,controls,fixtureVideo,advance,aim(point){aim=point;boardConfig.aimSoon();},get position(){return lastBoard;},get cameraAttempts(){return cameraAttempts;},get room(){return lastRoom;}};
 }
 
 module.exports = {fixture, listener, Element};

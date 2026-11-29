@@ -44,6 +44,7 @@ function cl_room_icon(string $name): string
 }
 ?>
 <section id="classroom" class="room-shell" data-api="<?= cl_html(cl_href(['route'=>'api'])) ?>" data-csrf="<?= cl_html(cl_context()['csrf']) ?>"
+  data-lite="<?= cl_html(cl_href(['class'=>$class['id'],'view'=>'lite','format'=>'json'])) ?>"
   data-sdk="<?= cl_html(cl_asset('livekit-client.umd.js')) ?>" data-audio="<?= ($_GET['audio'] ?? null) === '1' ? 'yes' : 'no' ?>"
   data-class="<?= $class['id'] ?>" data-bell-date="<?= cl_html($bellDate) ?>" data-moderator="<?= $staff ? 'yes' : 'no' ?>"
   data-content="<?= cl_html(cl_href(['route'=>'content','class'=>$class['id']])) ?>"
@@ -164,14 +165,24 @@ function cl_room_icon(string $name): string
             <p id="wait-message" role="status">در حال آماده‌سازی صفحهٔ کلاس…</p>
             <p><a class="lite-link" href="<?= cl_html(cl_href(['class'=>$class['id'],'view'=>'lite'])) ?>">نمای سبک درس (بدون صدا و ویدیو)</a></p>
             <noscript><p>ورود صوتی به جاوااسکریپت و مرورگر سازگار نیاز دارد. برای خواندن درس از نمای سبک استفاده کن.</p></noscript>
+            <button type="button" id="join" hidden>تلاش دوباره برای ورود زنده</button>
+            <details id="entry-details" class="entry-details" hidden>
+                <summary>جزئیات برای پشتیبانی</summary>
+                <code id="entry-code" dir="ltr"></code>
+                <p>همین کد و ساعت رخداد را به مسئول مدرسه بده؛ لینک اتصال یا رمز نفرست.</p>
+            </details>
             <p class="wait-hint"><?= cl_room_icon('clock') ?> زمان انتظار در تایمر حضور حساب نمی‌شود.</p>
-            <?php if (!$staff): ?>
-            <button type="button" id="join" hidden>بازگشت به اتاق انتظار</button>
-            <?php endif; ?>
         </div>
+    </section>
+    <section id="entry-lite" class="entry-lite" aria-labelledby="entry-lite-title" hidden>
+        <h2 id="entry-lite-title">درس در نمای سبک</h2>
+        <p>این نما خواندنی است؛ صدا، ویدیو، ارسال پیام و ثبت حضور ندارد.</p>
+        <p id="entry-lite-status" role="status"></p>
+        <div id="entry-lite-content"></div>
     </section>
     <div id="live-panel" hidden>
         <div class="connection-tools">
+            <button type="button" id="play-class-audio" class="subtle-button" hidden>فعال‌کردن صدای کلاس</button>
             <label id="audio-only-label"><input type="checkbox" id="audio-only"> دریافت فقط صدا، بدون ویدیو</label>
             <a href="<?= cl_html(cl_href(['class'=>$class['id'],'view'=>'lite'])) ?>">نمای سبک</a>
             <span id="request-progress" role="status" hidden><span class="mini-spinner" aria-hidden="true"></span> در حال انجام درخواست…</span>

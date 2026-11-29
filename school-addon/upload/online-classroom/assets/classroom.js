@@ -16,9 +16,10 @@
             else { headers['Content-Type'] = 'application/json'; body = JSON.stringify({action, ...data}); }
             const priority = ['status','open','ticket','leave'].includes(action) ? 'high' : 'auto';
             const res = await fetch(root.dataset.api, {method:'POST', credentials:'same-origin', cache:'no-store',
-                headers, body, signal:ctl.signal, keepalive, priority});
+                headers, body, signal:ctl.signal, keepalive, priority, redirect:'manual'});
+            if (res.type === 'opaqueredirect' || res.redirected) throw new PublicError('صفحهٔ کلاس را از پنل مدرسه دوباره باز کن.', 401);
             const reply = await res.json().catch(() => ({}));
-            if (!res.ok || reply.ok !== true) throw new PublicError(reply.message || 'پاسخ معتبر از سایت مدرسه نرسید.', res.ok ? 502 : res.status);
+            if (!res.ok || reply?.ok !== true) throw new PublicError((typeof reply?.message === 'string' && reply.message) || 'پاسخ معتبر از سایت مدرسه نرسید.', res.ok ? 502 : res.status);
             return reply;
         } finally {
             clearTimeout(timer);
@@ -39,6 +40,7 @@
     const headLaser = 1, headAccess = 2;
     const snapshotPeriod = 12000;
     const confirmationTimeout = 38000; // Last resort if status goes away; the server's startup cutoff remains authoritative.
+    const liveRetryLimit = 4, startRetryLimit = 3, liteAge = 22000, readmitGrace = 13000;
     const openTimeout = 75000; // At most the original startup and one fresh transport.
     const isRepeatSlot = value => typeof value === 'string' && /^repeat-[a-f0-9]{32}$/.test(value);
     const staff = root.dataset.moderator === 'yes';
@@ -71,8 +73,12 @@
     let active = null, connecting = false, busy = false, polling = false, needsRefresh = false, permanent = false, stopped = false;
     let wanted = true, autoStart = staff, optedIntoTest = false, opening = null;
     let state = {phase:'idle', ready:null}, chatCursor = 0, seconds = {}, admitted = false;
-    let pollTimer, flow = 0, retryAt = 0, attempts = 0;
-    let statusFailures = 0, statusRetryAt = 0, siteIssue = '', entryStage = '', entryIssue = '';
+    let pollTimer, flow = 0, retryAt = 0, attempts = 0, dormant = false, retiring = null;
+    let statusFailures = 0, statusRetryAt = 0, siteIssue = null, entryStage = '', entryIssue = null;
+    let entrySlow = false, slowTimer, signalProbe, lastOnline = -Infinity;
+    let study = null;
+    const offline = () => window.navigator?.onLine === false;
+    const since = () => performance.now();
     let statusAt = 0, inkAt = Infinity, inkWakeAt = Infinity, aimAt = Infinity, inkRead = 0, inkRetryAt = 0, checkpointAt = Infinity;
     let peopleKey = '', peopleRows = new Map(), speakersKey = '', slotKey = null;
     const cameraTiles = new Map();
@@ -807,11 +813,126 @@
         return schedule.timed ? 'برای این حساب اکنون زنگی در ساعت‌های ثبت‌شدهٔ امروز نیست.' : 'زنگ مجاز دیگری برای امروز در برنامهٔ این کلاس نیست.';
     }
 
+    function clearStudy(view = study) {
+        if (!view) return;
+        clearTimeout(view.timer);
+        clearTimeout(view.expiry);
+        view.controller?.abort();
+        el('entry-lite-content').replaceChildren();
+        view.contentKey = '';
+        study = null;
+    }
+    function drawStudy(view, snapshot) {
+        const updated = el('entry-lite-status'), body = el('entry-lite-content');
+        if (!snapshot || (view.lesson && (snapshot.lesson !== view.lesson || snapshot.epoch !== view.epoch))) {
+            body.replaceChildren(); view.contentKey = '';
+            put(updated, 'فعلاً زنگی با حضور تأییدشدهٔ دبیر برای نمایش در دسترس نیست.');
+            return;
+        }
+        put(updated, `آخرین دریافت: ${faDigits(snapshot.clock)} به وقت تهران`);
+        const {doc, paths, chat, subject, page} = snapshot;
+        const key = JSON.stringify([snapshot.lesson,snapshot.epoch,doc,paths,chat,subject,page]);
+        if (view.contentKey === key) return; // Don't move a reader's focus or rebuild unchanged ink.
+        const text = (tag, label) => {
+            const node = document.createElement(tag);
+            put(node, label);
+            return node;
+        };
+        const boardTitle = text('h3', `${subject} · تختهٔ کلاس`);
+        const nodes = [boardTitle];
+        if (doc) {
+            const url = new URL(doc.href, document.baseURI);
+            if (url.origin === new URL(document.baseURI).origin && url.searchParams.get('light') === '1') {
+                const file = text('a', `دریافت فایل جاری: ${doc.name} · صفحهٔ ${persian.format(page)}`);
+                file.href = url.href; file.target = '_blank'; file.rel = 'noopener noreferrer';
+                const line = document.createElement('p');
+                line.append(file); nodes.push(line);
+            }
+        }
+        if (paths?.length) {
+            if (doc) nodes.push(text('p','خطوط تخته، جدا از تصویر فایل:'));
+            const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+            const picture = svg('svg');
+            for (const [attr, value] of Object.entries({viewBox:'0 0 10000 10000',preserveAspectRatio:'none',role:'img',
+                'aria-label':'پیش‌نمایش خطوط تخته',fill:'none','stroke-linecap':'round','stroke-linejoin':'round'})) picture.setAttribute(attr,value);
+            for (const mark of paths) {
+                const path = svg('path');
+                path.setAttribute('d',mark.d); path.setAttribute('stroke',mark.color); path.setAttribute('stroke-width',mark.width);
+                picture.append(path);
+            }
+            nodes.push(picture);
+        } else if (paths === null) nodes.push(text('p','پیش‌نمایش خطوط این صفحه در دسترس نیست.'));
+        else if (!doc) nodes.push(text('p','تخته فعلاً خالی است.'));
+        if (chat.length) {
+            const list = document.createElement('ul');
+            for (const post of chat) {
+                const row = document.createElement('li'), content = text('p',post.text);
+                content.dir = 'auto'; row.append(text('bdi',post.by), content); list.append(row);
+            }
+            nodes.push(text('h3','آخرین پیام‌های کلاس'), list);
+        }
+        body.replaceChildren(...nodes);
+        view.contentKey = key;
+    }
+    function scheduleStudy(view, delay = 400 + Math.random()*850) {
+        if (view !== study || document.hidden || view.controller || view.timer) return;
+        view.timer = setTimeout(async () => {
+            view.timer = null;
+            if (view !== study || document.hidden) return;
+            const controller = view.controller = new AbortController();
+            const deadline = setTimeout(() => controller.abort(), 6500);
+            try {
+                const response = await fetch(root.dataset.lite,{credentials:'same-origin',cache:'no-store',
+                    redirect:'error',signal:controller.signal,priority:'low'});
+                if (!response.ok) throw new Error('snapshot unavailable');
+                const result = await response.json();
+                if (view !== study || stopped || hasAccess()) return;
+                if (result?.ok !== true) throw new Error('snapshot unavailable');
+                drawStudy(view,result.snapshot);
+                clearTimeout(view.expiry);
+                view.expiresAt = since()+liteAge;
+                view.expiry = setTimeout(() => expireStudy(view),liteAge);
+            } catch {
+                if (view === study) expireStudy(view,'آخرین وضعیت درس دریافت نشد.');
+            } finally {
+                clearTimeout(deadline);
+                view.controller = null;
+                scheduleStudy(view, 11000 + Math.random()*3000);
+            }
+        },delay);
+    }
+    function expireStudy(view, message = 'برای دریافت وضعیت تازهٔ درس صبر کن…') {
+        if (study !== view) return;
+        el('entry-lite-content').replaceChildren(); view.contentKey = ''; view.expiresAt = 0;
+        put(el('entry-lite-status'),message);
+    }
+    function showStudy(show) {
+        const section = el('entry-lite');
+        if (!section) return;
+        section.hidden = !show;
+        el('waiting').dataset.study = show ? 'yes' : 'no';
+        if (!show) { clearStudy(); return; }
+        const lesson = state.lesson, epoch = state.epoch;
+        if (study && (study.lesson !== lesson || study.epoch !== epoch)) clearStudy();
+        if (!study) {
+            study = {lesson,epoch};
+            put(el('entry-lite-status'),'در حال دریافت آخرین وضعیت تخته و پیام‌ها…');
+        }
+        if (study.expiresAt && since() >= study.expiresAt) expireStudy(study);
+        scheduleStudy(study);
+    }
+
     function render() {
         const live = hasAccess();
         const phase = state.phase;
         const recovering = !!active && !live;
-        const connectingNow = connecting || recovering || (wanted && (!!opening || retryAt > performance.now()));
+        const connectingNow = connecting || recovering || !!retiring || (wanted && !dormant && (!!opening || retryAt > since()));
+        const serverIssue = state.ready === false || state.startFailure === 'media' ? failure('SCHOOL-MEDIA','ارتباط هاست مدرسه با سرور رسانه تأیید نشد.')
+            : state.callbackMissing ? failure('SCHOOL-CALLBACK','اتصال دبیر دیده شد، اما رویداد امضاشدهٔ LiveKit نرسید. مدیر مدرسه دریافت وب‌هوک را بررسی کند.')
+            : state.startFailure === 'presence' ? failure('ENTRY-CONFIRM','ورود اولیه در مهلت تعیین‌شده تأیید نشد.') : null;
+        const issue = siteIssue || serverIssue || entryIssue;
+        const showLight = !live && !stopped && !permanent && !!root.dataset.lite && (!!issue || entrySlow || !!active?.reconnecting)
+            && (phase === 'live' || (state.ready === false && phase === 'paused') || (state.ready === null && !!siteIssue));
         const checking = !!siteIssue || state.ready === null;
         const waiting = el('waiting');
         const recording = state.recording;
@@ -827,7 +948,14 @@
         el('live-panel').hidden = !live;
         waiting.hidden = live;
         waiting.dataset.wait = !live && !permanent && (checking || busy || connectingNow || phase === 'closing'
-            || (wanted && !staff && phase !== 'reserved') || phase === 'starting') ? 'yes' : 'no';
+            || (wanted && !dormant && !staff && phase !== 'reserved') || (wanted && phase === 'starting')) ? 'yes' : 'no';
+        showStudy(showLight);
+        const details = el('entry-details');
+        if (details) {
+            details.hidden = live || !issue;
+            if (issue) put(el('entry-code'), [issue.code,issue.http ? `HTTP=${issue.http}` : '',issue.https ? `HTTPS=${issue.https}` : '',
+                issue === entryIssue && attempts ? `attempt=${attempts}` : ''].filter(Boolean).join(' · '));
+        }
         const progress = el('request-progress');
         if (progress) progress.hidden = !live || !busy;
         if (audioOnlyControl) {
@@ -836,7 +964,7 @@
         }
         root.dataset.live = live ? 'yes' : 'no';
         attention.setLive(live, state.wakeMode, state.wakeControl === true, busy);
-        const status = live ? 'در جریان' : siteIssue ? 'ارتباط با سایت ناپایدار است' : (checking || connectingNow) ? 'در حال اتصال' : 'اتاق انتظار';
+        const status = live ? 'در جریان' : showLight ? 'نمای سبک' : siteIssue ? 'ارتباط با سایت ناپایدار است' : (checking || connectingNow) ? 'در حال اتصال' : 'اتاق انتظار';
         put(el('status'), status);
         el('status-dot').title = status;
         const start = state.startTime || '';
@@ -849,7 +977,7 @@
             slot.disabled = !!currentSlot || busy || !!opening;
             el('staff-start').hidden = live;
             el('open').disabled = busy || !!active || connecting || !!opening || state.ready === null || permanent || phase === 'closing'
-                || phase === 'reserved' || (!currentSlot && !slot.value) || (phase === 'paused' && !state.resumable);
+                || !!retiring || !state.ready || phase === 'reserved' || (!currentSlot && !slot.value) || (phase === 'paused' && !state.resumable);
             const test = (currentSlot || slot.value) === fridaySlot;
             el('open').textContent = test ? 'ورود به آزمایش جمعه' : phase === 'paused' ? 'ادامهٔ زنگ' : currentSlot ? 'پیوستن به زنگ'
                 : isRepeatSlot(slot.value) ? 'برگزاری مجدد زنگ' : 'شروع زنگ';
@@ -859,27 +987,37 @@
             el('close').hidden = !state.lesson || phase === 'reserved';
             el('close').disabled = busy || phase === 'closing';
             renderAccessMenu(live);
-        } else el('join').hidden = wanted || permanent;
+        }
+        const retry = el('join');
+        if (retry) {
+            retry.hidden = live || permanent || !!active || connecting || !!retiring || !entryIssue
+                || !state.joinable || (staff && state.slot === fridaySlot && !optedIntoTest)
+                || (!entryIssue.retry && entryIssue.code !== 'DUPLICATE_IDENTITY');
+            retry.disabled = busy || !!opening || !state.ready;
+        }
         put(el('wait-title'), permanent ? 'ورود به نمای کامل ممکن نشد' : phase === 'closing' ? 'کلاس در حال پایان است'
-            : siteIssue ? 'در حال بازیابی ارتباط با سایت…' : checking ? 'در حال بررسی وضعیت کلاس…'
+            : showLight ? 'ورود زنده هنوز کامل نشده' : siteIssue ? 'در حال بازیابی ارتباط با سایت…' : checking ? 'در حال بررسی وضعیت کلاس…'
             : connectingNow ? (active?.confirmed ? 'در حال بازیابی ورود…' : 'در حال ورود…')
             : phase === 'paused' ? 'کلاس موقتاً متوقف است' : staff ? 'در انتظار شروع زنگ' : 'در انتظار ورود دبیر یا مسئول مدرسه');
-        put(el('wait-message'), permanent ? siteIssue || entryIssue || 'برای دسترسی دوباره صفحه را از پنل مدرسه باز کن.'
-            : siteIssue || (state.ready === null ? 'در حال خواندن وضعیت از سایت مدرسه…'
+        const progressText = entryStage === 'sdk' ? 'در حال بارگیری بخش صدا و ویدیو…'
+            : entryStage === 'site' ? 'در حال دریافت مجوز ورود از سایت مدرسه…'
+            : entryStage === 'signal' ? 'در حال اتصال به سرور صدا و تصویر…'
+            : connecting && entryStage === 'media' ? 'سرور رسانه پاسخ داد؛ در حال برقراری مسیر صدا و تصویر…'
+            : active?.reconnecting ? 'در حال بازیابی ارتباط زندهٔ رسانه…'
+            : 'برای تأیید اتصال صبر کن؛ نیازی به زدن دوبارهٔ دکمهٔ ورود نیست.';
+        const faultText = issue ? issueText(issue) + (!issue.retry ? ' برای دریافت درس از نمای سبک استفاده کن.'
+            : dormant || (!wanted && issue === entryIssue) ? ' در صورت بازگشت شبکه یا با «تلاش دوباره» ورود زنده را بررسی کن؛ برای خواندن درس از نمای سبک استفاده کن.'
+            : ' خودکار دوباره بررسی می‌کنیم؛ نیازی به زدن دکمه نیست. می‌توانی درس را در نمای سبک دنبال کنی.') : '';
+        put(el('wait-message'), permanent || siteIssue ? faultText
+            : state.ready === null ? 'در حال خواندن وضعیت از سایت مدرسه…'
             : phase === 'reserved' ? (staff ? 'اتاق این کلاس در اختیار جلسهٔ دیگری است.' : 'اتاق این کلاس هنوز برای ورود دانش‌آموز باز نیست.')
-            : connectingNow ? (entryStage === 'sdk' ? 'در حال بارگیری بخش صدا و ویدیو…'
-                : entryStage === 'site' ? 'در حال دریافت مجوز ورود از سایت مدرسه…'
-                : entryStage === 'signal' ? 'در حال اتصال به سرور صدا و تصویر…'
-                : entryStage === 'media' ? 'سرور رسانه پاسخ داد؛ در حال برقراری مسیر صدا و تصویر…'
-                : entryIssue || 'برای تأیید اتصال صبر کن؛ نیازی به زدن دوبارهٔ دکمهٔ ورود نیست.')
-            : entryIssue || (state.ready === false || state.startFailure === 'media' ? 'ارتباط هاست مدرسه با سرور رسانه تأیید نشد. (SCHOOL-MEDIA)'
-            : state.callbackMissing ? 'اتصال دبیر به رسانه دیده شد، اما رویداد امضاشدهٔ LiveKit نرسید. مدیر مدرسه دریافت وب‌هوک را بررسی کند.'
-            : state.startFailure === 'presence' ? 'ورود اولیه در مهلت تعیین‌شده تأیید نشد. اتصال دستگاه را بررسی کن.'
+            : serverIssue ? faultText
+            : connecting || recovering ? progressText
+            : issue ? faultText : connectingNow ? progressText
             : phase === 'paused' ? 'با خروج آخرین مسئول، تایمر حضور متوقف می‌شود. بعد از بازگشت مسئول و تأیید اتصال، کلاس ادامه پیدا می‌کند.'
             : staff ? bellMessage()
-            : !wanted ? 'برای ورود دوباره، «بازگشت به اتاق انتظار» را بزن.'
             : state.practiceAvailable ? 'آزمایش جمعه برای کلاس تو مجاز است. پس از تأیید اتصال دبیر، خودکار وارد می‌شوی.'
-            : 'وقتی اتصال دبیر یا مسئول مدرسه تأیید شود، خودکار وارد کلاس می‌شوی.')));
+            : 'وقتی اتصال دبیر یا مسئول مدرسه تأیید شود، خودکار وارد کلاس می‌شوی.');
         const local = active?.room.localParticipant;
         el('microphone').disabled = !live || busy || !maySpeak(local);
         const micOn = live && !!local?.isMicrophoneEnabled;
@@ -905,6 +1043,7 @@
         cam.setAttribute('aria-pressed', String(camOn));
         cam.setAttribute('aria-label', camAction); cam.title = camAction;
         el('enable-audio').hidden = !live || active.room.canPlaybackAudio;
+        if (el('play-class-audio')) el('play-class-audio').hidden = el('enable-audio').hidden;
         updateSubscriptions();
         const canShare = renderScreen();
         root.dataset.extraControls = live && (staff || canCamera || canShare || !el('enable-audio').hidden) ? 'yes' : 'no';
@@ -943,13 +1082,15 @@
         const current = scope(link);
         active = null;
         clearTimeout(link.headTimer);
+        clearTimeout(link.reconnectTimer);
         link.headQueued = null;
         stopCamera(link); stopScreen(link);
         clearActivity();
         flow++;
         el('audio-tracks').replaceChildren();
         if (warn && current.sid) api('leave', current, {keepalive:true}).catch(() => {});
-        link.room.disconnect().catch(() => {});
+        // The next identity must not compete with a room still being disconnected.
+        retiring = disposeRoom(link.room).finally(() => { retiring = null; render(); refresh(); });
         render();
     }
     function pushChat(values) {
@@ -1020,51 +1161,132 @@
         });
     }
     const temporaryEntryError = error => !(error instanceof PublicError) || [408,409,429].includes(error.status) || error.status >= 500;
-    const awaitingConfirmation = () => active && !active.confirmed && performance.now() < active.confirmBy;
-    function stopEntry(message) {
-        wanted = false; autoStart = false; optedIntoTest = false; opening = null;
-        if (message) note(message);
+    const awaitingConfirmation = () => active && !active.confirmed && since() < active.confirmBy;
+    const failure = (code, text, retry = true, http = null) => ({code,text,retry,http});
+    const browserFailure = () => failure('BROWSER-RTC', 'ورود صوتی به HTTPS معتبر و مرورگر سازگار با WebRTC نیاز دارد.', false);
+    const confirmationFailure = () => failure('ENTRY-CONFIRM', 'اتصال رسانه برقرار شد، اما سایت هنوز ورود دستگاه را تأیید نکرد.');
+    const disconnectedFailure = () => failure('RTC-RECONNECT','ارتباط زندهٔ رسانه قطع شد.');
+    const issueText = issue => `${issue.text} (${issue.code})`;
+    function schoolFailure(error, stage, action) {
+        const status = error instanceof PublicError ? error.status : null;
+        if (status === 401) return failure('SCHOOL-SESSION','نشست مدرسه به پایان رسیده است؛ از پنل مدرسه دوباره وارد شو.',false,status);
+        if (status === 403) return failure('SCHOOL-ACCESS',action === 'open' ? error.message
+            : 'سایت مدرسه اجازهٔ ورود از این حساب یا صفحه را نداد؛ از پنل مدرسه دوباره بررسی کن.',false,status);
+        if (status === 409 && action === 'open') return failure('SCHOOL-SLOT',error.message,false,status);
+        const text = stage === 'sdk' ? 'بخش صدا و تصویر از سایت بارگیری نشد.'
+            : stage === 'site' ? 'دریافت مجوز ورود از سایت مدرسه کامل نشد.' : 'پاسخ معتبر از سایت مدرسه نرسید.';
+        return failure(stage === 'sdk' ? 'MEDIA-ASSETS' : stage === 'site' ? 'SITE-TICKET' : 'SITE-STATUS',
+            text, temporaryEntryError(error), status);
     }
-    function retryEntry(error) {
+    function mediaFailure(error, stage) {
+        const reason = error?.name === 'ConnectionError' && Number.isInteger(error.reason) ? error.reason : null;
+        const reasons = lk?.ConnectionErrorReason;
+        const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : null;
+        if (status === 404 && reasons && reason === reasons.NotAllowed) {
+            return failure('RTC-ROOM','اتاق رسانه هنگام ورود در دسترس نبود. وضعیت زنگ دوباره بررسی می‌شود.',true,status);
+        }
+        if ([401,403].includes(status) || (reasons && reason === reasons.NotAllowed)) {
+            return failure('RTC-AUTH','سرور رسانه مجوز ورود را نپذیرفت. مسئول مدرسه باید اتصال و تنظیمات کلاس را بررسی کند.',false,status);
+        }
+        if (status === 429 || status === 503) return failure('RTC-BUSY','سرور رسانه فعلاً اتصال تازه را قبول نمی‌کند.',true,status);
+        if (reasons && reason === reasons.LeaveRequest) {
+            return failure('RTC-REFUSED','سرور رسانه درخواست ورود را نپذیرفت. با مسئول مدرسه بررسی کن.',false,status);
+        }
+        if (stage === 'media') return failure('RTC-MEDIA','سرور رسانه پاسخ داد، اما مسیر صدا و تصویر برقرار نشد.',true,status);
+        // SDK 2.24.1 preserves reason/status but collapses these two deadlines to Timeout.
+        // Match only the known error suffixes; never display SDK messages, URLs or token data.
+        if (reasons && reason === reasons.Timeout) {
+            if (error.message?.endsWith('while waiting for the first message')) {
+                return failure('RTC-SIGNAL-REPLY','اتصال اولیه باز شد، اما پاسخ ورود سرور رسانه به‌موقع نرسید.');
+            }
+            if (error.message?.endsWith('has timed out (signal)')) {
+                return failure('RTC-SIGNAL-OPEN','اتصال اولیه با سرور رسانه به‌موقع باز نشد.');
+            }
+        }
+        return failure('RTC-SIGNAL','ارتباط اولیه با سرور صدا و تصویر برقرار نشد.',true,status);
+    }
+    async function checkMediaHttps(address, issue) {
+        if (!address || offline() || !['RTC-SIGNAL','RTC-SIGNAL-OPEN'].includes(issue.code)) return;
+        let url;
+        try { url = new URL(address); } catch { return; }
+        const scheme = url.protocol === 'wss:' ? 'https:' : url.protocol === 'ws:' ? 'http:' : '';
+        if (!scheme) return;
+        const endpoint = `${scheme}//${url.host}/healthz`;
+        if (signalProbe?.endpoint !== endpoint || since()-signalProbe.at >= 17000) {
+            // A response proves only that the HTTPS host was reachable, not WSS, ICE or admission.
+            // No bearer, cookies, room, Referer or redirected request leaves the school page here.
+            const control = new AbortController();
+            const timeout = setTimeout(() => control.abort(),2300);
+            const result = fetch(endpoint,{mode:'no-cors',credentials:'omit',referrerPolicy:'no-referrer',
+                cache:'no-store',redirect:'error',signal:control.signal,priority:'low'})
+                .then(() => 'response', () => 'unconfirmed').finally(() => clearTimeout(timeout));
+            signalProbe = {endpoint,result,at:since()};
+        }
+        issue.https = await signalProbe.result;
+        if (entryIssue === issue && !stopped) render();
+    }
+    function resetEntry() {
+        attempts = retryAt = 0; dormant = entrySlow = false; entryIssue = null;
+        clearTimeout(slowTimer);
+    }
+    function stopEntry(issue) {
+        wanted = false; autoStart = false; optedIntoTest = false; opening = null; dormant = false; retryAt = 0;
+        clearTimeout(slowTimer); entrySlow = false;
+        if (issue) entryIssue = issue;
+    }
+    function retryEntry(issue, ticket) {
         if (!wanted || stopped || permanent) return;
-        const message = error instanceof PublicError ? error.message : entryStage === 'site'
-            ? 'دریافت مجوز از سایت مدرسه کامل نشد. (SITE-TICKET)' : entryStage === 'media'
-                ? 'اتصال به سرور برقرار شد، اما مسیر صدا و تصویر برقرار نشد. (RTC-MEDIA)' : entryStage === 'signal'
-                    ? 'ارتباط اولیه با سرور صدا و تصویر برقرار نشد. (RTC-SIGNAL)' : 'ورود دستگاه هنوز تأیید نشده است. (ENTRY-CONFIRM)';
-        if (!temporaryEntryError(error) || ++attempts >= 3) {
-            entryIssue = `${message} برای دریافت درس روی «نمای سبک» بزن یا ورود را دوباره امتحان کن.`;
-            stopEntry();
+        entryIssue = issue;
+        attempts++;
+        if (!issue.retry) {
+            stopEntry(issue);
             return;
         }
-        entryIssue = `${message} کمی صبر کن؛ دوباره تلاش می‌کنیم.`;
-        retryAt = performance.now() + 650 * (2 ** (attempts - 1)) + Math.random()*300;
+        const running = state.phase === 'live' && state.joinable && !opening;
+        if (attempts >= (running ? liveRetryLimit : startRetryLimit)) {
+            if (running) { dormant = true; retryAt = 0; }
+            else stopEntry(issue); // Do not make another generation of a failed bell indefinitely.
+        } else {
+            const delay = attempts >= startRetryLimit ? 26000 + Math.random()*6000
+                : 650 * (2 ** (attempts - 1)) + Math.random()*300;
+            retryAt = since() + delay;
+        }
+        checkMediaHttps(ticket?.url,issue);
+    }
+    function disposeRoom(room) {
+        return (typeof room.dispose === 'function' ? room.dispose() : room.disconnect()).catch(() => {});
     }
     function openSlot(slot, gesture = false) {
         // The click authorizes this slot only, even if the reply is lost before it identifies a lesson.
         opening ??= {slot, lesson:state.slot === slot ? state.lesson : null, until:performance.now() + openTimeout, restarted:false};
-        return enter(() => api('open',{slot}), gesture);
+        return enter('open',{slot},gesture);
     }
-    async function enter(getTicket, gesture = false) {
-        if (active || connecting || !wanted || stopped || permanent || performance.now() < statusRetryAt) return;
+    async function enter(action, data, gesture = false) {
+        if (active || retiring || connecting || dormant || !wanted || stopped || permanent || since() < statusRetryAt) return;
         const pending = ++flow;
         connecting = true;
-        entryIssue = '';
         entryStage = lk?.Room ? 'site' : 'sdk';
+        clearTimeout(slowTimer);
+        if (!entrySlow) slowTimer = setTimeout(() => { entrySlow = true; render(); },6500);
         render();
-        let link = null, room, deadline;
+        let link = null, room, ticket, deadline;
         try {
             // Download before opening a room or issuing a short-lived ticket.
             if (!lk?.Room) await loadSdk();
             if (pending !== flow || !wanted || stopped || permanent) return;
+            if (lk.isBrowserSupported?.() === false) { retryEntry(browserFailure()); return; }
             entryStage = 'site';
             render();
             room = makeRoom();
             if (gesture) room.startAudio().catch(() => {});
-            const ticket = await getTicket();
-            if (pending !== flow || !wanted || stopped || permanent) { await room.disconnect(); return; }
+            ticket = await api(action,data);
+            if (pending !== flow || !wanted || stopped || permanent) { await disposeRoom(room); return; }
+            if (!['url','token','lesson','epoch'].every(key => typeof ticket[key] === 'string' && ticket[key])) {
+                throw new PublicError('پاسخ معتبر از سایت مدرسه نرسید.',502);
+            }
             entryStage = 'signal';
             if (opening) opening.lesson ??= ticket.lesson;
-            link = {room, lesson:ticket.lesson, epoch:ticket.epoch, confirmed:false, confirmBy:performance.now()+confirmationTimeout,
+            link = {room, lesson:ticket.lesson, epoch:ticket.epoch, confirmed:false, confirmBy:since()+confirmationTimeout,
                 speakers:[], cameraAttempt:0, cameraTrack:null, cameraCapture:null, cameraBusy:false,
                 screenAttempt:0, screenTrack:null, screenBusy:false, cueSeen:new Map()};
             active = link;
@@ -1116,47 +1338,53 @@
                 link.reconnecting = true;
                 flow++; // A status begun before signal loss cannot readmit this SID.
                 if (staff) {
-                    if (!link.confirmed && !connecting) retryEntry();
+                    if (!connecting) retryEntry(disconnectedFailure());
                     release(link, true); // Stop the staff lease at the first signal-loss event, not just after ICE timeout.
                 } else {
                     const last = scope(link);
                     suspendActivity();
                     if (last.sid) api('leave', last, {keepalive:true}).catch(() => {});
+                    link.reconnectTimer = setTimeout(() => {
+                        if (active !== link || !link.reconnecting) return;
+                        retryEntry(disconnectedFailure());
+                        release(link); refresh();
+                    },15000);
                     render();
                 }
                 refresh();
             };
             room.on(lk.RoomEvent.SignalReconnecting, retrying);
             room.on(lk.RoomEvent.Reconnecting, retrying);
-            room.on(lk.RoomEvent.Reconnected, () => { if (active === link) { link.reconnecting = false; render(); refresh(); } });
+            room.on(lk.RoomEvent.Reconnected, () => {
+                if (active !== link) return;
+                clearTimeout(link.reconnectTimer);
+                link.reconnecting = false;
+                render(); refresh();
+            });
             room.on(lk.RoomEvent.Disconnected, (reason) => {
                 if (active !== link) return;
                 const code = Number.isInteger(reason) ? lk.DisconnectReason?.[reason] : '';
                 if (code === 'DUPLICATE_IDENTITY') {
-                    stopEntry('این حساب در دستگاه یا صفحهٔ دیگری وارد شده است. (DUPLICATE_IDENTITY)');
-                } else if (link.confirmed) {
-                    if (!['ROOM_DELETED','CLIENT_INITIATED'].includes(code)) {
-                        note(`ارتباط رسانه قطع شد. هر زمان کلاس آماده باشد، دوباره وصل می‌شویم. (${code || 'ROOM-DISCONNECTED'})`);
-                    }
-                    retryAt = performance.now() + 1700 + Math.random()*850;
-                } else {
-                    if (connecting && code !== 'ROOM_DELETED') return; // The connect promise owns initial failure.
-                    if (code !== 'ROOM_DELETED') retryEntry();
-                }
+                    stopEntry(failure('DUPLICATE_IDENTITY','این حساب در دستگاه یا صفحهٔ دیگری وارد شده است. برای ورود اینجا، اول صفحهٔ دیگر را ببند.',false));
+                } else if (connecting && code !== 'ROOM_DELETED') return; // Initial rejection belongs to connect().
+                else if (['PARTICIPANT_REMOVED','USER_REJECTED'].includes(code)) {
+                    stopEntry(failure('RTC-REFUSED','سرور رسانه ادامهٔ ورود را نپذیرفت. با مسئول مدرسه بررسی کن.',false));
+                } else if (!['ROOM_DELETED','CLIENT_INITIATED'].includes(code)) retryEntry(disconnectedFailure());
                 release(link, true); refresh();
             });
             await Promise.race([
                 room.connect(ticket.url, ticket.token, {autoSubscribe:false, maxRetries:1, websocketTimeout:12000, peerConnectionTimeout:15000}),
                 new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('RTC deadline')), 28000); }),
             ]);
+            if (active === link) entryStage = 'confirm';
         } catch (error) {
             const current = link ? active === link : pending === flow;
-            if (current) retryEntry(error);
-            if (link && active === link) release(link, true);
-            else room?.disconnect().catch(() => {});
+            if (current) retryEntry(link ? mediaFailure(error,entryStage) : schoolFailure(error,entryStage,action),ticket);
+            if (link && active === link) release(link,true);
+            else if (room && !link) await disposeRoom(room);
         } finally {
             clearTimeout(deadline);
-            entryStage = '';
+            if (!active) { entryStage = ''; clearTimeout(slowTimer); }
             connecting = false;
             render(); refresh();
         }
@@ -1217,8 +1445,9 @@
             const result = await api('status', {...local, ...position, chat:chatCursor, people,
                 profilesRev:hasAccess() ? state.profilesRev : undefined, qualityRev:hasAccess() ? state.qualityRev : undefined});
             if (captured !== flow || stopped) return;
+            const siteReturned = statusFailures > 0;
             statusFailures = statusRetryAt = 0;
-            siteIssue = '';
+            siteIssue = null;
             const prior = state;
             if (result.admitted && result.epoch === prior.epoch && result.lesson === prior.lesson) {
                 if (result.profilesRev && result.profilesRev === prior.profilesRev) result.profiles ??= prior.profiles;
@@ -1231,17 +1460,24 @@
                 stopEntry(); // Never follow a different bell or reopen a finished demo/repeat from an old click.
             }
             if (opening && state.lesson) opening.lesson ??= state.lesson;
-            if (active && (active.epoch !== state.epoch || active.lesson !== state.lesson || (!result.ready && !awaitingConfirmation())
-                || !['live', ...(staff ? ['starting'] : [])].includes(state.phase))) release(active);
-            if (staff && prior.lesson && state.phase === 'idle') stopEntry();
+            const permittedPhase = state.phase === 'live' || (staff && state.phase === 'starting');
+            // 'paused' with ready=false can mean the school momentarily couldn't sample the SFU.
+            // Withdraw access now, but retain the same transport briefly if its generation still matches.
+            const uncertain = state.phase === 'paused' && state.ready === false;
+            if (active && (active.epoch !== state.epoch || active.lesson !== state.lesson || (!permittedPhase && !uncertain))) release(active);
+            if (staff && prior.lesson && state.phase === 'idle') { resetEntry(); stopEntry(); }
+            if (wanted && !opening && prior.lesson && (state.lesson !== prior.lesson
+                || (state.epoch && prior.epoch && state.epoch !== prior.epoch))) resetEntry();
+            if (siteReturned && dormant && wanted && state.ready && state.joinable) resetEntry();
             // Repeat choices never auto-open and don't change the ordinary timetable's auto-open rules.
             const regularChoices = (state.schedule?.choices || []).filter(choice => !isRepeatSlot(choice.id));
             // Observe/rejoin one lesson per entry. An old tab never starts the next lesson on its own.
             if (state.lesson || state.phase === 'reserved' || regularChoices.some(choice => choice.id === fridaySlot || choice.manual)
                 || (!state.schedule?.timed && regularChoices.length > 1)) autoStart = false;
-            if (active && local.sid && scope().sid === local.sid && connected() && result.admitted === true) {
+            if (result.ready && permittedPhase && active && local.sid && scope().sid === local.sid && connected() && result.admitted === true) {
                 active.confirmed = true;
-                opening = null; attempts = retryAt = 0; entryIssue = '';
+                active.unconfirmedSince = null;
+                opening = null; resetEntry();
                 admitted = true; seconds = result.seconds || {};
                 render();
                 attention.snapshot(result.profiles, pushChat(result.chat), result.chatMore, active.room.localParticipant.identity);
@@ -1250,20 +1486,22 @@
                 needsRefresh ||= !!result.chatMore;
             } else {
                 suspendActivity();
-                if (active && !active.confirmed && !awaitingConfirmation()) {
-                    release(active, true);
-                    retryEntry();
+                if (active && !connecting && !active.reconnecting) {
+                    active.unconfirmedSince ??= since();
+                    if (active.confirmed ? since() - active.unconfirmedSince >= readmitGrace : !awaitingConfirmation()) {
+                        retryEntry(confirmationFailure());
+                        release(active,true);
+                    }
                 }
             }
-            if (opening && performance.now() >= opening.until) {
-                entryIssue ||= 'ورود در زمان مقرر تأیید نشد. دوباره تلاش کن. (ENTRY-CONFIRM)';
-                stopEntry();
+            if (opening && since() >= opening.until) {
+                stopEntry(entryIssue || confirmationFailure()); release(active,true);
             }
-            if (!active && !connecting && wanted && state.ready && performance.now() >= retryAt
+            if (!active && !retiring && !dormant && !connecting && wanted && state.ready && since() >= retryAt
                 && (!staff || state.slot !== fridaySlot || optedIntoTest)) {
                 if (state.joinable) {
                     const info = {lesson:state.lesson,epoch:state.epoch};
-                    enter(() => api('ticket',info));
+                    enter('ticket',info);
                 } else if (staff && state.resumable && state.slot) {
                     // Try one fresh generation after an unconfirmed start, never after a lasting error.
                     if (!state.startFailure && !state.callbackMissing) openSlot(state.slot);
@@ -1286,9 +1524,9 @@
                 needsRefresh = true;
                 return;
             }
-            if (!temporaryEntryError(error)) {
+            siteIssue = schoolFailure(error,'status');
+            if (!siteIssue.retry) {
                 permanent = true;
-                siteIssue = error.message;
                 stopEntry(); release(active, true); clearActivity();
                 return;
             }
@@ -1296,10 +1534,12 @@
             // media SID on a single lost school response. Only a fresh status can readmit.
             statusFailures++;
             statusRetryAt = performance.now() + Math.min(20000, 600 * 2 ** Math.min(6, statusFailures-1)) * (1+Math.random()*.45);
-            siteIssue = 'پاسخ سایت مدرسه نرسید. دوباره تلاش می‌کنیم؛ اگر سایت باز می‌شود، نمای سبک هم در دسترس است. (SITE-STATUS)';
+            if (offline()) siteIssue.text = 'مرورگر قطع شبکه را گزارش می‌کند و پاسخ سایت مدرسه نرسید.';
             suspendActivity();
             if (active && !awaitingConfirmation() && statusFailures >= 3) release(active);
-            if (opening && performance.now() >= opening.until) stopEntry();
+            if (opening && since() >= opening.until) {
+                stopEntry(entryIssue || confirmationFailure()); release(active,true);
+            }
         } finally {
             polling = false;
             if (!boardOnly) {
@@ -1618,11 +1858,13 @@
             if (link === active) { refresh(); render(); }
         }
     });
-    el('enable-audio').addEventListener('click', () => run(async () => {
+    const playAudio = () => run(async () => {
         if (!hasAccess()) return;
         try { await active.room.startAudio(); }
         catch (_) { throw new PublicError('پخش صدا روی دستگاه شنونده فعال نشد. (AUDIO-PLAYBACK)'); }
-    }));
+    });
+    el('enable-audio').addEventListener('click', playAudio);
+    el('play-class-audio')?.addEventListener('click',playAudio);
     el('chat-form').addEventListener('submit', event => {
         event.preventDefault();
         run(async () => {
@@ -1634,22 +1876,22 @@
     el('leave').addEventListener('click', event => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         // The single exit goes back to the school panel without ending the lesson for everyone.
-        wanted = false; stopped = true; flow++; clearTimeout(pollTimer);
-        release(active,true);
+        wanted = false; stopped = true; flow++; clearTimeout(pollTimer); clearTimeout(slowTimer);
+        clearStudy(); release(active,true);
     });
     if (staff) {
         el('slot').addEventListener('change', () => { autoStart = false; render(); });
         el('open').addEventListener('click', () => run(async () => {
-            if (state.phase === 'closing' || state.ready === null || permanent) return;
+            if (state.phase === 'closing' || !state.ready || permanent || active || retiring || connecting || opening) return;
             const choice = state.slot || el('slot').value;
             const slot = choice === fridaySlot || isRepeatSlot(choice) ? choice : Number(choice);
             if (!slot) return;
             optedIntoTest = slot === fridaySlot;
             wanted = true;
             autoStart = false;
-            attempts = retryAt = 0; entryIssue = '';
-            note();
-            await openSlot(slot, true);
+            resetEntry(); note();
+            if (state.joinable) await enter('ticket',{lesson:state.lesson,epoch:state.epoch},true);
+            else await openSlot(slot,true);
         }));
         el('toggle-access').addEventListener('click', () => setAccessMenu(el('access-menu').hidden));
         document.addEventListener('click', event => {
@@ -1729,19 +1971,32 @@
                 finishClass(lesson,test);
             }
         });
-    } else el('join').addEventListener('click', () => { wanted = true; attempts = retryAt = 0; entryIssue = ''; note(); render(); refresh(); });
-    window.addEventListener('pagehide', () => { stopped = true; flow++; clearTimeout(pollTimer); release(active,true); });
+    }
+    el('join')?.addEventListener('click', () => {
+        if (permanent || active || retiring || connecting || opening) return;
+        wanted = true; resetEntry(); note(); render(); refresh();
+    });
+    window.addEventListener('pagehide', () => {
+        stopped = true; flow++; clearTimeout(pollTimer); clearTimeout(slowTimer);
+        clearStudy(); release(active,true);
+    });
     window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; refresh(); } });
     document.addEventListener('visibilitychange', () => { render(); if (!document.hidden) refresh(); });
     window.addEventListener('online', () => {
-        if (!statusFailures) return;
-        statusRetryAt = performance.now() + 250 + Math.random()*800;
+        if (stopped || permanent || since()-lastOnline < 4000) return;
+        lastOnline = since();
+        const wake = since()+250+Math.random()*800;
+        if (statusFailures) statusRetryAt = wake;
+        if (wanted && !active && !connecting && entryIssue?.retry) {
+            if (dormant) { dormant = false; attempts = 0; }
+            retryAt = wake; statusRetryAt = wake;
+        }
         refresh();
     });
     if (!window.isSecureContext || (!lk && (typeof window.RTCPeerConnection !== 'function' || typeof window.WebSocket !== 'function'))
         || typeof fetch !== 'function' || typeof AbortController !== 'function') {
         permanent = true;
-        entryIssue = 'ورود صوتی به HTTPS معتبر و مرورگر سازگار با WebRTC نیاز دارد. برای خواندن درس از نمای سبک استفاده کن. (BROWSER-RTC)';
+        entryIssue = browserFailure();
     }
     render();
     root.dataset.entryReady = 'yes';

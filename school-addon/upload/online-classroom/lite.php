@@ -6,7 +6,7 @@ const CL_LITE_ROWS = 128;
 const CL_LITE_POINTS = 2600;
 const CL_LITE_MESSAGES = 16;
 
-/** One bounded snapshot, only on navigation. No SFU calls, writes, attendance or background jobs. */
+/** One bounded snapshot for a read-only view. No SFU calls, writes, attendance or background jobs. */
 function cl_lite_snapshot(ClassroomStore $s, array $cfg, array $class, array $actor): ?array
 {
     return cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $cfg, $class, $actor) {
@@ -22,6 +22,23 @@ function cl_lite_snapshot(ClassroomStore $s, array $cfg, array $class, array $ac
             'undone'=>$layer['undone'] ?? [], 'ink'=>$layer['seq'] > CL_LITE_ROWS ? null
                 : ($layer['seq'] ? $s->rows('ink:' . $id . ':' . $layer['key'], CL_LITE_ROWS) : [])];
     });
+}
+
+function cl_lite_file_href(int $class, array $snapshot): string
+{
+    return cl_href(['class'=>$class,'route'=>'content','light'=>'1','lesson'=>$snapshot['lesson'],
+        'epoch'=>$snapshot['epoch'],'doc'=>$snapshot['doc']['id']]);
+}
+
+/** The same bounded, current-file-only view for a browser still trying to join. */
+function cl_lite_payload(int $class, array $snapshot): array
+{
+    $doc = $snapshot['doc'];
+    return ['lesson'=>$snapshot['lesson'],'epoch'=>$snapshot['epoch'],'subject'=>$snapshot['subject'],
+        'clock'=>cl_tehran_clock($snapshot['at'], true), 'page'=>$snapshot['page'],
+        'doc'=>$doc === null ? null : ['name'=>$doc['name'],'href'=>cl_lite_file_href($class, $snapshot)],
+        'paths'=>cl_lite_paths($snapshot['ink'], $snapshot['undone']),
+        'chat'=>array_values(array_map(static fn($msg) => ['by'=>$msg['by'],'text'=>$msg['text']], $snapshot['chat']))];
 }
 
 /** Return only bounded SVG geometry. A partial preview must never resurrect erased marks. */

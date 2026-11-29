@@ -123,6 +123,11 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         if (pageUrl.pathname==='/teacher') return send(res,'text/html; charset=UTF-8',staffHTML);
         if (pageUrl.pathname==='/student') return send(res,'text/html; charset=UTF-8',pupilHTML);
         if (pageUrl.pathname==='/fixture.js') return send(res,'text/javascript',`(${observeBoard})();`);
+        if (pageUrl.searchParams.get('view')==='lite' && pageUrl.searchParams.get('format')==='json') {
+            assert.equal(req.method,'GET');
+            return send(res,'application/json',JSON.stringify({ok:true,snapshot:admittedAt ? {lesson,epoch,subject:'ریاضی',clock:'08:32:10',
+                page:1,paths:[],doc:null,chat:[{by:'دبیر',text:'در حال خواندن درس تا اتصال صدا'}]} : null}));
+        }
         if (pageUrl.searchParams.get('name') === 'assets/livekit-client.umd.js') {
             return send(res,'text/javascript',Buffer.concat([fixture.asset('livekit-client.umd.js'),Buffer.from(`\n;(${observeRoom})();`)]));
         }
@@ -216,7 +221,31 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         await page.getByText('در حال بارگیری بخش صدا و ویدیو…',{exact:true}).waitFor({timeout:2000});
         assert.equal(await page.locator('#waiting').getAttribute('data-wait'),'yes');
     } finally { releaseSdk(); }
-    const teacher=await coldTeacher, student=await open('/student');
+    const teacher=await coldTeacher;
+    let pupilPage, blocked = true, denied = 0;
+    let readyPupil;
+    const pupilReady = new Promise(resolve=>{readyPupil=resolve;});
+    lastStage='blocked pupil signal';
+    const connectingPupil = open('/student',async page=>{
+        pupilPage=page;
+        await page.routeWebSocket(/\/rtc(?:\?|$)/, ws=>{
+            if (blocked) { denied++; ws.close({code:1011,reason:'isolated unavailable signaling'}); }
+            else ws.connectToServer();
+        });
+        readyPupil();
+    });
+    const initialAdmission=connectingPupil.then(()=>{ if (blocked) assert.fail('not admitted while the signal was blocked'); });
+    await Promise.race([pupilReady,initialAdmission]);
+    await Promise.race([pupilPage.locator('#entry-lite').getByText('در حال خواندن درس تا اتصال صدا').waitFor({timeout:11_000}),initialAdmission]);
+    assert.ok(denied>=1 && !members[pupil],'blocked WSS had no pupil admission');
+    const beforeUnblock = performance.now();
+    blocked = false;
+    // Exercise the browser's normal network-return handler; no refresh button or second page.
+    await pupilPage.evaluate(()=>dispatchEvent(new Event('online')));
+    lastStage='automatic pupil signal recovery';
+    const student=await connectingPupil;
+    assert.equal(await student.locator('#entry-lite').isHidden(),true);
+    t.diagnostic(`BACI_ENTRY pupil study while signal blocked; automatic real LiveKit admission in ${(performance.now()-beforeUnblock).toFixed(1)} ms after network-return event`);
     assert.ok(admittedAt-startedAt>=0 && admittedAt-startedAt<32_000);
     await student.waitForFunction(()=>window.boardQA.hints>=1,{},{timeout:8_000});
     assert.equal(await student.evaluate(()=>window.boardQA.room.localParticipant.permissions.canPublishData),false);
@@ -236,7 +265,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         return route.continue();
     });
     await student.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
-    try { await student.getByText(/SITE-STATUS/).waitFor({timeout:8000}); }
+    try { await student.locator('#wait-message').filter({hasText:/SITE-STATUS/}).waitFor({timeout:8000}); }
     catch (error) {
         throw new Error(`school-response fault=${!!lostStatusAt} wait=${await student.locator('#wait-message').textContent()}`,{cause:error});
     }
@@ -291,7 +320,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     assert.notEqual(oldSID,newSID);
     await rejoined.waitForFunction(()=>window.boardQA.widget.position().ink===8,undefined,{timeout:3000});
     for (const cursor of [0,2,4,6]) assert.ok(log.some(r=>!r.staff && r.sid===newSID && r.ink===cursor),`new SID consumes page after cursor ${cursor}`);
-    t.diagnostic(`BACI_BOARD_RTC Chromium teacher+pupil; same SID after dropped school response ${schoolRecovery.toFixed(1)} ms; ink after DB-ack fixture ${normal.toFixed(1)} ms; dropped recovery ${lostMs.toFixed(1)} ms; real permission revoke/restore, new SID, and paged checkpoints passed`);
+    t.diagnostic(`BACI_BOARD_RTC real Chromium-family teacher+pupil; same SID after dropped school response ${schoolRecovery.toFixed(1)} ms; ink after DB-ack fixture ${normal.toFixed(1)} ms; dropped recovery ${lostMs.toFixed(1)} ms; real permission revoke/restore, new SID, and paged checkpoints passed`);
     await dataGrant(owner,true,true);
     const sourceGrant = () => window.boardQA.room.localParticipant.permissions?.canPublishSources?.includes(2);
     await teacher.waitForFunction(sourceGrant,undefined,{timeout:5000});

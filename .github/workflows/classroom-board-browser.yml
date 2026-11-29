@@ -1,4 +1,4 @@
-name: Chromium classroom board over actual WebRTC
+name: Packaged classroom entry and board over actual WebRTC
 on:
   workflow_dispatch:
   push:
@@ -8,7 +8,7 @@ on:
       - tests/classroom-entry-browser.cjs
       - tests/fixtures/classroom-entry-request.php
       - tests/fixtures/classroom-browser.cjs
-      - artifacts/school-classroom-plugin-v0.4.29.zip
+      - artifacts/school-classroom-plugin-v0.4.30.zip
 permissions:
   contents: read
 jobs:
@@ -46,10 +46,61 @@ jobs:
       - name: Verify the packaged classroom with a real teacher and pupil
         run: |
           set -euo pipefail
-          export MPM_TEST_CLASSROOM_ZIP="$GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.29.zip" MPM_TEST_PHP=php8.3
+          export MPM_TEST_CLASSROOM_ZIP="$GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.30.zip" MPM_TEST_PHP=php8.3
           log="$RUNNER_TEMP/board-chromium.log"
           trap 'proof=$(head -38 "$log" | paste -sd "|"); echo "::error title=Chromium board::${proof:0:3700}"' ERR
-          (cd artifacts && sha256sum --strict -c SHA256SUMS-v0.4.29.txt)
+          (cd artifacts && sha256sum --strict -c SHA256SUMS-v0.4.30.txt)
           node --test --test-concurrency=1 tests/classroom-entry-browser.cjs tests/classroom-board-livekit-browser.cjs 2>&1 | tee "$log"
           grep -E 'BACI_(BOARD_RTC|ENTRY) ' "$log" | while read -r line; do echo "::notice title=Real WebRTC board::$line"; done
           grep -Fxq '# skipped 0' "$log"
+  windows-edge:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Use the installed Microsoft Edge and pinned Windows SFU
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          if (!(Test-Path -LiteralPath $edge)) { throw 'Windows fixture requires Microsoft Edge' }
+          Write-Host "::notice title=Microsoft Edge on Windows::$((Get-Item -LiteralPath $edge).VersionInfo.ProductVersion)"
+          $php = (Get-Command php.exe).Source
+          $w = Join-Path $env:RUNNER_TEMP classroom-edge
+          New-Item -ItemType Directory -Force "$w/site/assets/fonts/screen", "$w/sfu" | Out-Null
+          Copy-Item server/recorder/fonts/*.woff2 "$w/site/assets/fonts/screen/"
+          if ((& $php -m) -notcontains 'pdo_sqlite') {
+            $ext = Join-Path (Split-Path $php) ext
+            @("extension_dir=`"$ext`"",'extension=pdo_sqlite','extension=mbstring') | Set-Content -Encoding ascii "$w/php.ini"
+            $env:PHPRC = "$w/php.ini"
+            "PHPRC=$w/php.ini" | Out-File $env:GITHUB_ENV -Append
+          }
+          if ((& $php -m) -notcontains 'pdo_sqlite') { throw 'Windows test PHP lacks PDO SQLite' }
+          npm.cmd --prefix $w install --no-save --ignore-scripts playwright-core@1.60.0
+          $sfu = 'livekit_1.13.11_windows_amd64.zip'
+          gh release download v1.13.11 --repo livekit/livekit --pattern $sfu --dir $w
+          if ((Get-FileHash "$w/$sfu" -Algorithm SHA256).Hash -ne '5d071ea43339f0140d24a66f0b2ff8a7bf6c4d0dceb19b30abca835670213667') { throw 'Unreviewed Windows SFU' }
+          Expand-Archive "$w/$sfu" "$w/sfu"
+          $server = Get-ChildItem "$w/sfu" -Recurse -Filter livekit-server.exe | Select-Object -First 1
+          if (!$server) { throw 'Missing pinned Windows LiveKit executable' }
+          @("MPM_TEST_CHROMIUM=$edge", "MPM_TEST_PHP=$php", "MPM_TEST_BACI=$w/site", "MPM_TEST_LIVEKIT=$($server.FullName)",
+            "MPM_TEST_PLAYWRIGHT=$w/node_modules/playwright-core") | Out-File $env:GITHUB_ENV -Append
+      - name: Rehearse entry failures and real recovery with Microsoft Edge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:MPM_TEST_CLASSROOM_ZIP = "$env:GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.30.zip"
+          foreach ($line in Get-Content artifacts/SHA256SUMS-v0.4.30.txt) {
+            $hash,$name = $line -split '  ',2
+            if ((Get-FileHash "artifacts/$name" -Algorithm SHA256).Hash -ne $hash) { throw "Unreviewed $name" }
+          }
+          $log = "$env:RUNNER_TEMP/edge-classroom.log"
+          node --test --test-concurrency=1 tests/classroom-entry-browser.cjs tests/classroom-board-livekit-browser.cjs | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged classroom failed on Microsoft Edge' }
+          if ((Get-Content $log) -notcontains '# skipped 0') { throw 'Browser tests were skipped' }
+          Select-String -Path $log -Pattern 'BACI_(BOARD_RTC|ENTRY) ' | ForEach-Object { Write-Host "::notice title=Windows Edge rehearsal::$($_.Line)" }

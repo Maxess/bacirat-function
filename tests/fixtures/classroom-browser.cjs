@@ -14,7 +14,8 @@ function send(res, type, bytes, headers={}) {
 function packaged(t) {
     const work = mkdtempSync(join(tmpdir(),'baci-classroom-browser-'));
     t.after(()=>rmSync(work,{recursive:true,force:true}));
-    execFileSync('unzip',['-q',archive,'-d',work]);
+    if (process.platform === 'win32') execFileSync('python',['-m','zipfile','-e',archive,work]);
+    else execFileSync('unzip',['-q',archive,'-d',work]);
     const render = (role='teacher', live=false) => execFileSync(php,[join(__dirname,'classroom-browser-room.php')],{env:{...process.env,
         MPM_TEST_CLASSROOM_ROOT:work, MPM_TEST_ROOM_ROLE:role, MPM_TEST_ROOM_LIVE:live?'yes':'no'}});
     const entryRequest = (request = {}) => JSON.parse(execFileSync(php,[join(__dirname,'classroom-entry-request.php')],{env:{...process.env,
@@ -37,14 +38,19 @@ function packaged(t) {
     };
     return {render,entryRequest,asset,serve};
 }
-async function serveBrowser(t, handler, browserArgs = []) {
+async function serveBrowser(t, handler, browserArgs = [], upgrade) {
     const server = createServer((req,res) => {
         Promise.resolve().then(() => handler(req,res,new URL(req.url,'http://fixture'))).catch(error=>{
             if (!res.headersSent) res.writeHead(500).end(String(error)); else res.destroy(error);
         });
     });
+    const sockets = new Set();
+    if (upgrade) server.on('upgrade',(req,socket)=>{
+        sockets.add(socket); socket.on('close',()=>sockets.delete(socket)); socket.on('error',()=>socket.destroy());
+        upgrade(req,socket);
+    });
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-    t.after(()=>{server.closeAllConnections(); server.close();});
+    t.after(()=>{for (const socket of sockets) socket.destroy(); server.closeAllConnections(); server.close();});
     const browser = await require(playwright).chromium.launch({executablePath:chromium,headless:true,args:['--no-sandbox',...browserArgs]});
     t.after(()=>browser.close());
     return {browser,origin:`http://127.0.0.1:${server.address().port}`};
