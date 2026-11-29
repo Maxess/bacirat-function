@@ -19,7 +19,7 @@ function packaged(t) {
     const render = (role='teacher', live=false) => execFileSync(php,[join(__dirname,'classroom-browser-room.php')],{env:{...process.env,
         MPM_TEST_CLASSROOM_ROOT:work, MPM_TEST_ROOM_ROLE:role, MPM_TEST_ROOM_LIVE:live?'yes':'no'}});
     const entryRequest = (request = {}) => JSON.parse(execFileSync(php,[join(__dirname,'classroom-entry-request.php')],{env:{...process.env,
-        MPM_TEST_CLASSROOM_ROOT:work, MPM_TEST_ENTRY_REQUEST:JSON.stringify(request)}}));
+        MPM_TEST_CLASSROOM_ROOT:work, MPM_TEST_ENTRY_REQUEST:JSON.stringify(process.platform==='win32' ? {...request,documents:false} : request)}}));
     const asset = name => readFileSync(join(work,'assets',name));
     const serve = (url,res) => {
         const route = url.searchParams.get('route'), name = url.searchParams.get('name') || '';
@@ -45,9 +45,9 @@ async function serveBrowser(t, handler, browserArgs = [], upgrade) {
         });
     });
     const sockets = new Set();
-    if (upgrade) server.on('upgrade',(req,socket)=>{
+    if (upgrade) server.on('upgrade',(req,socket,head)=>{
         sockets.add(socket); socket.on('close',()=>sockets.delete(socket)); socket.on('error',()=>socket.destroy());
-        upgrade(req,socket);
+        upgrade(req,socket,head);
     });
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     t.after(()=>{for (const socket of sockets) socket.destroy(); server.closeAllConnections(); server.close();});

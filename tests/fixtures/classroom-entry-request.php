@@ -45,14 +45,21 @@ $lesson = ['id'=>$id,'class_id'=>22,'class_name'=>'هفتم۱','year'=>'1405/140
     'pulses'=>['teacher-1'=>['sid'=>'PA_Teacher','at'=>$now]],'first_seen'=>[], 'seconds'=>[]];
 $s->put('active','22',['id'=>$id]);
 $s->put('lesson',$id,$lesson);
-$bytes = "%PDF-1.4\nSynthetic lesson attachment\n";
-$file = cl_lesson_dir($id,true) . '/' . $doc;
-file_put_contents($file,$bytes);
-$oldFile = dirname($file) . '/' . $old;
-file_put_contents($oldFile,$bytes);
-$row = ['id'=>$doc,'name'=>'worksheet.pdf','mime'=>'application/pdf','pages'=>2,'bytes'=>strlen($bytes)];
+// Browser-only Windows rehearsals have no PHP attachment storage. Linux tests the
+// unchanged production private-path and byte-range guards against real files.
+$file = $oldFile = null;
 $activity = cl_activity($s,$id);
-$activity['doc'] = $phase === 'empty' ? null : $doc; $activity['docs'] = [$doc=>$row, $old=>array_replace($row,['id'=>$old])]; $activity['page'] = 2;
+if (($request['documents'] ?? true) === true) {
+    $bytes = "%PDF-1.4\nSynthetic lesson attachment\n";
+    $file = cl_lesson_dir($id,true) . '/' . $doc;
+    file_put_contents($file,$bytes);
+    $oldFile = dirname($file) . '/' . $old;
+    file_put_contents($oldFile,$bytes);
+    $row = ['id'=>$doc,'name'=>'worksheet.pdf','mime'=>'application/pdf','pages'=>2,'bytes'=>strlen($bytes)];
+    $activity['doc'] = $phase === 'empty' ? null : $doc;
+    $activity['docs'] = [$doc=>$row, $old=>array_replace($row,['id'=>$old])];
+    $activity['page'] = 2;
+}
 $s->put('activity',$id,$activity);
 for ($i=1; $i<=19; $i++) cl_chat($s,$lesson,['role'=>'student','identity'=>'student-1','name'=>'همکلاسی'] ,
     $i===19 ? '<b>پیام تازهٔ آزمون</b>' : "پیام آزمون $i",$now-80+$i*3);
@@ -65,5 +72,6 @@ ob_start();
 $body = ob_get_clean();
 $status = http_response_code() ?: 200;
 if ($before !== $db->query("SELECT * FROM $table ORDER BY bucket,item")->fetchAll(PDO::FETCH_ASSOC)) throw new RuntimeException('A read changed store state');
-unlink($file); unlink($oldFile); rmdir(dirname($file)); rmdir($dir . '/documents'); rmdir($dir);
+if ($file !== null) { unlink($file); unlink($oldFile); rmdir(dirname($file)); rmdir($dir . '/documents'); }
+rmdir($dir);
 echo json_encode(['status'=>$status,'body'=>$body], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);

@@ -5,6 +5,7 @@ const {createHash} = require('node:crypto');
 const {setTimeout:delay} = require('node:timers/promises');
 const {packaged, serveBrowser, send, skip} = require('./fixtures/classroom-browser.cjs');
 const lite = {view:'lite'}, liteJson={...lite,format:'json'};
+const hasAttachments = process.platform !== 'win32';
 const file = {route:'content',light:'1',lesson:'a'.repeat(32),epoch:'e'.repeat(24),doc:'b'.repeat(32)};
 
 test('light mode has no media session, is read-only and enforces live class and attachment scope', {skip,timeout:65_000}, t=>{
@@ -12,7 +13,7 @@ test('light mode has no media session, is read-only and enforces live class and 
     const page=f.entryRequest({query:lite});
     assert.equal(page.status,200);
     assert.match(page.body,/آخرین پیام‌های کلاس/);
-    assert.match(page.body,/صفحهٔ ۲.*از فایل/);
+    if (hasAttachments) assert.match(page.body,/صفحهٔ ۲.*از فایل/);
     assert.match(page.body,/&lt;b&gt;پیام تازهٔ آزمون&lt;\/b&gt;/);
     assert.equal((page.body.match(/<li>/g)||[]).length,16);
     assert.equal((page.body.match(/<path /g)||[]).length,1,'erased stroke is not published by the snapshot');
@@ -23,9 +24,12 @@ test('light mode has no media session, is read-only and enforces live class and 
     const {ok,snapshot}=JSON.parse(json.body);
     assert.equal(ok,true); assert.equal(snapshot.chat.length,16);
     assert.equal(snapshot.chat[0].text,'<b>پیام تازهٔ آزمون</b>');
-    assert.equal(snapshot.paths.length,1); assert.equal(snapshot.page,2);
-    assert.deepEqual(Object.keys(snapshot.doc).sort(),['href','name']);
-    assert.equal(new URL(snapshot.doc.href,'https://fixture.invalid').searchParams.get('doc'),'b'.repeat(32));
+    assert.equal(snapshot.paths.length,1);
+    if (hasAttachments) {
+        assert.equal(snapshot.page,2);
+        assert.deepEqual(Object.keys(snapshot.doc).sort(),['href','name']);
+        assert.equal(new URL(snapshot.doc.href,'https://fixture.invalid').searchParams.get('doc'),'b'.repeat(32));
+    } else assert.equal(snapshot.doc,null);
     assert.doesNotMatch(json.body,/token|secret|csrf|worksheet.*worksheet/);
     assert.ok(Buffer.byteLength(json.body)<16*1024);
     assert.equal(f.entryRequest({query:liteJson,method:'POST'}).status,405);
@@ -44,13 +48,15 @@ test('light mode has no media session, is read-only and enforces live class and 
     const empty=f.entryRequest({query:lite,phase:'empty'});
     assert.equal(empty.status,200); assert.doesNotMatch(empty.body,/worksheet\.pdf|Deprecated/);
     assert.match(empty.body,/آخرین پیام‌های کلاس/);
-    const good=f.entryRequest({query:file,range:'bytes=0-4'});
-    assert.deepEqual(good,{status:206,body:'%PDF-'});
-    for (const request of [{query:{...file,epoch:'9'.repeat(24)}},{query:{...file,doc:'c'.repeat(32)}},
-        {query:{...file,photo:'student-1'}},{query:file,phase:'stale'},{query:file,actor:2},{query:file,actor:0},
-        {query:{...file,light:'0'}},{query:file,method:'POST'}]) {
-        const r=f.entryRequest(request);
-        assert.ok(r.status>=400, JSON.stringify(request)); assert.equal(r.body,'');
+    if (hasAttachments) {
+        const good=f.entryRequest({query:file,range:'bytes=0-4'});
+        assert.deepEqual(good,{status:206,body:'%PDF-'});
+        for (const request of [{query:{...file,epoch:'9'.repeat(24)}},{query:{...file,doc:'c'.repeat(32)}},
+            {query:{...file,photo:'student-1'}},{query:file,phase:'stale'},{query:file,actor:2},{query:file,actor:0},
+            {query:{...file,light:'0'}},{query:file,method:'POST'}]) {
+            const r=f.entryRequest(request);
+            assert.ok(r.status>=400, JSON.stringify(request)); assert.equal(r.body,'');
+        }
     }
 });
 
@@ -112,7 +118,7 @@ test('light read-only fallback works with no JS and also appears automatically o
     assert.equal(await htmlOnly.locator('.lite-board path').count(),1);
     const start=requests.length;
     await htmlOnly.getByRole('link',{name:'تازه‌کردن',exact:true}).click();
-    await htmlOnly.getByText('دریافت فایل اصلی').waitFor();
+    await htmlOnly.getByText(hasAttachments ? 'دریافت فایل اصلی' : 'آخرین پیام‌های کلاس',{exact:true}).waitFor();
     assert.ok(requests.slice(start).length<=2,'manual refresh fetches only the page and possibly its stylesheet');
     await htmlOnly.close();
 

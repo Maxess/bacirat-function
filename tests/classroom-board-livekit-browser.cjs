@@ -8,6 +8,7 @@ const {mkdtempSync, rmSync, writeFileSync} = require('node:fs');
 const {tmpdir} = require('node:os');
 const {join} = require('node:path');
 const {once} = require('node:events');
+const {connect} = require('node:net');
 const {setTimeout:delay} = require('node:timers/promises');
 const {packaged, serveBrowser, send, skip} = require('./fixtures/classroom-browser.cjs');
 const livekit = process.env.MPM_TEST_LIVEKIT;
@@ -117,11 +118,13 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     const bellDate=staffHTML.toString().match(/data-bell-date="([^"]+)"/)[1];
     const members = {}, ops = [], log = [];
     const lesson='qa-lesson', epoch='qa-epoch', owner='teacher-1', pupil='student-1';
-    let head=0, seq=0, unlock, replay=false, startedAt, admittedAt;
+    let head=0, seq=0, unlock, replay=false, startedAt, admittedAt, blocked=true, denied=0;
     let lastStage='first admission';
     const {browser,origin}=await serveBrowser(t,async (req,res,pageUrl)=>{
         if (pageUrl.pathname==='/teacher') return send(res,'text/html; charset=UTF-8',staffHTML);
         if (pageUrl.pathname==='/student') return send(res,'text/html; charset=UTF-8',pupilHTML);
+        if (/^\/rtc(?:\/v1)?\/validate$/.test(pageUrl.pathname)) return send(res,'text/plain','reachable');
+        if (pageUrl.pathname==='/healthz') return send(res,'text/plain','reachable');
         if (pageUrl.pathname==='/fixture.js') return send(res,'text/javascript',`(${observeBoard})();`);
         if (pageUrl.searchParams.get('view')==='lite' && pageUrl.searchParams.get('format')==='json') {
             assert.equal(req.method,'GET');
@@ -148,7 +151,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
                 assert.equal(input.action,'status');
                 return send(res,'application/json',JSON.stringify({ok:true,phase:'idle',ready:true,
                     schedule:{date:bellDate,choices:[{id:11,label:'زنگ ۱'}]}}));
-            } else if (input.action==='ticket') Object.assign(result,{url:url.replace('http','ws'),token:ticket(identity)});
+            } else if (input.action==='ticket') Object.assign(result,{url:(staff ? url : origin).replace('http','ws'),token:ticket(identity)});
             else if (input.action==='leave') {
                 if (members[identity]===input.sid) delete members[identity];
             } else if (input.action==='board-ink') {
@@ -182,7 +185,23 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
             return send(res,'application/json',JSON.stringify(result),{'Cache-Control':'no-store'});
         }
         if (!fixture.serve(pageUrl,res)) res.writeHead(404).end();
-    }, ['--use-fake-device-for-media-stream','--autoplay-policy=no-user-gesture-required']);
+    }, ['--use-fake-device-for-media-stream','--autoplay-policy=no-user-gesture-required'], (req,socket,initial)=>{
+        if (blocked) {
+            denied++;
+            socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+            return;
+        }
+        // Delay only the real upgrade. The browser never uses a Playwright WebSocket bridge,
+        // and the SFU receives the real protocol bytes and advertises its own ICE sockets.
+        const remote=connect(port,'127.0.0.1');
+        remote.on('error',()=>socket.destroy());
+        socket.on('close',()=>remote.destroy());
+        const headers=[];
+        for (let i=0;i<req.rawHeaders.length;i+=2) headers.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i+1]}`);
+        remote.write(`GET ${req.url} HTTP/1.1\r\n${headers.join('\r\n')}\r\n\r\n`);
+        if (initial.length) remote.write(initial);
+        socket.pipe(remote).pipe(socket);
+    });
     async function open(path, beforeGoto) {
         const page=await browser.newPage({permissions:path==='/teacher'?['microphone','camera']:[]});
         page.on('pageerror',error=>t.diagnostic(error.message));
@@ -222,16 +241,12 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         assert.equal(await page.locator('#waiting').getAttribute('data-wait'),'yes');
     } finally { releaseSdk(); }
     const teacher=await coldTeacher;
-    let pupilPage, blocked = true, denied = 0;
+    let pupilPage;
     let readyPupil;
     const pupilReady = new Promise(resolve=>{readyPupil=resolve;});
     lastStage='blocked pupil signal';
-    const connectingPupil = open('/student',async page=>{
+    const connectingPupil = open('/student',page=>{
         pupilPage=page;
-        await page.routeWebSocket(/\/rtc(?:\?|$)/, ws=>{
-            if (blocked) { denied++; ws.close({code:1011,reason:'isolated unavailable signaling'}); }
-            else ws.connectToServer();
-        });
         readyPupil();
     });
     const initialAdmission=connectingPupil.then(()=>{ if (blocked) assert.fail('not admitted while the signal was blocked'); });
