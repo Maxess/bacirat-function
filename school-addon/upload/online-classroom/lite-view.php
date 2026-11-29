@@ -20,6 +20,7 @@ $refresh = cl_href($go + ['view'=>'lite']);
     </section>
 <?php else:
     $doc = $snapshot['doc'];
+    $preview = $snapshot['preview'];
     $paths = cl_lite_paths($snapshot['ink'], $snapshot['undone']);
 ?>
     <section aria-labelledby="lite-board">
@@ -33,15 +34,20 @@ $refresh = cl_href($go + ['view'=>'lite']);
         <?php endif; ?>
         <?php if ($paths === null): ?>
             <p>پیش‌نمایش خطوط این صفحه در نمای سبک قابل نمایش نیست. در صورت امکان از نمای کامل تخته استفاده کن.</p>
-        <?php elseif ($paths): ?>
-            <?php if ($doc): ?><p>خطوط روی فایل، جدا از تصویر فایل:</p><?php endif; ?>
+        <?php elseif ($paths && $doc && !$preview): ?><p>خطوط روی فایل، جدا از تصویر فایل:</p><?php endif; ?>
+        <?php if ($preview): ?>
+            <div class="lite-preview"><img src="<?= cl_html(cl_lite_preview_href($class['id'],$snapshot)) ?>"
+                width="<?= $preview['width'] ?>" height="<?= $preview['height'] ?>" alt="تصویر صفحهٔ فعال تخته">
+        <?php endif; ?>
+        <?php if ($paths): ?>
             <svg class="lite-board" viewBox="0 0 10000 10000" preserveAspectRatio="none" role="img" aria-label="پیش‌نمایش خطوط ثبت‌شدهٔ تخته"
                  xmlns="http://www.w3.org/2000/svg" fill="none" stroke-linecap="round" stroke-linejoin="round">
                 <?php foreach ($paths as $path): ?>
                     <path d="<?= cl_html($path['d']) ?>" stroke="<?= cl_html($path['color']) ?>" stroke-width="<?= $path['width'] ?>" />
                 <?php endforeach; ?>
             </svg>
-        <?php elseif (!$doc): ?><p>تخته فعلاً خالی است.</p><?php endif; ?>
+        <?php elseif (!$doc && $paths === []): ?><p>تخته فعلاً خالی است.</p><?php endif; ?>
+        <?php if ($preview): ?></div><?php endif; ?>
     </section>
     <section aria-labelledby="lite-chat">
         <h2 id="lite-chat">آخرین پیام‌های کلاس</h2>

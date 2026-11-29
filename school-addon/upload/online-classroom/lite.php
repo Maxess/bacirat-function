@@ -17,7 +17,7 @@ function cl_lite_snapshot(ClassroomStore $s, array $cfg, array $class, array $ac
         $state = cl_activity($s, $id);
         $layer = cl_layer($s, $id, $state);
         return ['lesson'=>$id, 'epoch'=>cl_epoch($lesson), 'subject'=>$lesson['subject'], 'at'=>$now,
-            'doc'=>$state['docs'][$state['doc'] ?? ''] ?? null, 'page'=>$state['page'],
+            'doc'=>$state['docs'][$state['doc'] ?? ''] ?? null, 'page'=>$state['page'], 'preview'=>cl_public_preview($lesson,$state),
             'chat'=>$state['messages'] ? $s->rows('chat:' . $id, CL_LITE_MESSAGES, cl_seq($state['messages'] + 1), true) : [],
             'undone'=>$layer['undone'] ?? [], 'ink'=>$layer['seq'] > CL_LITE_ROWS ? null
                 : ($layer['seq'] ? $s->rows('ink:' . $id . ':' . $layer['key'], CL_LITE_ROWS) : [])];
@@ -30,13 +30,21 @@ function cl_lite_file_href(int $class, array $snapshot): string
         'epoch'=>$snapshot['epoch'],'doc'=>$snapshot['doc']['id']]);
 }
 
+function cl_lite_preview_href(int $class, array $snapshot): string
+{
+    return cl_href(['class'=>$class,'route'=>'content','light'=>'1','lesson'=>$snapshot['lesson'],
+        'epoch'=>$snapshot['epoch'],'doc'=>$snapshot['doc']['id'],'page'=>$snapshot['page'],'preview'=>$snapshot['preview']['id']]);
+}
+
 /** The same bounded, current-file-only view for a browser still trying to join. */
 function cl_lite_payload(int $class, array $snapshot): array
 {
     $doc = $snapshot['doc'];
+    $preview = $snapshot['preview'];
     return ['lesson'=>$snapshot['lesson'],'epoch'=>$snapshot['epoch'],'subject'=>$snapshot['subject'],
         'clock'=>cl_tehran_clock($snapshot['at'], true), 'page'=>$snapshot['page'],
         'doc'=>$doc === null ? null : ['name'=>$doc['name'],'href'=>cl_lite_file_href($class, $snapshot)],
+        'preview'=>$preview === null ? null : ['href'=>cl_lite_preview_href($class, $snapshot),'width'=>$preview['width'],'height'=>$preview['height']],
         'paths'=>cl_lite_paths($snapshot['ink'], $snapshot['undone']),
         'chat'=>array_values(array_map(static fn($msg) => ['by'=>$msg['by'],'text'=>$msg['text']], $snapshot['chat']))];
 }

@@ -6,7 +6,7 @@
     }
     async function request(root, action, data = {}, {multipart = false, keepalive = false} = {}) {
         const ctl = new AbortController();
-        const timeout = multipart ? 90000 : action === 'board-sync' ? 2300 : action === 'board-ink' && Number.isSafeInteger(data.seq) ? 3000
+        const timeout = multipart ? (action === 'upload' ? 90000 : 18000) : action === 'board-sync' ? 2300 : action === 'board-ink' && Number.isSafeInteger(data.seq) ? 3000
             : action === 'open' || action === 'ticket' || (action === 'status' && !data.sid) ? 14000 : 7000;
         const timer = setTimeout(() => ctl.abort(), timeout);
         try {
@@ -37,7 +37,7 @@
     const fridaySlot = 'friday-test';
     const boardWire = 1, boardCueTopic = 'baci.board.cue.v1', boardCueLimit = 512;
     const headTopic = 'baci.board.head.v1', headPace = 220, headTTL = 5000, headRecovery = 2200;
-    const headLaser = 1, headAccess = 2;
+    const headLaser = 1, headAccess = 2, headPage = 4;
     const snapshotPeriod = 12000;
     const confirmationTimeout = 38000; // Last resort if status goes away; the server's startup cutoff remains authoritative.
     const liveRetryLimit = 4, startRetryLimit = 3, liteAge = 22000, readmitGrace = 13000;
@@ -238,12 +238,13 @@
         const old = link.headSeen?.sid === sid ? link.headSeen : null;
         if (epoch !== link.epoch || sid !== person.sid || !validHead(head) || rev < current.rev
             || !Number.isSafeInteger(seq) || seq <= (old?.seq ?? 0) || seq > 2147483647
-            || !Number.isInteger(flags) || flags < 0 || flags > (headLaser | headAccess)) return;
+            || !Number.isInteger(flags) || flags < 0 || flags > (headLaser | headAccess | headPage)) return;
         const nextView = current.viewSeq ?? 0;
         if (rev === current.rev && (ink < current.head || viewSeq < nextView) && !flags) return;
         link.headReadAt = now + 75;
         const ahead = rev > current.rev || ink > current.head || viewSeq > nextView;
         if ((flags & headAccess) || ((flags & headLaser) && !board.hasFastLaser?.(person.identity))
+            || ((flags & headPage) && rev === current.rev && board.missingPreview?.())
             || (ahead && !head.every((n,i) => n === old?.head[i]))) {
             // Never apply a peer's state. Only wake the authorized HTTPS reader.
             link.headWakeAt = Math.min(link.headWakeAt ?? Infinity,now+20);
@@ -256,7 +257,7 @@
         const view = state.board, hint = active?.headSeen, owner = view?.presenter;
         const person = owner && active?.room.remoteParticipants.get(owner.identity);
         const laser = view?.laser;
-        if (!view?.notice || view.write || view.more || board.position().board !== view.rev
+        if (!view?.notice || view.write || view.more || board.waitingForPreview?.() || board.position().board !== view.rev
             || (laser && !board.hasFastLaser?.(laser.by)) || !hint || hint.sid !== owner?.sid || !cueOwner(person)
             || performance.now()-hint.at >= headTTL || !headOf(view).every((n,i) => n === hint.head[i])) return inkAt;
         // Split idle wake-ups across tabs. A periodic authoritative read is
@@ -290,23 +291,30 @@
             aimAt = Math.min(aimAt, performance.now()+25);
             schedulePoll();
         },
-        async send(action, data, file) {
-            if (!hasAccess() || (!staff && action !== 'board-ink') || ((file || action === 'board-page') && state.board?.navigate !== true)) {
+        async send(action, data, file, preview) {
+            if (!hasAccess() || (!staff && action !== 'board-ink') || ((file || preview || action === 'board-page') && state.board?.navigate !== true)) {
                 throw new PublicError('ویرایش تخته در این وضعیت مجاز نیست.');
             }
             const link = active, local = scope(link);
             let reply;
             try {
-                if (file) {
+                if (file || preview) {
                     const form = new FormData();
-                    for (const [k,v] of Object.entries({class:roomClass, ...local, ...data, wire:boardWire})) form.set(k,String(v));
-                    form.set('file', file);
-                    reply = await request(root, 'upload', form, {multipart:true});
+                    for (const [k,v] of Object.entries({action, class:roomClass, ...local, ...data, wire:boardWire})) {
+                        if (v != null) form.set(k,String(v));
+                    }
+                    if (file) form.set('file',file);
+                    if (preview) form.set('preview',preview,preview.type === 'image/webp' ? 'page.webp' : 'page.jpg');
+                    reply = await request(root,action,form,{multipart:true});
                 } else reply = await api(action, {...local, ...data, wire:boardWire});
                 if (staff && active === link && local.sid === scope().sid) {
                     const view = state.board;
                     if (Number.isSafeInteger(reply?.boardRev) && reply.boardRev > (view?.rev ?? 0)) {
                         advertiseHead(link,[reply.boardRev,0,0]);
+                    } else if (reply?.previewReady === true && reply.boardRev === view?.rev) {
+                        // No page or ink sequence changed. Only wake a reader
+                        // still waiting for this page's HTTPS representation.
+                        advertiseHead(link,headOf(view),headPage);
                     } else if (action === 'board-ink' && data.board === view?.rev && Number.isSafeInteger(reply?.ink)) {
                         advertiseHead(link,[view.rev,Math.max(view.head,reply.ink),view.viewSeq ?? 0]);
                     }
@@ -825,13 +833,13 @@
     function drawStudy(view, snapshot) {
         const updated = el('entry-lite-status'), body = el('entry-lite-content');
         if (!snapshot || (view.lesson && (snapshot.lesson !== view.lesson || snapshot.epoch !== view.epoch))) {
-            body.replaceChildren(); view.contentKey = '';
+            body.replaceChildren(); view.contentKey = ''; view.previewNode = null;
             put(updated, 'فعلاً زنگی با حضور تأییدشدهٔ دبیر برای نمایش در دسترس نیست.');
             return;
         }
         put(updated, `آخرین دریافت: ${faDigits(snapshot.clock)} به وقت تهران`);
-        const {doc, paths, chat, subject, page} = snapshot;
-        const key = JSON.stringify([snapshot.lesson,snapshot.epoch,doc,paths,chat,subject,page]);
+        const {doc, preview, paths, chat, subject, page} = snapshot;
+        const key = JSON.stringify([snapshot.lesson,snapshot.epoch,doc,preview,paths,chat,subject,page]);
         if (view.contentKey === key) return; // Don't move a reader's focus or rebuild unchanged ink.
         const text = (tag, label) => {
             const node = document.createElement(tag);
@@ -849,8 +857,32 @@
                 line.append(file); nodes.push(line);
             }
         }
+        let surface;
+        if (preview && [preview.width,preview.height].every(n=>Number.isSafeInteger(n) && n > 0 && n <= 1440)) {
+            const link = new URL(preview.href,document.baseURI);
+            if (link.origin === new URL(document.baseURI).origin && link.searchParams.get('light') === '1'
+                && link.searchParams.has('preview')) {
+                let image = view.previewNode;
+                if (image?.src !== link.href) {
+                    image = document.createElement('img');
+                    image.width = preview.width; image.height = preview.height;
+                    image.alt = `تصویر صفحهٔ ${persian.format(page)} تخته`;
+                    image.decoding = 'async';
+                    image.addEventListener('error',() => {
+                        if (study !== view || view.previewNode !== image) return;
+                        // The next ordinary snapshot may retry an interrupted image;
+                        // never spin or fetch the original automatically in lite mode.
+                        view.contentKey = ''; view.previewNode = null;
+                    },{once:true});
+                    view.previewNode = image; image.src = link.href;
+                }
+                surface = document.createElement('div'); surface.className = 'lite-preview';
+                surface.append(image); nodes.push(surface);
+            }
+        }
+        if (!surface) view.previewNode = null;
         if (paths?.length) {
-            if (doc) nodes.push(text('p','خطوط تخته، جدا از تصویر فایل:'));
+            if (doc && !surface) nodes.push(text('p','خطوط تخته، جدا از تصویر فایل:'));
             const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
             const picture = svg('svg');
             for (const [attr, value] of Object.entries({viewBox:'0 0 10000 10000',preserveAspectRatio:'none',role:'img',
@@ -860,7 +892,7 @@
                 path.setAttribute('d',mark.d); path.setAttribute('stroke',mark.color); path.setAttribute('stroke-width',mark.width);
                 picture.append(path);
             }
-            nodes.push(picture);
+            if (surface) surface.append(picture); else nodes.push(picture);
         } else if (paths === null) nodes.push(text('p','پیش‌نمایش خطوط این صفحه در دسترس نیست.'));
         else if (!doc) nodes.push(text('p','تخته فعلاً خالی است.'));
         if (chat.length) {
@@ -903,7 +935,7 @@
     }
     function expireStudy(view, message = 'برای دریافت وضعیت تازهٔ درس صبر کن…') {
         if (study !== view) return;
-        el('entry-lite-content').replaceChildren(); view.contentKey = ''; view.expiresAt = 0;
+        el('entry-lite-content').replaceChildren(); view.contentKey = ''; view.previewNode = null; view.expiresAt = 0;
         put(el('entry-lite-status'),message);
     }
     function showStudy(show) {
@@ -1425,7 +1457,7 @@
             // Hints arriving during this read can schedule a follow-up, still rate limited below.
             inkWakeAt = Infinity;
             if (active) active.headWakeAt = Infinity;
-            const position = {...board.position(), compact:true, wire:boardWire, boardNotice:true,
+            const position = {...board.position(), compact:true, wire:boardWire, boardNotice:true, pageWire:1,
                 checkpoint:requestedAt >= checkpointAt || undefined};
             if (boardOnly) {
                 aimAt = Infinity;

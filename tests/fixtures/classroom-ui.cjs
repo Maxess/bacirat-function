@@ -66,6 +66,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
     };
     const boardReply = input => ({rev:srv.boardRev ?? 1,moving:srv.moving,write:srv.write,laser:srv.laser,navigate:staff && srv.navigate !== false,
         ...(srv.presenter ? {presenter:srv.presenter} : {}),...(srv.boardHead !== undefined ? {head:srv.boardHead,viewSeq:srv.boardView ?? 0,more:srv.more} : {}),
+        ...(srv.pageWire && input.pageWire === 1 ? {preview:srv.preview ?? null} : {}),
         ...(srv.boardNotice && input.boardNotice ? {notice:true} : {}),...(srv.checkpoint && (!input.board || input.checkpoint) ? {checkpoint:true} : {})});
     const person = (identity) => ({identity, name:identity, sid:`PA_${identity}`, permissions:options.permissions?.(identity) ?? listener, micCalls:[], isMicrophoneEnabled:false,
         isCameraEnabled:false, publications:new Map(), trackPublications:new Map(), getTrackPublication(source) { return this.publications.get(source); },
@@ -154,6 +155,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
             ClassroomBoard:(_,config)=>{boardConfig=config;return {position:()=>({board:lastBoard?.rev ?? 0,ink:lastBoard?.cursor ?? 0}),takeView:()=>({}),takeAim:()=>{
                 const value=aim; aim=null; return value ? {aim:value} : {};
             },sync:(...p)=>{lastBoard=p[0];boards.push(p); onBoard?.(p[0]);},reset:()=>{lastBoard=null;boards.push('reset');},
+            missingPreview:()=>!!srv.pageWire && lastBoard?.preview===null,waitingForPreview:()=>!!srv.pageWaiting && lastBoard?.preview===null,
             remoteCue:(...p)=>{cues.push(structuredClone(p)); if (p[0]==='l') fastLaserAt=clock();},hasFastLaser:()=>clock()-fastLaserAt<430};}},
         document:{getElementById:id=>elements[id],baseURI:'https://school.fixture.test/',createElement,createElementNS:(_,tag)=>createElement(tag),addEventListener(k,f){documentEvents[k]=f;},get hidden(){return srv.hidden;}},
         performance:{now:clock}, TextEncoder, TextDecoder, Uint8Array,
@@ -198,7 +200,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
             } else if (input.action==='board-sync') {
                 if (srv.phase==='live' && input.epoch===srv.epoch) reply.board=boardReply(input);
                 else { status=409; reply={ok:false}; }
-            } else if (input.action==='board-ink'||input.action==='board-page') {
+            } else if (input.action==='board-ink'||input.action==='board-page'||input.action==='board-preview') {
                 if (srv.beforeWrite) await srv.beforeWrite(input);
                 Object.assign(reply, srv.writeReply);
             } else if(input.action==='open'||input.action==='ticket') {

@@ -47,7 +47,7 @@ function cl_room_icon(string $name): string
   data-lite="<?= cl_html(cl_href(['class'=>$class['id'],'view'=>'lite','format'=>'json'])) ?>"
   data-sdk="<?= cl_html(cl_asset('livekit-client.umd.js')) ?>" data-audio="<?= ($_GET['audio'] ?? null) === '1' ? 'yes' : 'no' ?>"
   data-class="<?= $class['id'] ?>" data-bell-date="<?= cl_html($bellDate) ?>" data-moderator="<?= $staff ? 'yes' : 'no' ?>"
-  data-content="<?= cl_html(cl_href(['route'=>'content','class'=>$class['id']])) ?>"
+  data-page-delivery="1" data-content="<?= cl_html(cl_href(['route'=>'content','class'=>$class['id']])) ?>"
   data-pdf="<?= cl_html(cl_pdf_href('runtime/pdf.min.mjs')) ?>" data-pdf-worker="<?= cl_html(cl_pdf_href('runtime/pdf.worker.min.mjs')) ?>"
   data-pdf-data="<?= cl_html(cl_pdf_href()) ?>">
     <header class="room-top">
@@ -305,6 +305,7 @@ function cl_room_icon(string $name): string
             </div>
             <div class="board-footer" id="board-footer" hidden>
                 <bdi class="board-page" id="board-page-label" dir="ltr" aria-label="شمارهٔ صفحهٔ تخته"></bdi>
+                <a id="board-file-original" class="subtle-button" rel="noreferrer" download hidden>دریافت فایل اصلی</a>
             </div>
         </section>
         <section class="speaker-strip" id="speaker-strip" aria-label="در حال صحبت" hidden>

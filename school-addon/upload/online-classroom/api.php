@@ -13,9 +13,12 @@ cl_json_reply(static function (): array {
     $session = $_SESSION ?? [];
     if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
     $isUpload = str_starts_with(strtolower((string)($_SERVER['CONTENT_TYPE'] ?? '')), 'multipart/form-data;');
-    $body = $isUpload ? ['action'=>'upload'] + $_POST : cl_json_body(32768)[1];
+    $body = $isUpload ? $_POST + ['action'=>'upload'] : cl_json_body(32768)[1];
     $action = is_array($body) ? ($body['action'] ?? null) : null;
-    if (!is_string($action)) throw new ClassroomError(400, 'عملیات شناخته نشد.');
+    if (!is_string($action) || ($isUpload && !in_array($action, ['upload','board-page','board-preview'], true))) {
+        throw new ClassroomError(400, 'عملیات شناخته نشد.');
+    }
+    if ($isUpload) $body['board'] = cl_id($body['board'] ?? null);
     $s = cl_store();
     $year = cl_current_year($s->db);
     $actor = cl_school_user($s->db, $session, $year);
@@ -134,9 +137,12 @@ cl_json_reply(static function (): array {
         if ($action === 'set-wake') return cl_set_wake($s, $lesson, $actor, $body);
         if ($action === 'set-quality') return cl_set_quality($s, $cfg, $class, $lesson, $actor, $body, $now);
         if ($action === 'set-access') return cl_set_access($s, $cfg, $lesson, $actor, $body, $now, $rpc);
-        if ($action === 'board-page' || ($action === 'upload' && $isUpload)) {
+        if ($action === 'board-page' || ($isUpload && ($action === 'board-preview' || $action === 'upload'))) {
             cl_require_board_control($lesson, $actor, $body, $now);
-            return $action === 'board-page' ? cl_board_action($s, $lesson, $body, $action) : cl_upload($s, $lesson, $body, $_FILES['file'] ?? []);
+            $preview = $isUpload ? cl_preview_upload($_FILES['preview'] ?? null) : null;
+            return $action === 'upload'
+                ? cl_upload($s, $lesson, $body, $_FILES['file'] ?? [], $preview)
+                : cl_board_action($s, $lesson, $body, $action, $preview);
         }
         if ($action === 'board-clear') return cl_board_action($s, $lesson, $body, $action);
         throw new ClassroomError(400, 'عملیات شناخته نشد.');

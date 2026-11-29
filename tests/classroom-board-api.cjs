@@ -7,9 +7,9 @@ const {readFileSync} = require('node:fs');
 const {createRequire} = require('node:module');
 const {join, resolve} = require('node:path');
 const test = require('node:test');
-const {twoPageBoardPDF} = require('./fixtures/classroom-board-docs.cjs');
+const {twoPageBoardPDF,boardWebP:frame2} = require('./fixtures/classroom-board-docs.cjs');
 
-const {MPM_TEST_PHP_WASM:runtime, MPM_TEST_CLASSROOM_ZIP:archive=join(__dirname,'../artifacts/school-classroom-plugin-v0.4.26.zip')} = process.env;
+const {MPM_TEST_PHP_WASM:runtime, MPM_TEST_CLASSROOM_ZIP:archive=join(__dirname,'../artifacts/school-classroom-plugin-v0.4.31.zip')} = process.env;
 
 test('packaged API restores board controls for the admitted manager in normal and Friday lessons', {skip:!runtime,timeout:25000}, async t=>{
     const load = createRequire(resolve(runtime,'package.json'));
@@ -29,6 +29,7 @@ test('packaged API restores board controls for the admitted manager in normal an
     const crop={zoom:200,crop:[5000,1200,10000,7200]};
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGDkAAAAASUVORK5CYII=','base64');
     const pdf=twoPageBoardPDF();
+    const frame1=Buffer.from('UklGRkQAAABXRUJQVlA4IDgAAADwAgCdASoYABIAPm00lkekIyIhKAgAgA2JZQAARXDkAAD+7icf//r0f/+ej//z0f6vBVd8gQAAAA==','base64');
     const strokes=[{tool:'pen',id:'c'.repeat(32),color:'#0099bb',size:4,points:[[6400,4000]]}];
 
     for (const demo of [false,true]) await t.test(demo?'admin-opened Friday with no teacher assignment':'scheduled lesson with teacher handoff',async()=>{
@@ -54,13 +55,18 @@ test('packaged API restores board controls for the admitted manager in normal an
             const body=Buffer.from(JSON.stringify(bind(role,{action,board,compact:true,...extra})));
             return (await reply(role,'api',{method:'POST',headers:{...headers,'X-Classroom-CSRF':token},body},expect,action)).json;
         }
-        async function upload(role,bytes,type,name,pages,expect=200) {
+        async function multipart(role,action,fields={},attachments={},expect=200) {
             const form=new FormData();
-            for (const [k,v] of Object.entries(bind(role,{board,pages}))) form.set(k,String(v));
-            form.set('file',new Blob([bytes],{type}),name);
+            for (const [k,v] of Object.entries(bind(role,{action,board,...fields}))) form.set(k,String(v));
+            for (const [key,[bytes,type,name]] of Object.entries(attachments)) form.set(key,new Blob([bytes],{type}),name);
             const request=new Request(origin,{method:'POST',body:form});
             return (await reply(role,'api',{method:'POST',headers:{...headers,'Content-Type':request.headers.get('content-type')},
-                body:new Uint8Array(await request.arrayBuffer())},expect,'upload')).json;
+                body:new Uint8Array(await request.arrayBuffer())},expect,action)).json;
+        }
+        const webp = bytes => ({preview:[bytes,'image/webp','paper.webp']});
+        function variant(role, fields, expected, range) {
+            return reply(role,'content',{method:'GET',relativeUri:'/content.php?'+new URLSearchParams(bind(role,fields)),
+                headers:range ? {Range:range} : {}},expected,'page image');
         }
         const manager=await api('manager','status',{board:0});
         assert.equal(manager.admitted,true);
@@ -76,21 +82,66 @@ test('packaged API restores board controls for the admitted manager in normal an
         await api('manager','board-sync',{view:crop},403,'invalid');
         assert.deepEqual((await api('manager','board-sync',{view:crop})).board.view,crop);
 
-        const imageUpload=await upload('manager',png,'image/png','diagram.png',1);
+        const imageUpload=await multipart('manager','upload',{pages:1},{file:[png,'image/png','diagram.png']});
         assert.equal(imageUpload.boardRev,++board);
         const image=(await api('pupil','board-sync',{board:0})).board.doc;
         assert.equal(image.mime,'image/png');
         const imageGet=await reply('pupil','content',{method:'GET',relativeUri:'/content.php?'+new URLSearchParams(bind('pupil',{doc:image.id}))},200,'content');
         assert.deepEqual(Buffer.from(imageGet.bytes),png);
-        const pdfUpload=await upload('manager',pdf,'application/pdf','lesson.pdf',2);
+        const pdfUpload=await multipart('manager','upload',{pages:2},{file:[pdf,'application/pdf','lesson.pdf'],...webp(frame1)});
         assert.equal(pdfUpload.boardRev,++board);
-        const doc=(await api('pupil','board-sync',{board:0})).board.doc.id;
+        const first=(await api('pupil','board-sync',{board:0,wire:1,pageWire:1})).board, doc=first.doc.id;
+        assert.equal(pdfUpload.docId,doc);
+        assert.equal(first.page,1);
+        assert.equal(first.preview.mime,'image/webp');
+        assert.equal(first.preview.width,24);
+        const frame={doc,page:1,preview:first.preview.id};
+        assert.deepEqual(Buffer.from((await variant('pupil',frame,200)).bytes),frame1);
+        const suffix=await variant('pupil',frame,206,'bytes=17-');
+        assert.deepEqual(Buffer.from(suffix.bytes),frame1.subarray(17));
+        assert.deepEqual(suffix.headers['content-range'],[`bytes 17-${frame1.length-1}/${frame1.length}`]);
+        assert.deepEqual(suffix.headers['accept-ranges'],['bytes']);
+        assert.deepEqual(suffix.headers['content-type'],['image/webp']);
+        assert.deepEqual(suffix.headers['cache-control'],['no-store, private, no-transform']);
+        await variant('pupil',frame,416,`bytes=${frame1.length}-`);
+        await variant('pupil',frame,416,'bytes=0-1,17-21');
+        await variant('unauthorized',frame,403);
+        assert.deepEqual(Buffer.from((await variant('pupil',{...frame,light:1},200)).bytes),frame1);
+        await variant('pupil',{...frame,page:2},404);
+        await variant('pupil',{...frame,doc:image.id},404);
+        await variant('pupil',{...frame,sid:'PA_Stale'},409);
+        await variant('pupil',{...frame,light:1,epoch:'0'.repeat(24)},404);
+        await multipart('manager','board-page',{doc,page:2},webp(png),415);
+        await multipart('manager','board-page',{doc,page:2},webp(Buffer.concat([frame1,Buffer.alloc(96*1024)])),413);
+        const wide=Buffer.from(frame1); wide.writeUInt16LE(1441,26); // Header dimensions past the admitted bound.
+        await multipart('manager','board-page',{doc,page:2},webp(wide),415);
+        assert.equal((await api('pupil','board-sync',{board:0,pageWire:1})).board.preview.id,frame.preview,'invalid pixels never advance the page');
         assert.equal((await api('manager','board-page',{doc:image.id,page:1})).boardRev,++board);
         assert.equal((await api('pupil','board-sync',{board:0})).board.doc.id,image.id,'manager can select an existing file');
-        const page=await api('manager','board-page',{doc,page:2});
+        await variant('pupil',frame,404);
+        await variant('manager',{...frame,light:1},404);
+        const noFrame=(await api('pupil','board-sync',{board:0,wire:1,pageWire:1})).board;
+        assert.equal(noFrame.preview,null);
+        assert.deepEqual(await multipart('manager','board-preview',{doc:image.id,page:1},webp(frame1)),{ok:true,boardRev:board,previewReady:true});
+        const late=(await api('pupil','board-sync',{wire:1,pageWire:1,ink:noFrame.head})).board;
+        assert.deepEqual([late.rev,late.head,!!late.reset],[noFrame.rev,noFrame.head,false]);
+        assert.equal(late.doc,undefined,'same-head preview readiness needs no document or ink checkpoint');
+        assert.deepEqual(Buffer.from((await variant('pupil',{doc:image.id,page:1,preview:late.preview.id},200)).bytes),frame1);
+        const page=await multipart('manager','board-page',{doc,page:2},webp(frame2));
         assert.equal(page.boardRev,++board);
-        const current=(await api('pupil','board-sync',{board:0})).board;
+        assert.equal(page.previewReady,true);
+        await variant('pupil',{doc:image.id,page:1,preview:late.preview.id},404);
+        const current=(await api('pupil','board-sync',{board:0,wire:1,pageWire:1})).board;
         assert.equal(current.doc.id,doc); assert.equal(current.page,2); assert.equal(current.view,undefined);
+        const nextFrame={doc,page:2,preview:current.preview.id};
+        assert.deepEqual(Buffer.from((await variant('pupil',nextFrame,200)).bytes),frame2);
+        const same=(await multipart('manager','board-preview',{doc,page:2},webp(frame1)));
+        assert.equal(same.boardRev,board,'sending a preview of the same active page is idempotent');
+        assert.deepEqual(Buffer.from((await variant('pupil',nextFrame,200)).bytes),frame2);
+        await multipart('manager','board-preview',{doc,page:1},webp(frame1),409);
+        await multipart('pupil','board-preview',{doc,page:2},webp(frame1),403);
+        const original=await reply('pupil','content',{method:'GET',relativeUri:'/content.php?'+new URLSearchParams(bind('pupil',{doc}))},200,'original remains available');
+        assert.deepEqual(Buffer.from(original.bytes),pdf);
 
         const grant={feature:'board',enabled:true,identity:'student-1'};
         await api('pupil','board-ink',{strokes},403);
@@ -98,7 +149,7 @@ test('packaged API restores board controls for the admitted manager in normal an
         assert.equal((await api('pupil','board-ink',{strokes})).ink,1);
         await api('pupil','board-page',{doc: image.id,page:1},403);
         await api('pupil','board-sync',{view:crop},403);
-        await upload('pupil',png,'image/png','diagram.png',1,403);
+        await multipart('pupil','upload',{pages:1},{file:[png,'image/png','diagram.png']},403);
         await api('manager','set-access',{...grant,enabled:false});
         await api('pupil','board-ink',{strokes},403);
         await api('manager','set-access',{feature:'board',enabled:true});
@@ -127,7 +178,7 @@ test('packaged API restores board controls for the admitted manager in normal an
                 body:Buffer.from(JSON.stringify({action,protocol:2,worker,...data})),
             },expected,action)).json;
             await api('manager','start-recording',{},503); // Link alone doesn't prove worker readiness.
-            await recorder('plan',{available:true});
+            await recorder('plan',{available:true,plan_format:3,capture_space:true});
             await api('pupil','start-recording',{},403);
             await api('deputy','start-recording',{},403);
             const started = (await api('manager','start-recording')).recording;
@@ -155,7 +206,7 @@ test('packaged API restores board controls for the admitted manager in normal an
             assert.equal((await api('manager','board-sync')).board.navigate,undefined);
             await api('manager','board-page',{doc,page:1},403);
             await api('manager','board-sync',{view:{zoom:100,crop:[0,0,10000,10000]}},403);
-            await upload('manager',png,'image/png','diagram.png',1,403);
+            await multipart('manager','upload',{pages:1},{file:[png,'image/png','diagram.png']},403);
             await api('manager','set-access',grant,403);
             await api('manager','set-access',{feature:'board',enabled:false});
             assert.equal((await api('pupil','board-sync')).board.write,false,'the following manager can still revoke');
@@ -182,6 +233,11 @@ test('packaged API restores board controls for the admitted manager in normal an
             assert.deepEqual(Object.keys(recording.json.board.laser),['points']);
             assert.deepEqual(recording.json.board.laser.points[0].slice(0,2),[6345,3255]);
             assert.equal(recording.json.board.navigate,undefined);
+            const snapshot=await reply('pupil','recording-api',request({...command,board:0,ink:0,pageWire:1}),200,'worker reads original metadata');
+            assert.equal(snapshot.json.board.preview,undefined);
+            assert.equal(snapshot.json.board.doc.id,doc);
+            const recordingFile=await reply('pupil','recording-api',request({...command,action:'document',doc}),200,'worker original');
+            assert.deepEqual(Buffer.from(recordingFile.bytes),pdf);
             await reply('pupil','recording-api',request({...command,room:'old-room'}),409,'stale worker room');
             await reply('pupil','recording-api',request({...command,action:'record-source',...filter}),400,'worker cannot select layout');
 

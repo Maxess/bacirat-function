@@ -18,7 +18,7 @@
         const packetSize = 96, eraseSize = 32, batchSize = 6, queueLimit = 48, writeDelay = 175;
         const tip = el('eraser-tip');
         let tool = 'pen', busy = false, renderVersion = 0, documentVersion = 0, docsKey = '';
-        const loadFile = el('board-load-file'), fileRetry = el('board-file-receive');
+        const loadFile = el('board-load-file'), fileRetry = el('board-file-receive'), originalLink = el('board-file-original');
         let drag = null, pointerType = '', candidate = null, pinch = null, pinchFrame, touchBlocked = false, penUntil = 0, space = false;
         const contacts = new Map();
         const writers = el('board-writers'), labels = new Map();
@@ -27,9 +27,19 @@
         const localLaser = laserTrail('local'), remoteLaser = laserTrail('remote');
         let aimPending = null, laserFrame, fastLaser = null, cursorTimer;
         const remoteCursor = el('board-remote-cursor');
-        let library, pdfSession, rendering, imageLoad, imageFile;
+        let library, pdfSession, rendering, imageLoad, imageFile, localOriginal;
+        let pageWait, previewKey, previewTransfer, allowOnlineRetry, singleRanges = false, rangeBytes = 0;
+        const encodedPages = new Map();
+        const rangesRead = new Map();
         const pdfChunk = 16 * 1024, pdfBatch = 16; // Multi-range cap matches content.php.
+        const previewLimit = 96*1024, previewSide = 1440, rangeCacheLimit = 4*1024*1024;
         const staff = root.dataset.moderator === 'yes';
+        const pageDelivery = !options.rasterOnly && root.dataset.pageDelivery === '1';
+        const previewPublisher = pageDelivery && staff && typeof paper.toBlob === 'function';
+        class TransferFailure extends Error {
+            constructor(kind, status = 0) { super(kind); this.kind = kind; this.status = status; }
+        }
+        const transient = error => error?.kind === 'network';
         const url = value => new URL(value, document.baseURI).href;
         const widthLimit = 2048;
         const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -38,6 +48,7 @@
         const message = text => { if (text) options.notice(text); };
         function cancelRender() {
             renderVersion++;
+            clearTimeout(pageWait); pageWait = undefined;
             rendering?.cancel();
             rendering = null;
         }
@@ -48,12 +59,20 @@
             session?.controller.abort();
             session?.task?.destroy().catch(() => {});
         }
-        function clearDocument() {
-            cancelRender();
-            documentVersion++;
-            clearPDF();
+        function clearImage() {
             imageLoad?.abort(); imageLoad = null;
             imageFile?.close?.(); imageFile = null;
+        }
+        function clearDocument(keepRanges = false) {
+            cancelRender();
+            documentVersion++;
+            clearPDF(); clearImage();
+            if (!keepRanges) { rangesRead.clear(); rangeBytes = 0; singleRanges = false; previewTransfer = null; }
+        }
+        function forgetLocalOriginal() {
+            localOriginal?.task?.destroy().catch(() => {});
+            localOriginal?.image?.close?.();
+            localOriginal = null;
         }
         function pdfLib() {
             if (!library) library = Promise.all([
@@ -75,54 +94,148 @@
                 disableWorkerRendering:true, isEvalSupported:false, maxImageSize:24_000_000, canvasMaxAreaInBytes:24_000_000,
             };
         }
-        function pdfFetch(source, signal, range) {
-            return fetch(source, {mode:'same-origin', credentials:'same-origin', cache:'no-store',
-                redirect:'error', priority:'low', signal, headers:range ? {Range:range} : undefined});
+        function httpFailure(status) {
+            if ([401,403,404,409].includes(status)) return new TransferFailure('access',status);
+            if (status === 408 || status === 429 || status >= 500) return new TransferFailure('network',status);
+            return new TransferFailure('format',status);
         }
         const discardBody = response => response.body?.cancel().catch(() => {});
-        async function pdfBytes(source, length, signal, begin, end, allowWhole) {
-            const ranged = !allowWhole || end - begin < length;
-            const response = await pdfFetch(source,signal,ranged ? `bytes=${begin}-${end-1}` : null);
-            const whole = response.status === 200 && allowWhole;
-            const partial = response.status === 206 && ranged && response.headers.get('Content-Range') === `bytes ${begin}-${end-1}/${length}`;
-            if ((!whole && !partial) || response.headers.get('Content-Type')?.split(';')[0] !== 'application/pdf') {
-                discardBody(response);
-                throw new Error('Unexpected PDF content response');
+        // A slow transfer with progress is not a stalled one. Cancel on loss of
+        // progress, scope change, or a long absolute ceiling, not on file size alone.
+        async function boardFetch(source, signal, range, consume) {
+            if (signal.aborted) throw signal.reason;
+            const control = new AbortController();
+            const cancel = () => control.abort();
+            signal.addEventListener('abort',cancel,{once:true});
+            let response, idle;
+            const progress = () => { clearTimeout(idle); idle = setTimeout(cancel,8500); };
+            const limitAt = setTimeout(cancel,60000);
+            progress();
+            try {
+                response = await fetch(source,{mode:'same-origin',credentials:'same-origin',cache:'no-store',
+                    redirect:'error',priority:range ? 'low' : 'auto',signal:control.signal,headers:range ? {Range:range} : undefined});
+                progress();
+                return await consume(response,async (limit,save) => {
+                    if (Number(response.headers.get('Content-Length')) > limit) throw new TransferFailure('format');
+                    const reader = response.body?.getReader();
+                    if (!reader) {
+                        const bytes = new Uint8Array(await response.arrayBuffer());
+                        if (bytes.length > limit) throw new TransferFailure('format');
+                        save?.(bytes); return bytes;
+                    }
+                    const chunks = [];
+                    let size = 0;
+                    try {
+                        while (true) {
+                            const {done,value} = await reader.read();
+                            if (done) break;
+                            if (value.length) progress();
+                            size += value.length;
+                            if (size > limit) throw new TransferFailure('format');
+                            if (save) save(value); else chunks.push(value);
+                        }
+                    } finally { reader.releaseLock(); }
+                    if (save) return size;
+                    if (chunks.length === 1) return chunks[0];
+                    const bytes = new Uint8Array(size);
+                    let at = 0;
+                    for (const chunk of chunks) { bytes.set(chunk,at); at += chunk.length; }
+                    return bytes;
+                });
+            } catch (error) {
+                if (signal.aborted || error instanceof TransferFailure) throw error;
+                throw new TransferFailure('network');
+            } finally {
+                clearTimeout(limitAt); clearTimeout(idle);
+                signal.removeEventListener('abort',cancel);
+                if (response) discardBody(response);
             }
-            const bytes = new Uint8Array(await response.arrayBuffer());
-            if (bytes.length !== (whole ? length : end-begin)) throw new Error('Unexpected PDF size');
+        }
+        function retryTransfer(work, signal, tries = 3) {
+            const run = async attempt => {
+                if (signal.aborted) throw signal.reason;
+                try { return await work(); }
+                catch (error) {
+                    if (signal.aborted || !transient(error) || attempt + 1 >= tries) throw error;
+                    await new Promise((resolve,reject) => {
+                        const abort = () => { clearTimeout(timer); reject(signal.reason); };
+                        const timer = setTimeout(() => { signal.removeEventListener('abort',abort); resolve(); },400 * 2**attempt + Math.random()*200);
+                        signal.addEventListener('abort',abort,{once:true});
+                    });
+                    return run(attempt+1);
+                }
+            };
+            return run(0);
+        }
+        function remember(a,b,bytes,signal) {
+            const key = `${a}-${b}`;
+            if (signal.aborted || rangesRead.has(key) || bytes.length > rangeCacheLimit) return;
+            while (rangeBytes + bytes.length > rangeCacheLimit) {
+                const oldest = rangesRead.keys().next().value;
+                rangeBytes -= rangesRead.get(oldest).length;
+                rangesRead.delete(oldest);
+            }
+            rangesRead.set(key,bytes.slice()); rangeBytes += bytes.length;
+        }
+        async function pdfBytes(source, length, signal, begin, end, allowWhole) {
+            const cached = rangesRead.get(`${begin}-${end}`);
+            if (cached) return cached.slice(); // PDF.js may transfer ownership of the returned buffer.
+            const ranged = !allowWhole || end - begin < length;
+            const bytes = await retryTransfer(() => boardFetch(source,signal,ranged ? `bytes=${begin}-${end-1}` : null,async (response,read) => {
+                if (!response.ok) throw httpFailure(response.status);
+                const whole = response.status === 200 && allowWhole;
+                const partial = response.status === 206 && ranged && response.headers.get('Content-Range') === `bytes ${begin}-${end-1}/${length}`;
+                if ((!whole && !partial) || response.headers.get('Content-Type')?.split(';')[0] !== 'application/pdf') throw new TransferFailure('format');
+                const expected = whole ? length : end-begin, data = await read(expected);
+                if (data.length !== expected) throw new TransferFailure('network');
+                return data;
+            }),signal);
+            remember(begin,end,bytes,signal);
             return bytes;
         }
         async function pdfParts(source, length, session, ranges) {
             const {signal} = session.controller;
-            if (ranges.length > 1 && !session.singleRanges) {
-                const res = await pdfFetch(source,signal,'bytes=' + ranges.map(([a,b]) => `${a}-${b-1}`).join(','));
-                const boundary = /^multipart\/byteranges;\s*boundary="?([\w-]{1,70})"?$/i.exec(res.headers.get('Content-Type') || '')?.[1];
-                if (res.status === 206 && boundary) {
-                    const bytes = new Uint8Array(await res.arrayBuffer()), encoder = new TextEncoder();
-                    let at = 0;
-                    const expect = text => {
-                        const header = encoder.encode(text);
-                        if (!header.every((byte,i) => bytes[at+i] === byte)) throw new Error('Invalid PDF part');
-                        at += header.length;
-                    };
-                    const parts = ranges.map(([a,b]) => {
-                        expect(`--${boundary}\r\nContent-Type: application/pdf\r\nContent-Range: bytes ${a}-${b-1}/${length}\r\n\r\n`);
-                        const end = at+b-a, part = bytes.slice(at,end);
-                        at = end; expect('\r\n');
-                        return part;
+            const retained = new Map(ranges.map(([a,b])=>[`${a}-${b}`,rangesRead.get(`${a}-${b}`)]));
+            const missing = ranges.filter(([a,b]) => !retained.get(`${a}-${b}`));
+            if (missing.length > 1 && !singleRanges) {
+                try {
+                    const chunks = await boardFetch(source,signal,'bytes=' + missing.map(([a,b]) => `${a}-${b-1}`).join(','),async (res,read) => {
+                        if (![200,206,416].includes(res.status)) throw httpFailure(res.status);
+                        const boundary = /^multipart\/byteranges;\s*boundary="?([\w-]{1,70})"?$/i.exec(res.headers.get('Content-Type') || '')?.[1];
+                        if (res.status !== 206 || !boundary) throw new TransferFailure('format');
+                        const bytes = await read(missing.reduce((sum,[a,b])=>sum+b-a+256,128)), encoder = new TextEncoder();
+                        let at = 0;
+                        const expect = text => {
+                            const header = encoder.encode(text);
+                            if (!header.every((byte,i) => bytes[at+i] === byte)) throw new TransferFailure('format');
+                            at += header.length;
+                        };
+                        const parts = missing.map(([a,b]) => {
+                            expect(`--${boundary}\r\nContent-Type: application/pdf\r\nContent-Range: bytes ${a}-${b-1}/${length}\r\n\r\n`);
+                            const end = at+b-a, part = bytes.slice(at,end);
+                            at = end; expect('\r\n');
+                            return part;
+                        });
+                        expect(`--${boundary}--\r\n`);
+                        if (at !== bytes.length) throw new TransferFailure('format');
+                        return parts;
                     });
-                    expect(`--${boundary}--\r\n`);
-                    if (at !== bytes.length) throw new Error('Unexpected PDF parts size');
-                    return parts;
+                    missing.forEach(([a,b],i)=>remember(a,b,chunks[i],signal));
+                    // Assemble from the local results even if a large chunk evicts older cache entries.
+                    return ranges.map(([a,b]) => {
+                        const index = missing.findIndex(([x,y]) => x === a && y === b);
+                        return index < 0 ? retained.get(`${a}-${b}`).slice() : chunks[index];
+                    });
+                } catch (error) {
+                    if (signal.aborted || error?.kind === 'access') throw error;
+                    // Middleboxes and interrupted batches: only retry the needed
+                    // spans as single requests, never a second whole-file transfer.
+                    singleRanges = true;
                 }
-                discardBody(res);
-                if (![200,206,416].includes(res.status)) throw new Error('PDF ranges unavailable');
-                // A proxy may strip multipart Range. Never retain its unbounded response;
-                // retry only the denied offsets as ordinary single ranges in this session.
-                session.singleRanges = true;
             }
-            return Promise.all(ranges.map(([a,b]) => pdfBytes(source,length,signal,a,b,false)));
+            const parts = [];
+            for (const [a,b] of ranges) parts.push(await pdfBytes(source,length,signal,a,b,false));
+            return parts;
         }
         async function openPDF(pdf, source, length, session) {
             const {signal} = session.controller;
@@ -145,18 +258,27 @@
                         // Page dictionaries can be scattered all over a scanned PDF. Group the
                         // worker's concurrent reads, without fetching the intervening images.
                         const queued = session.queue.splice(0).sort((a,b) => a[0]-b[0]);
-                        for (let i=0;i<queued.length;i+=pdfBatch) {
-                            const group = queued.slice(i,i+pdfBatch);
-                            pdfParts(source,length,session,group).then(parts => {
+                        session.work = (session.work || Promise.resolve()).then(async () => {
+                            for (let i=0;i<queued.length && !signal.aborted;i+=pdfBatch) {
+                                const group = queued.slice(i,i+pdfBatch);
+                                const parts = await pdfParts(source,length,session,group);
                                 if (!signal.aborted) group.forEach(([a],j) => this.onDataRange(a,parts[j]));
-                            }).catch(() => { if (session === pdfSession) documentFailed(); });
-                        }
+                            }
+                        }).catch(error => { if (session === pdfSession) documentFailed(error); });
                     }
                     abort() { session.controller.abort(); }
                 }(length,data,true)};
             }
             session.task = pdf.getDocument({...input, rangeChunkSize:pdfChunk, disableAutoFetch:true, disableStream:true, ...pdfOptions()});
             return session.task.promise;
+        }
+        function activePDF(pdf, doc, scope) {
+            if (localOriginal?.id === doc.id && localOriginal.file) return localOriginal.file;
+            if (!pdfSession) {
+                const session = pdfSession = {controller:new AbortController(),queue:[]};
+                session.promise = openPDF(pdf,documentURL(doc,scope),doc.bytes,session);
+            }
+            return pdfSession.promise;
         }
         function documentURL(doc, scope) {
             const link = new URL(root.dataset.content, document.baseURI);
@@ -656,57 +778,180 @@
             // Keep image ink aligned while loading and never show pixels of the previous page.
             fit(doc?.width || 1600, doc?.height || 1000);
         }
-        function documentFailed() {
-            clearDocument();
+        function documentFailed(error) {
+            allowOnlineRetry = transient(error);
+            clearDocument(allowOnlineRetry);
             fileRetry.hidden = false;
-            blankPaper(data.doc);
-            message('نمایش فایل تخته کامل نشد. اتصال را بررسی کن و دوباره تلاش کن.');
+            blankPaper(data?.doc);
+            if (error?.kind === 'access') options.resync?.();
+            message(error?.kind === 'access' ? 'دسترسی به این صفحه تغییر کرد؛ وضعیت کلاس دوباره بررسی می‌شود. (BOARD-ACCESS)'
+                : 'نمایش فایل تخته کامل نشد؛ دوباره برای همین صفحه تلاش کن. (BOARD-FILE)');
         }
-        async function show(view, scope) {
+        function previewURL(view, scope) {
+            const source = new URL(documentURL(view.doc,scope));
+            source.searchParams.set('preview',view.preview.id);
+            source.searchParams.set('page',view.page);
+            return source.href;
+        }
+        async function loadPreview(view, scope, ticket) {
+            const frame = view.preview;
+            if (!Number.isSafeInteger(frame.bytes) || frame.bytes < 1 || frame.bytes > previewLimit
+                || !['image/webp','image/jpeg'].includes(frame.mime) || !/^[a-f0-9]{32}$/.test(frame.id)
+                || ![frame.width,frame.height].every(n=>Number.isSafeInteger(n) && n>0 && n<=previewSide)) throw new TransferFailure('format');
+            clearImage();
+            const load = imageLoad = new AbortController();
+            const source = previewURL(view,scope);
+            const job = previewTransfer?.source === source ? previewTransfer :
+                (previewTransfer = {source,offset:0,bytes:new Uint8Array(frame.bytes)});
+            await retryTransfer(() => {
+                const start = job.offset, end = frame.bytes - 1;
+                if (start > end) return;
+                return boardFetch(source,load.signal,start ? `bytes=${start}-${end}` : null,async (res,read) => {
+                    if (!res.ok) throw httpFailure(res.status);
+                    const encoding = res.headers.get('Content-Encoding');
+                    if ((encoding && encoding !== 'identity') || res.headers.get('Content-Type')?.split(';')[0] !== frame.mime) {
+                        throw new TransferFailure('format');
+                    }
+                    if (res.status === 200) job.offset = 0; // A proxy ignored Range. Never concatenate a whole response.
+                    else if (res.status !== 206 || !start || res.headers.get('Content-Range') !== `bytes ${start}-${end}/${frame.bytes}`) {
+                        throw new TransferFailure('format');
+                    }
+                    await read(frame.bytes-job.offset,chunk => { job.bytes.set(chunk,job.offset); job.offset += chunk.length; });
+                    if (job.offset !== frame.bytes) throw new TransferFailure('network');
+                });
+            },load.signal,4);
+            const img = await decodeImage(new Blob([job.bytes],{type:frame.mime})).catch(()=>{ throw new TransferFailure('decode'); });
+            if (previewTransfer === job) previewTransfer = null;
+            try {
+                if (ticket !== renderVersion || !options.canEdit()) return;
+                if (img.width !== frame.width || img.height !== frame.height) throw new TransferFailure('format');
+                fit(img.width,img.height);
+                background.drawImage(img,0,0,paper.width,paper.height);
+            } finally { img.close?.(); }
+        }
+        const toBlob = (canvas,type,quality) => new Promise(resolve=>canvas.toBlob(resolve,type,quality));
+        async function encodePreview(input) {
+            // The white paper layer only. Ink, pointers and the shared crop stay separate.
+            // Prefer legibility over aggressive compression, with a hard byte ceiling.
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d',{alpha:false});
+            for (const [edge,quality] of [[1440,.8],[1200,.68],[960,.57],[720,.48],[512,.42],[384,.37]]) {
+                const scale = Math.min(1,edge/Math.max(input.width,input.height));
+                canvas.width = Math.max(1,Math.round(input.width*scale));
+                canvas.height = Math.max(1,Math.round(input.height*scale));
+                ctx.fillStyle = '#fff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+                ctx.drawImage(input,0,0,canvas.width,canvas.height);
+                let blob = await toBlob(canvas,'image/webp',quality);
+                if (blob?.type !== 'image/webp') blob = await toBlob(canvas,'image/jpeg',quality);
+                if (blob && blob.size > 0 && blob.size <= previewLimit && ['image/webp','image/jpeg'].includes(blob.type)) return blob;
+            }
+            return null;
+        }
+        async function pdfPreview(pdf, file, n, current, signal) {
+            const page = await file.getPage(n);
+            if (!current()) return null;
+            const v = page.getViewport({scale:1});
+            const viewport = page.getViewport({scale:Math.min(2,previewSide/Math.max(v.width,v.height))});
+            const surface = document.createElement('canvas');
+            surface.width = Math.max(1,Math.floor(viewport.width)); surface.height = Math.max(1,Math.floor(viewport.height));
+            const task = page.render({canvasContext:surface.getContext('2d',{alpha:false}),viewport,annotationMode:pdf.AnnotationMode.DISABLE});
+            const cancel = () => task.cancel();
+            signal?.addEventListener('abort',cancel,{once:true});
+            try { await task.promise; }
+            finally { signal?.removeEventListener('abort',cancel); page.cleanup(); }
+            return current() ? encodePreview(surface) : null;
+        }
+        function cachePreview(doc, page, preview) {
+            if (!preview || !doc) return;
+            const key = `${doc}/${page}`;
+            encodedPages.delete(key);
+            if (encodedPages.size >= 12) encodedPages.delete(encodedPages.keys().next().value);
+            encodedPages.set(key,preview);
+        }
+        const missingPreview = () => pageDelivery && !!data?.doc && data.preview === null;
+        async function publishPreview(view, scope, ticket) {
+            if (!previewPublisher || !controlsView() || view.preview !== null) return;
+            const key = `${scope.epoch}/${scope.sid}/${view.rev}/${view.doc.id}/${view.page}`;
+            if (previewKey === key) return;
+            previewKey = key;
+            const current = () => ticket === renderVersion && options.canEdit() && controlsView()
+                && data?.rev === view.rev && !data.preview;
+            try {
+                const preview = encodedPages.get(`${view.doc.id}/${view.page}`) || await encodePreview(paper);
+                if (preview && current()) {
+                    cachePreview(view.doc.id,view.page,preview);
+                    const send = () => options.send('board-preview',{board:view.rev,doc:view.doc.id,page:view.page},null,preview);
+                    try { await send(); }
+                    catch (error) {
+                        if (!ambiguous(error) || !current()) return;
+                        await new Promise(resolve => setTimeout(resolve,500));
+                        if (current()) await send(); // Idempotent, still scoped to this revision and page.
+                    }
+                }
+            } catch { /* Original remains available; a stale publication cannot replace the current page. */ }
+        }
+        async function show(view, scope, waited = false, originalOnly = false) {
             cancelRender();
             const ticket = renderVersion;
             const docTicket = documentVersion;
-            fileRetry.hidden = true;
+            fileRetry.hidden = true; allowOnlineRetry = false;
             stage.classList.toggle('has-document', !!view.doc);
+            if (originalLink) {
+                originalLink.hidden = !view.doc || !pageDelivery;
+                if (view.doc && pageDelivery) originalLink.href = documentURL(view.doc,scope);
+                else originalLink.removeAttribute('href');
+            }
             if (!view.doc) return;
             const doc = view.doc;
             try {
-                const source = documentURL(doc,scope);
+                if (pageDelivery && !controlsView() && !originalOnly && 'preview' in view) {
+                    if (view.preview) return await loadPreview(view,scope,ticket);
+                    if (!waited) {
+                        // Wait only when using the new page protocol. A legacy file,
+                        // takeover or unsupported encoder may not have a preview yet.
+                        pageWait = setTimeout(() => {
+                            if (ticket === renderVersion && options.canEdit()) show(data,transport,true);
+                        },3200);
+                        return;
+                    }
+                }
                 if (doc.mime === 'application/pdf') {
                     const pdf = await pdfLib();
                     if (docTicket !== documentVersion || ticket !== renderVersion) return;
-                    if (!pdfSession) {
-                        pdfSession = {controller:new AbortController(), queue:[]};
-                        pdfSession.promise = openPDF(pdf,source,doc.bytes,pdfSession);
-                    }
-                    const session = pdfSession;
-                    const file = await session.promise;
+                    const file = await activePDF(pdf,doc,scope);
                     if (ticket !== renderVersion) return;
                     if (view.page > file.numPages) throw new Error('Invalid PDF page');
                     const page = await file.getPage(view.page);
                     if (ticket !== renderVersion) return;
                     const base = page.getViewport({scale:1});
                     const scale = fit(base.width,base.height);
-                    const task = page.render({canvasContext:background,viewport:page.getViewport({scale}), annotationMode:pdf.AnnotationMode.DISABLE});
+                    const task = page.render({canvasContext:background,viewport:page.getViewport({scale}),annotationMode:pdf.AnnotationMode.DISABLE});
                     rendering = task;
                     await task.promise;
                     if (rendering === task) rendering = null;
                     if (ticket === renderVersion) page.cleanup();
                 } else {
-                    if (!imageFile) {
+                    const local = localOriginal?.id === doc.id ? localOriginal.image : null;
+                    if (!local && !imageFile) {
                         const ctrl = new AbortController(); imageLoad = ctrl;
-                        const res = await fetch(source,{credentials:'same-origin',cache:'no-store',signal:ctrl.signal,priority:'low'});
-                        if (!res.ok) throw new Error('Image unavailable');
+                        const res = await fetch(documentURL(doc,scope),{credentials:'same-origin',cache:'no-store',signal:ctrl.signal,priority:'low',redirect:'error'});
+                        if (!res.ok) throw httpFailure(res.status);
                         const blob = await res.blob();
                         const img = await decodeImage(blob);
                         if (docTicket !== documentVersion || ticket !== renderVersion) { img.close?.(); return; }
                         imageFile = img;
                     }
-                    fit(imageFile.width,imageFile.height);
-                    background.drawImage(imageFile,0,0,paper.width,paper.height);
+                    const img = local || imageFile;
+                    fit(img.width,img.height);
+                    background.drawImage(img,0,0,paper.width,paper.height);
                 }
+                if (ticket === renderVersion) publishPreview(view,scope,ticket);
             } catch (err) {
-                if (ticket === renderVersion && err.name !== 'RenderingCancelledException') documentFailed();
+                if (ticket !== renderVersion || err?.name === 'RenderingCancelledException') return;
+                // A complete but undecodable image (e.g. a browser without WebP)
+                // can use the legacy renderer. A broken link never triggers this.
+                if (!originalOnly && err?.kind === 'decode') return show(view,scope,true,true);
+                documentFailed(err);
             }
         }
         async function decodeImage(blob) {
@@ -782,7 +1027,9 @@
                 || (!resetPage && ((next.viewSeq ?? 0) < (data.viewSeq ?? 0) || next.page !== data.page || next.doc?.id !== data.doc?.id))
                 || (!options.rasterOnly && next.write && !data?.write && !Number.isSafeInteger(next.writeSeq)))) return recover();
             const reloadDoc = rival || next.doc?.id !== data?.doc?.id;
-            const changedPaper = !data || reloadDoc || next.page !== data.page;
+            const changedPreview = pageDelivery && (!next.navigate && next.preview?.id !== data?.preview?.id
+                || !!next.navigate !== !!data?.navigate);
+            const changedPaper = !data || reloadDoc || next.page !== data.page || changedPreview;
             const catchingUp = data?.more || next.more;
             const revoked = !staff && data?.write === true && next.write !== true;
             const wasNavigating = controlsView();
@@ -829,7 +1076,10 @@
                 clearTimeout(cue.timer); cue.label.remove(); labels.delete(id);
             }
             showRemoteLaser(next.rev < targetRev ? null : next.laser, requestedAt);
-            if (reloadDoc) clearDocument();
+            if (rival) encodedPages.clear();
+            if (rival || (localOriginal && next.rev >= localOriginal.rev && next.doc?.id !== localOriginal.id)) forgetLocalOriginal();
+            if (reloadDoc || changedPreview) clearDocument();
+            else if (changedPaper) { clearImage(); previewTransfer = null; }
             let paperReady;
             if (changedPaper) {
                 blankPaper(next.doc);
@@ -868,16 +1118,19 @@
         function reset() {
             data = transport = null; zoomLevel = 1; framing = fullView;
             cancelAnimationFrame(viewFrame); viewFrame = undefined;
-            wipeInk(); clearDocument(); fileRetry.hidden = true;
+            wipeInk(); clearDocument(); forgetLocalOriginal(); encodedPages.clear(); previewKey = null; fileRetry.hidden = true;
+            if (originalLink) { originalLink.hidden = true; originalLink.removeAttribute('href'); }
             stage.classList.remove('has-document');
             fit(1600,1000);
             if (card.classList.contains('expanded')) setExpanded(false);
             el('board-page-label').textContent = ''; el('board-footer').hidden = true; toolState();
         }
-        loadFile.addEventListener('click', () => {
+        function retryActivePage() {
             if (!data?.doc || !transport || !options.canEdit() || fileRetry.hidden) return;
-            show(data,transport);
-        });
+            show(data,transport,true);
+        }
+        loadFile.addEventListener('click',retryActivePage);
+        window.addEventListener?.('online',() => { if (allowOnlineRetry) retryActivePage(); });
         function setExpanded(expand) {
             const anchor = controlsView() ? relative(center()) : null;
             stopGestures();
@@ -1203,13 +1456,38 @@
             function changePage(action, fields, navigate = false) {
                 act(async current => {
                     const input = {board:data.rev,...fields};
-                    try { return await options.send(action,input); }
+                    let preview = action === 'board-page' ? encodedPages.get(`${fields.doc}/${fields.page}`) : null;
+                    const stillHere = () => current() && data?.rev === input.board;
+                    if (!preview && action === 'board-page' && previewPublisher && 'preview' in data && fields.doc && data.doc?.id === fields.doc
+                        && data.doc.mime === 'application/pdf' && data.page !== fields.page && fields.page > 0 && fields.page <= data.doc.pages) {
+                        const doc = data.doc, scope = transport;
+                        let timer;
+                        const budget = new AbortController();
+                        const preparing = () => !budget.signal.aborted && stillHere();
+                        const prepare = async () => {
+                            const pdf = await pdfLib();
+                            if (!preparing()) return null;
+                            const file = await activePDF(pdf,doc,scope);
+                            return preparing() ? pdfPreview(pdf,file,fields.page,preparing,budget.signal) : null;
+                        };
+                        try {
+                            // Prefer a single atomic page+image change. Never block navigation
+                            // forever if the local renderer or its range source is unavailable.
+                            preview = await Promise.race([prepare(),new Promise(resolve=>{timer=setTimeout(()=>{budget.abort(); resolve(null);},5500);})]);
+                        } catch { /* The new active page can publish after its ordinary render instead. */ }
+                        finally { clearTimeout(timer); }
+                    }
+                    if (!stillHere()) return;
+                    if (action === 'board-page') cachePreview(fields.doc,fields.page,preview);
+                    const send = () => options.send(action,input,null,preview);
+                    try { return await send(); }
                     catch (error) {
+                        if (preview && [413,415].includes(error.status) && stillHere()) return options.send(action,input);
                         if (!ordered() || !ambiguous(error)) throw error;
                         // Retry only this revision. A committed clear/page change advanced it,
                         // so a lost reply can never clear a later page or apply twice.
                         await new Promise(resolve => setTimeout(resolve,250));
-                        if (current() && data.rev === input.board) return options.send(action,input);
+                        if (stillHere()) return send();
                     }
                 }, navigate);
             }
@@ -1228,22 +1506,44 @@
                     if (!file) return;
                     if (file.size > 16*1024*1024) { message('حداکثر حجم هر فایل ۱۶ مگابایت است.'); return; }
                     const rev = data.rev;
-                    let pages = 1;
-                    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
-                        const pdf = await pdfLib();
-                        const loading = pdf.getDocument({data:new Uint8Array(await file.arrayBuffer()),...pdfOptions()});
-                        try { pages = (await loading.promise).numPages; }
-                        finally { await loading.destroy(); }
+                    let pages = 1, loading, original, image, preview, keep = false;
+                    try {
+                        if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+                            const pdf = await pdfLib();
+                            loading = pdf.getDocument({data:new Uint8Array(await file.arrayBuffer()),...pdfOptions()});
+                            original = await loading.promise;
+                            pages = original.numPages;
+                            if (previewPublisher && 'preview' in data && current()) preview = await pdfPreview(pdf,original,1,current).catch(()=>null);
+                        } else if (previewPublisher && 'preview' in data && current()) {
+                            try {
+                                image = await decodeImage(file);
+                                preview = await encodePreview(image);
+                            } catch { /* Upload validation handles the original format. */ }
+                        }
+                        if (!current()) return;
+                        let result;
+                        try { result = await options.send('upload',{board:rev,pages},file,preview); }
+                        catch (error) {
+                            if (!preview || ![413,415].includes(error.status) || !current()) throw error;
+                            result = await options.send('upload',{board:rev,pages},file);
+                        }
+                        if (result?.docId && current()) cachePreview(result.docId,1,preview);
+                        if (previewPublisher && (loading || image) && result?.docId && current()) {
+                            forgetLocalOriginal();
+                            localOriginal = {id:result.docId,rev:result.boardRev,task:loading,file:original,image};
+                            keep = true;
+                        }
+                        field.value = '';
+                        return result;
+                    } finally {
+                        if (!keep) { image?.close?.(); if (loading) await loading.destroy(); }
                     }
-                    if (!current()) return;
-                    const result = await options.send('upload',{board:rev,pages},file);
-                    field.value = '';
-                    return result;
                 }, true);
             });
         }
         toolState();
         return {position:() => resnapshot ? {board:0,ink:0} : {board:data?.rev || 0,ink:cursor},
+            missingPreview,waitingForPreview:() => pageWait !== undefined,
             framing:() => framing,laser:() => remoteLaser.samples,takeView,takeAim,sync,reset,remoteCue,hasFastLaser};
     };
 })();

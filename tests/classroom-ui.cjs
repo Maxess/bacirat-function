@@ -1042,7 +1042,7 @@ test('malformed, untrusted, old and reliable heads cannot create a fast poll or 
     rxHead(f,9,{at:'other',rev:17});
     rxHead(f,9,{kind:0,rev:17});
     rxHead(f,9,{view:-1});
-    rxHead(f,9,{flags:4});
+    rxHead(f,9,{flags:8});
     rxHead(f,7,{rev:17});
     rxHead(f,8,{rev:17});
     f.room.emit('DataReceived',new Uint8Array(257),f.room.remoteParticipants.get('teacher-1'),1,headTopic);
@@ -1055,6 +1055,35 @@ test('malformed, untrusted, old and reliable heads cannot create a fast poll or 
     assert.equal(f.boards.at(-1)[0].write,true,'a change hint prompts an authorized grant check');
     await f.advance(1200);
     assert.ok(readCount(f)>=before+2);
+});
+
+test('late page pixels wake HTTPS at the same page and ink head; a lost hint does not hide them',async()=>{
+    for (const drop of [false,true]) {
+        const f=await headFixture();
+        Object.assign(f.srv,{pageWire:true,pageWaiting:true,boardHead:13});
+        f.visibility(false); await f.status();
+        assert.equal(f.boards.at(-1)[0].preview,null);
+        const before=readCount(f);
+        rxHead(f,1,{ink:13});
+        await f.advance(100);
+        const paper={id:'a'.repeat(32),width:100,height:60,bytes:2000,mime:'image/webp'};
+        f.srv.preview=paper;
+        if (!drop) rxHead(f,2,{ink:13,flags:4});
+        assert.equal(f.boards.at(-1)[0].preview,null,'a data hint contains no pixels or new authority');
+        await f.advance(drop?1050:325);
+        assert.equal(readCount(f),before+1);
+        const [board]=f.boards.at(-1);
+        assert.deepEqual([board.rev,board.head,board.preview],[1,13,paper]);
+        assert.equal(f.requests.at(-1).pageWire,1);
+        await f.advance(100);
+        rxHead(f,3,{ink:13,flags:4});
+        await f.advance(325);
+        assert.equal(readCount(f),before+1,'a duplicate readiness hint does not wake a reader that has the page');
+    }
+    const teacher=await headFixture(true);
+    teacher.srv.writeReply={boardRev:1,previewReady:true};
+    await teacher.boardSend('board-preview',{board:1,doc:'b'.repeat(32),page:2});
+    assert.deepEqual(JSON.parse(teacher.cuePackets[0].packet),[teacher.srv.epoch,'PA_teacher-1',1,1,0,0,4]);
 });
 
 test('legacy, unfocused, multi-writer and unavailable data paths do not rely on head notices',async()=>{

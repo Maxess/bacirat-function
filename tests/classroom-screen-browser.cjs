@@ -520,8 +520,9 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
     const lesson='active-lesson', epoch='epoch', pdf=twoPageBoardPDF();
     const members={'admin-1':'PA_admin-1','teacher-1':'PA_teacher-1','student-1':'PA_student-1'};
     let rev=1, pageNumber=1, view, doc=null, ink=[], granted=false, presenter='admin';
-    const documents=new Map();
-    const requests=[], files=[];
+    const documents=new Map(), pageDelivery=html.admin.includes('data-page-delivery="1"');
+    const requests=[], files=[], pageGets=[];
+    let preview;
     const {browser,origin}=await serveBrowser(t,async (req,res,url)=>{
         const role=new URL(req.headers.referer || '/',url).pathname.slice(1), staff=role!=='student';
         const identity=`${role}-1`;
@@ -530,27 +531,40 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
         if (url.searchParams.get('route')==='content') {
             assert.equal(url.searchParams.get('sid'),members[identity]);
             assert.equal(url.searchParams.get('doc'),doc.id);
+            if (url.searchParams.has('preview')) {
+                assert.equal(url.searchParams.get('preview'),preview.id);
+                assert.equal(Number(url.searchParams.get('page')),pageNumber);
+                pageGets.push([identity,pageNumber]);
+                return send(res,preview.mime,preview.buffer,{'Cache-Control':'no-store'});
+            }
             files.push([identity,doc.mime]);
             return send(res,doc.mime,documents.get(doc.id).bytes,{'Cache-Control':'no-store'});
         }
         if (url.searchParams.get('route')==='api') {
             const chunks=[]; for await (const chunk of req) chunks.push(chunk);
             const buf=Buffer.concat(chunks), type=req.headers['content-type'];
-            let input, uploaded;
+            let input, uploaded, encoded;
             if (type.startsWith('multipart/form-data;')) {
                 const form=await new Response(buf,{headers:{'Content-Type':type}}).formData();
-                uploaded=form.get('file');
-                input={...Object.fromEntries(form),action:'upload',board:Number(form.get('board')),pages:Number(form.get('pages'))};
-                delete input.file;
+                uploaded=form.get('file'); encoded=form.get('preview');
+                input={...Object.fromEntries(form),board:Number(form.get('board')),pages:Number(form.get('pages')),page:Number(form.get('page'))};
+                delete input.file; delete input.preview;
             } else input=JSON.parse(buf);
             const access=()=>({board:{all:granted,members:{}}});
             requests.push({identity,input});
             const board=()=>{
                 const reset=input.board!==rev, write=granted||staff;
                 return {rev,cursor:ink.length,write,owner:write?(staff?'a':'b').repeat(16):undefined,
-                    navigate:role===presenter,view,viewMoving:!!input.view,ops:ink.slice(reset?0:input.ink),
+                    navigate:role===presenter,...(pageDelivery ? {preview:preview?.meta ?? null} : {}),view,viewMoving:!!input.view,ops:ink.slice(reset?0:input.ink),
                     ...(reset?{reset,doc,page:pageNumber,docs:staff?[...documents.values()].map(d=>d.meta):[]}:{})};
             };
+            async function updatePreview() {
+                if (!pageDelivery) return;
+                assert.ok(encoded && encoded.size>0 && encoded.size<=96*1024);
+                const id=String(rev).padStart(32,'0'), mime=encoded.type, buffer=Buffer.from(await encoded.arrayBuffer());
+                const [width,height]=doc.mime==='image/png' ? [8,8] : pageNumber===1 ? [960,600] : [520,760];
+                preview={id,mime,buffer,meta:{id,mime,width,height,bytes:buffer.length}};
+            }
             let out;
             const admitted=input.sid===members[identity] && input.epoch===epoch && input.lesson===lesson;
             if (input.action==='status' && admitted && role==='teacher') presenter='teacher';
@@ -569,10 +583,12 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
                     if (uploaded.type==='application/pdf') assert.deepEqual(bytes,pdf);
                     doc={id:`file-${rev}`,mime:uploaded.type,name:uploaded.name,bytes:bytes.length,pages:input.pages};
                     documents.set(doc.id,{meta:doc,bytes});
-                    pageNumber=1; view=undefined; ink=[]; out={boardRev:++rev};
+                    pageNumber=1; view=undefined; ink=[]; out={boardRev:++rev,docId:doc.id};
+                    await updatePreview();
                 } else if (input.action==='board-page') {
                     assert.ok(role===presenter && input.doc===doc.id && input.board===rev);
                     pageNumber=input.page; view=undefined; ink=[]; out={boardRev:++rev};
+                    await updatePreview();
                 } else if (input.action==='set-access') {
                     assert.ok(role===presenter && input.feature==='board'); granted=input.enabled; out={access:access()};
                 } else if (input.action==='board-ink') {
@@ -588,11 +604,11 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
     const teacher=await browser.newPage({viewport:{width:1080,height:790}});
     const errors=[];
     for (const p of [manager,teacher,pupil]) {p.setDefaultTimeout(6800); p.on('pageerror',e=>errors.push(e.message));}
-    const color=(p,name,rgb,at=[5000,5000])=>p.waitForFunction(({name,rgb,at})=>{
+    const color=(p,name,rgb,at=[5000,5000])=>p.waitForFunction(({name,rgb,at,margin})=>{
         const canvas=document.getElementById(name);
         const data=canvas.getContext('2d').getImageData(Math.floor(canvas.width*at[0]/10000),Math.floor(canvas.height*at[1]/10000),1,1).data;
-        return rgb.every((v,i)=>data[i]===v);
-    },{name,rgb,at});
+        return rgb.every((v,i)=>Math.abs(data[i]-v)<=margin);
+    },{name,rgb,at,margin:pageDelivery && name==='board-paper'?5:0});
     await Promise.all([manager.goto(`${origin}/admin`),pupil.goto(`${origin}/student`)]);
     await manager.locator('#toggle-files').click();
     const image=await manager.evaluate(()=>{
@@ -623,7 +639,9 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
     await color(teacher,'board-paper',[255,255,0]);
     await manager.locator('#board-zoom-in').waitFor({state:'hidden'});
     await manager.locator('#all-board-give').waitFor({state:'hidden'});
-    assert.deepEqual(files.filter(([,mime])=>mime==='application/pdf').map(([who])=>who).sort(),['admin-1','student-1','teacher-1']);
+    assert.deepEqual(files.filter(([,mime])=>mime==='application/pdf').map(([who])=>who).sort(),
+        pageDelivery ? ['teacher-1'] : ['admin-1','student-1','teacher-1']);
+    if (pageDelivery) assert.deepEqual(pageGets.filter(([who])=>who==='student-1').map(([,page])=>page),[1,1,2,1]);
     const received=files.length;
     assert.equal(await pupil.locator('#board-load-file').isVisible(),false);
     assert.equal(await pupil.locator('#pen').isVisible(),false);

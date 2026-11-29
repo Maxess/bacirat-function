@@ -10,6 +10,7 @@ const {join} = require('node:path');
 const {once} = require('node:events');
 const {connect} = require('node:net');
 const {setTimeout:delay} = require('node:timers/promises');
+const {twoPageBoardPDF} = require('./fixtures/classroom-board-docs.cjs');
 const {packaged, serveBrowser, send, skip} = require('./fixtures/classroom-browser.cjs');
 const livekit = process.env.MPM_TEST_LIVEKIT;
 const key = 'qa_board_only_key', secret = 'disposable-board-browser-secret-never-in-a-deployment';
@@ -125,6 +126,8 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     const members = {}, ops = [], log = [];
     const lesson='qa-lesson', epoch='qa-epoch', owner='teacher-1', pupil='student-1';
     let head=0, seq=0, unlock, replay=false, startedAt, admittedAt, blocked=true, denied=0;
+    const pageDelivery=staffHTML.includes('data-page-delivery="1"'), pdf=twoPageBoardPDF();
+    let boardRev=1, page=1, documentFile=null, image=null, imageWait, pageRequests=0, originalRequests=0;
     let lastStage='first admission';
     const {browser,origin}=await serveBrowser(t,async (req,res,pageUrl)=>{
         if (pageUrl.pathname==='/teacher') return send(res,'text/html; charset=UTF-8',staffHTML);
@@ -140,10 +143,25 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         if (pageUrl.searchParams.get('name') === 'assets/livekit-client.umd.js') {
             return send(res,'text/javascript',Buffer.concat([fixture.asset('livekit-client.umd.js'),Buffer.from(`\n;(${observeRoom})();`)]));
         }
+        if (pageUrl.searchParams.get('route')==='content') {
+            if (!pageUrl.searchParams.has('preview')) { originalRequests++; return res.writeHead(404).end(); }
+            assert.equal(pageUrl.searchParams.get('sid'),members[pupil]);
+            assert.equal(pageUrl.searchParams.get('doc'),documentFile?.id);
+            assert.equal(pageUrl.searchParams.get('preview'),image?.meta.id);
+            assert.equal(pageUrl.searchParams.get('page'),String(page));
+            const current=image;
+            pageRequests++;
+            await imageWait;
+            if (!res.destroyed) return send(res,current.meta.mime,current.bytes,{'Cache-Control':'no-store'});
+            return;
+        }
         if (pageUrl.searchParams.get('route')==='api') {
             const staff=new URL(req.headers.referer).pathname==='/teacher', identity=staff?owner:pupil;
-            let raw=''; for await (const chunk of req) raw+=chunk;
-            const input=JSON.parse(raw);
+            const chunks=[]; for await (const chunk of req) chunks.push(chunk);
+            const raw=Buffer.concat(chunks), type=req.headers['content-type'];
+            const multipart=type.startsWith('multipart/form-data;');
+            const input=multipart ? Object.fromEntries(await new Response(raw,{headers:{'Content-Type':type}}).formData()) : JSON.parse(raw);
+            if (multipart) for (const key of ['class','board','page','pages']) if (input[key]!==undefined) input[key]=Number(input[key]);
             assert.equal(input.class,22);
             assert.equal(req.headers['x-classroom-csrf'],'fixture');
             log.push({action:input.action,staff,sid:input.sid,ink:input.ink,at:performance.now()});
@@ -160,6 +178,22 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
             } else if (input.action==='ticket') Object.assign(result,{url:(staff ? url : origin).replace('http','ws'),token:ticket(identity)});
             else if (input.action==='leave') {
                 if (members[identity]===input.sid) delete members[identity];
+            } else if (input.action==='upload' || input.action==='board-page') {
+                assert.ok(pageDelivery && multipart && staff && input.sid===members[owner] && input.board===boardRev);
+                if (input.action==='upload') {
+                    assert.deepEqual(Buffer.from(await input.file.arrayBuffer()),pdf);
+                    documentFile={id:'b'.repeat(32),mime:'application/pdf',bytes:pdf.length,pages:2,name:'lesson.pdf'};
+                    result.docId=documentFile.id; page=1;
+                } else {
+                    assert.equal(input.doc,documentFile.id);
+                    page=input.page;
+                }
+                const bytes=Buffer.from(await input.preview.arrayBuffer());
+                assert.ok(bytes.length>0 && bytes.length<=96*1024);
+                image={bytes,meta:{id:String(boardRev+1).padStart(32,'0'),mime:input.preview.type,bytes:bytes.length,
+                    width:page===1?960:520,height:page===1?600:760}};
+                head=seq=ops.length=0;
+                result.boardRev=++boardRev;
             } else if (input.action==='board-ink') {
                 assert.ok(staff && input.sid===members[owner] && input.board===1 && input.seq===seq+1);
                 if (unlock) await unlock;
@@ -177,16 +211,18 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
                 }
                 members[identity]=input.sid;
                 result.admitted=true;
-                const reset=input.board!==1;
+                const reset=input.board!==boardRev;
                 const checkpoint=reset||input.checkpoint;
                 const from=reset?0:input.ink;
                 const deltas=ops.filter(op=>op.seq>from).slice(0,(!staff && replay)?1:Infinity);
                 const cursor=deltas.at(-1)?.seq ?? from;
-                result.board={rev:1,cursor,head,more:cursor<head,write:staff,owner:staff?'e'.repeat(16):null,
+                result.board={rev:boardRev,cursor,head,more:cursor<head,write:staff,owner:staff?'e'.repeat(16):null,
                     notice:input.boardNotice===true,
                     presenter:members[owner]?{identity:owner,sid:members[owner]}:null,
                     ops:deltas,
-                    ...(checkpoint?{doc:null,page:1,docs:[],reset,checkpoint:true,writeSeq:seq}:{}),...(staff?{navigate:true}:{})};
+                    ...(pageDelivery && input.pageWire===1 ? {preview:image?.meta ?? null} : {}),
+                    ...(checkpoint?{doc:documentFile,page,docs:documentFile?[documentFile]:[],reset,checkpoint:true,writeSeq:seq}:{}),
+                    ...(staff?{navigate:true}:{})};
             }
             return send(res,'application/json',JSON.stringify(result),{'Cache-Control':'no-store'});
         }
@@ -370,6 +406,33 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     const priorTickets=log.filter(r=>r.action==='ticket').length;
     await rejoined.getByRole('checkbox',{name:/دریافت فقط صدا/}).check();
     await rejoined.waitForFunction(decoded,{owner,minAudio:received+10,minFrames:0,videoOff:true},{timeout:6000});
+    if (pageDelivery) {
+        const paint=(number,rgb)=>rejoined.waitForFunction(({number,rgb})=>{
+            if (document.getElementById('board-page-label').textContent!==number) return false;
+            const paper=document.getElementById('board-paper');
+            const pixel=paper.getContext('2d').getImageData(paper.width>>1,paper.height>>1,1,1).data;
+            return rgb.every((v,i)=>Math.abs(pixel[i]-v)<=4);
+        },{number,rgb},{timeout:6500});
+        let releaseImage;
+        imageWait=new Promise(resolve=>{releaseImage=resolve;});
+        t.after(releaseImage);
+        const audioBefore=await (await rejoined.waitForFunction(decoded,{owner,minAudio:0,minFrames:0,videoOff:true})).jsonValue();
+        await teacher.locator('#toggle-files').click();
+        await teacher.locator('#board-file').setInputFiles({buffer:pdf,name:'lesson.pdf',mimeType:'application/pdf'});
+        await teacher.locator('#board-upload button').click();
+        await rejoined.locator('#board-page-label').filter({hasText:/^۱$/}).waitFor({timeout:6500});
+        for (let i=0;i<45&&!pageRequests;i++) await delay(25);
+        assert.equal(pageRequests,1,'the page is in flight while checking the media session');
+        const audioDuring=await (await rejoined.waitForFunction(decoded,{owner,minAudio:audioBefore+12,minFrames:0,videoOff:true})).jsonValue();
+        releaseImage(); imageWait=null;
+        await paint('۱',[255,255,0]);
+        await teacher.locator('#page-next').click();
+        await paint('۲',[0,255,255]);
+        const audioAfter=await (await rejoined.waitForFunction(decoded,{owner,minAudio:audioDuring+12,minFrames:0,videoOff:true})).jsonValue();
+        assert.equal(pageRequests,2);
+        assert.equal(originalRequests,0);
+        t.diagnostic(`BACI_PAGE actual Opus packets before/during/after two page images: ${audioBefore}/${audioDuring}/${audioAfter}; exact SID, no pupil original`);
+    }
     assert.equal(await rejoined.evaluate(()=>window.boardQA.room.localParticipant.sid),newSID);
     assert.equal(log.filter(r=>r.action==='ticket').length,priorTickets);
     assert.equal(await rejoined.locator('#live-panel').isVisible(),true);

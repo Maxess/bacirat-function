@@ -4,6 +4,8 @@ require_once __DIR__ . '/lesson.php';
 
 const CL_FILE_LIMIT = 16 * 1024 * 1024;
 const CL_PDF_RANGE_LIMIT = 16;
+const CL_PREVIEW_LIMIT = 96 * 1024;
+const CL_PREVIEW_SIDE = 1440;
 const CL_LESSON_FILE_LIMIT = 48 * 1024 * 1024;
 const CL_CHAT_LIMIT = 120;
 const CL_INK_POINTS = 96;
@@ -146,6 +148,9 @@ function cl_board_view(ClassroomStore $s, string $id, ?array $actor, array $inpu
     $write = $actor && $lesson && cl_may_write($lesson, $actor);
     $frame = $state['view'] ?? null;
     $shared = $actor && $lesson && cl_controls_board($lesson, $actor, $at ?? (int)$now) ? ['navigate'=>true] : [];
+    if ($actor && $lesson && ($input['pageWire'] ?? null) === 1) {
+        $shared['preview'] = cl_public_preview($lesson, $state);
+    }
     $checkpoint = $wire && ($reset || ($input['checkpoint'] ?? false) === true);
     if ($wire) {
         $shared['head'] = $clock;
@@ -300,11 +305,19 @@ function cl_board_read(ClassroomStore $s, array $lesson, array $actor, array $bo
     return cl_board_view($s, $id, $actor, $body, $state, $lesson, $at);
 }
 
-function cl_board_action(ClassroomStore $s, array $lesson, array $input, string $action): array
+function cl_board_action(ClassroomStore $s, array $lesson, array $input, string $action, ?array $preview = null): array
 {
     $id = $lesson['id'];
     $state = cl_activity($s, $id);
     if (($input['board'] ?? null) !== cl_board_rev($state, $input)) throw new ClassroomError(409, 'صفحهٔ تخته تغییر کرده است؛ دوباره امتحان کن.');
+    if ($action === 'board-preview') {
+        if ($state['doc'] === null || ($input['doc'] ?? null) !== $state['doc'] || cl_id($input['page'] ?? null) !== $state['page']) {
+            throw new ClassroomError(409, 'صفحهٔ فعال عوض شده است.');
+        }
+        if ($preview === null) throw new ClassroomError(400, 'تصویر سبک صفحه ارسال نشد.');
+        if (!cl_public_preview($lesson, $state)) cl_commit_page($s, $lesson, $state, $preview);
+        return ['boardRev'=>cl_board_rev($state, $input), 'previewReady'=>true];
+    }
     if ($action === 'board-page') {
         $doc = $input['doc'] ?? null;
         $page = cl_id($input['page'] ?? null);
@@ -315,9 +328,11 @@ function cl_board_action(ClassroomStore $s, array $lesson, array $input, string 
             $state['page'] = $page;
             $state['rev']++;
             unset($state['laser'], $state['view']);
-            $s->put('activity', $id, $state);
+            cl_commit_page($s, $lesson, $state, $doc === null ? null : $preview);
+        } elseif ($doc !== null && $preview !== null && !cl_public_preview($lesson, $state)) {
+            cl_commit_page($s, $lesson, $state, $preview);
         }
-        return ['boardRev'=>cl_board_rev($state, $input)];
+        return ['boardRev'=>cl_board_rev($state, $input)] + ($doc !== null && $preview !== null ? ['previewReady'=>true] : []);
     }
     $layer = cl_layer($s, $id, $state);
     if ($action === 'board-clear') {
@@ -525,7 +540,58 @@ function cl_lesson_dir(string $id, bool $create): ?string
     return $path;
 }
 
-function cl_upload(ClassroomStore $s, array $lesson, array $input, array $file): array
+/** Only one derivative, for the exact active document/page/transport, exists per bell. */
+function cl_public_preview(array $lesson, array $state): ?array
+{
+    $preview = $state['preview'] ?? null;
+    if (!$preview || $state['doc'] === null || $preview['doc'] !== $state['doc'] || $preview['page'] !== $state['page']
+        || $preview['epoch'] !== cl_epoch($lesson)) return null;
+    return array_intersect_key($preview, array_flip(['id','width','height','bytes','mime']));
+}
+
+/** A private, bounded bitmap supplied by the confirmed presenter, never rendered in PHP. */
+function cl_preview_upload(?array $file): ?array
+{
+    if ($file === null) return null;
+    $tmp = $file['tmp_name'] ?? null;
+    if (($file['error'] ?? -1) !== UPLOAD_ERR_OK || !is_string($tmp) || !is_uploaded_file($tmp)) {
+        throw new ClassroomError(413, 'ارسال تصویر سبک صفحه کامل نشد.');
+    }
+    $bytes = filesize($tmp);
+    if (!$bytes || $bytes > CL_PREVIEW_LIMIT) throw new ClassroomError(413, 'تصویر سبک صفحه بیش از حد بزرگ است.');
+    $dim = @getimagesize($tmp);
+    if (!$dim || !in_array($dim['mime'], ['image/webp','image/jpeg'], true) || min($dim[0],$dim[1]) < 1
+        || max($dim[0],$dim[1]) > CL_PREVIEW_SIDE) throw new ClassroomError(415, 'تصویر سبک صفحه معتبر نیست.');
+    return ['tmp'=>$tmp, 'bytes'=>$bytes, 'width'=>$dim[0], 'height'=>$dim[1], 'mime'=>$dim['mime']];
+}
+
+/** Publish pixels and their page together under the existing class lock. On failure keep the old page. */
+function cl_commit_page(ClassroomStore $s, array $lesson, array $state, ?array $preview): void
+{
+    $lessonId = $lesson['id'];
+    $prior = $state['preview']['id'] ?? null;
+    $newPath = null;
+    if ($preview !== null && $state['doc'] !== null) {
+        $id = bin2hex(random_bytes(16));
+        $newPath = cl_lesson_dir($lessonId, true) . '/' . $id;
+        if (!move_uploaded_file($preview['tmp'], $newPath)) throw new ClassroomError(503, 'ذخیرهٔ تصویر خصوصی صفحه کامل نشد.');
+        @chmod($newPath, 0600);
+        unset($preview['tmp']);
+        $state['preview'] = $preview + ['id'=>$id, 'doc'=>$state['doc'], 'page'=>$state['page'], 'epoch'=>cl_epoch($lesson)];
+    } elseif (!cl_public_preview($lesson, $state)) {
+        unset($state['preview']);
+    }
+    try { $s->put('activity', $lessonId, $state); }
+    catch (Throwable $error) { if ($newPath !== null) @unlink($newPath); throw $error; }
+    if ($prior !== null && $prior !== ($state['preview']['id'] ?? null)) {
+        try {
+            $dir = cl_lesson_dir($lessonId, false);
+            if ($dir !== null && preg_match('/^[a-f0-9]{32}$/D', $prior)) @unlink($dir . '/' . $prior);
+        } catch (ClassroomError $error) { error_log('School classroom: old page preview cleanup not confirmed'); }
+    }
+}
+
+function cl_upload(ClassroomStore $s, array $lesson, array $input, array $file, ?array $preview = null): array
 {
     $state = cl_activity($s, $lesson['id']);
     if (cl_id($input['board'] ?? null) !== cl_board_rev($state, $input)) throw new ClassroomError(409, 'صفحهٔ تخته تغییر کرده است؛ دوباره امتحان کن.');
@@ -564,9 +630,9 @@ function cl_upload(ClassroomStore $s, array $lesson, array $input, array $file):
     $state['page'] = 1;
     $state['rev']++;
     unset($state['laser'], $state['view']);
-    try { $s->put('activity', $lesson['id'], $state); }
+    try { cl_commit_page($s, $lesson, $state, $preview); }
     catch (Throwable $error) { @unlink($target); throw $error; }
-    return ['boardRev'=>cl_board_rev($state, $input)];
+    return ['boardRev'=>cl_board_rev($state, $input), 'docId'=>$doc];
 }
 
 function cl_clear_activity(ClassroomStore $s, string $id): void
@@ -599,38 +665,52 @@ function cl_clear_files(string $id): void
 function cl_board_file(array $lesson, array $state, string $key): array
 {
     if (!preg_match('/^[a-f0-9]{32}$/D', $key) || !isset($state['docs'][$key])) throw new ClassroomError(404, '');
-    $dir = cl_lesson_dir($lesson['id'], false);
-    $path = $dir ? $dir . '/' . $key : null;
-    if (!$path || is_link($path) || !is_file($path) || realpath($path) !== $path || !($fp = @fopen($path, 'rb'))) throw new ClassroomError(404, '');
-    return [$state['docs'][$key], $fp];
+    return [$state['docs'][$key], cl_open_private_file($lesson['id'], $key)];
 }
 
-function cl_reply_board_file(array $doc, $file): void
+function cl_open_private_file(string $lesson, string $key)
+{
+    if (!preg_match('/^[a-f0-9]{32}$/D', $key)) throw new ClassroomError(404, '');
+    $dir = cl_lesson_dir($lesson, false);
+    $path = $dir ? $dir . '/' . $key : null;
+    if (!$path || is_link($path) || !is_file($path) || realpath($path) !== $path || !($fp = @fopen($path, 'rb'))) throw new ClassroomError(404, '');
+    return $fp;
+}
+
+function cl_board_preview(array $lesson, array $state, array $input): array
+{
+    $image = cl_public_preview($lesson, $state);
+    if (!$image || ($input['preview'] ?? null) !== $image['id'] || ($input['doc'] ?? null) !== $state['doc']
+        || cl_id($input['page'] ?? null) !== $state['page']) throw new ClassroomError(404, '');
+    return [$image, cl_open_private_file($lesson['id'], $image['id'])];
+}
+
+function cl_reply_board_file(array $doc, $file, bool $preview = false): void
 {
     $size = $doc['bytes'];
     $pdf = $doc['mime'] === 'application/pdf';
     $range = $_SERVER['HTTP_RANGE'] ?? null;
     $spans = [[0, $size-1]];
-    if ($pdf) {
+    if ($pdf || $preview) {
         // Preserve the representation and offsets, including on hosts that gzip PHP output.
         ini_set('zlib.output_compression', '0');
         header('Cache-Control: no-store, private, no-transform');
         header('Accept-Ranges: bytes');
         if ($range !== null) {
             $spans = cl_pdf_ranges($range, $size);
-            if (!$spans) {
+            if (!$spans || ($preview && count($spans) !== 1)) {
                 header('Content-Range: bytes */' . $size);
                 throw new ClassroomError(416, '');
             }
             http_response_code(206);
         }
     }
-    header('Content-Disposition: attachment; filename="' . ($pdf ? 'board.pdf' : 'board-image') . '"');
+    header($preview ? 'Content-Disposition: inline' : 'Content-Disposition: attachment; filename="' . ($pdf ? 'board.pdf' : 'board-image') . '"');
     if (count($spans) === 1) {
         [$start,$end] = $spans[0];
         $length = $end - $start + 1;
         header('Content-Type: ' . $doc['mime']);
-        if ($pdf && $range !== null) header("Content-Range: bytes $start-$end/$size");
+        if (($pdf || $preview) && $range !== null) header("Content-Range: bytes $start-$end/$size");
         header('Content-Length: ' . $length);
         cl_file_span($file, $start, $length);
     } else {

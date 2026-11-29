@@ -312,7 +312,6 @@ class Site30ReleaseTest(unittest.TestCase):
             self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
             self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
             gateway = updater.read(GATEWAY)
-            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
             self.assertIn(b"const MPM_VERSION = '0.1.37';", gateway)
         with ZipFile(ARTIFACTS / plugin) as new, ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.29.zip') as old:
             raw = new.read('plugin.json')
@@ -327,6 +326,51 @@ class Site30ReleaseTest(unittest.TestCase):
             self.assertEqual({n for n in prior['files'] if new.read(n) != old.read(n)},
                              {'index.php','lite.php','lite-view.php','room-view.php','assets/classroom-entry.js',
                               'assets/classroom.js','assets/classroom.css'})
+            for name, digest in current['files'].items():
+                data = new.read(name)
+                self.assertEqual(sha256(data).hexdigest(), digest, name)
+
+
+class Site31ReleaseTest(unittest.TestCase):
+    def test_page_delivery_preserves_original_routes_media_settings_and_archive_assets(self):
+        plugin = 'school-classroom-plugin-v0.4.31.zip'
+        update = 'baci-plugin-manager-update-v0.1.38.zip'
+        full = 'baci-plugin-manager-v0.1.38.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.31.zip'
+        guide = 'START-HERE-fa.txt'
+        expected = hashes((ARTIFACTS / 'SHA256SUMS-v0.4.31.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((ARTIFACTS / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(ARTIFACTS / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, guide, 'SHA256SUMS.txt'])
+            self.assertEqual(hashes(outer.read('SHA256SUMS.txt')), {
+                plugin: expected[plugin], update: expected[update], guide: sha256(outer.read(guide)).hexdigest(),
+            })
+            for name in (plugin, update):
+                self.assertEqual(sha256(outer.read(name)).hexdigest(), expected[name], name)
+            self.assertEqual(outer.read(guide), (ROOT / 'docs/baci-classroom-site-v0.4.31.fa.txt').read_bytes())
+        with ZipFile(ARTIFACTS / update) as updater, ZipFile(ARTIFACTS / full) as complete, \
+                ZipFile(ARTIFACTS / 'baci-plugin-manager-update-v0.1.37.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
+            gateway = updater.read(GATEWAY)
+            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            self.assertIn(b"const MPM_VERSION = '0.1.38';", gateway)
+        with ZipFile(ARTIFACTS / plugin) as new, ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.30.zip') as old:
+            raw = new.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(old.read('plugin.json'))
+            self.assertIn(f"'0.4.31' => '{sha256(raw).hexdigest()}'".encode('ascii'), gateway)
+            self.assertEqual(current['version'], '0.4.31')
+            self.assertEqual(current['settings'], prior['settings'])
+            self.assertEqual(current['routes'], prior['routes'])
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.30'])
+            self.assertCountEqual(new.namelist(), ['plugin.json', *current['files']])
+            self.assertCountEqual(new.namelist(), old.namelist())
+            self.assertEqual({n for n in prior['files'] if new.read(n) != old.read(n)},
+                             {'activity.php','api.php','content.php','index.php','lite.php','lite-view.php','room-view.php',
+                              'assets/board.js','assets/classroom.js','assets/classroom.css','assets/classroom-lite.css'})
             for name, digest in current['files'].items():
                 data = new.read(name)
                 self.assertEqual(sha256(data).hexdigest(), digest, name)

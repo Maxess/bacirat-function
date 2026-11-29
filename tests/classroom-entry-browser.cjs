@@ -4,6 +4,7 @@ const {test} = require('node:test');
 const {createHash} = require('node:crypto');
 const {setTimeout:delay} = require('node:timers/promises');
 const {packaged, serveBrowser, send, skip} = require('./fixtures/classroom-browser.cjs');
+const {boardWebP} = require('./fixtures/classroom-board-docs.cjs');
 const lite = {view:'lite'}, liteJson={...lite,format:'json'};
 const hasAttachments = process.platform !== 'win32';
 const file = {route:'content',light:'1',lesson:'a'.repeat(32),epoch:'e'.repeat(24),doc:'b'.repeat(32)};
@@ -65,16 +66,36 @@ test('light read-only fallback works with no JS and also appears automatically o
     const full=fixture.entryRequest().body;
     const light=fixture.entryRequest({query:lite}).body;
     const snapshot=fixture.entryRequest({query:liteJson}).body;
+    const paper={paper:boardWebP.toString('base64')};
+    const pageWithImage=fixture.entryRequest({query:lite,...paper}).body;
+    const candidate=hasAttachments && /class="lite-preview"/.test(pageWithImage);
+    const paperJson=candidate ? fixture.entryRequest({query:liteJson,...paper}).body : snapshot;
+    let previewURL, previewBytes;
+    if (candidate) {
+        const {preview,page}=JSON.parse(paperJson).snapshot;
+        assert.equal(page,2);
+        assert.deepEqual([preview.width,preview.height],[24,18]);
+        previewURL=new URL(preview.href,'https://fixture.invalid');
+        assert.equal(previewURL.searchParams.get('light'),'1');
+        assert.equal(previewURL.searchParams.get('doc'),file.doc);
+        assert.ok(!previewURL.searchParams.has('sid'));
+        const query=Object.fromEntries(previewURL.searchParams);
+        const raw=fixture.entryRequest({query,binary:true,...paper});
+        assert.equal(raw.status,200);
+        previewBytes=Buffer.from(raw.body,'base64');
+        assert.deepEqual(previewBytes,boardWebP);
+    }
     const requests=[], calls=[];
     let waiting=true, classEnded=false;
     const {browser,origin}=await serveBrowser(t,async(req,res,url)=>{
         requests.push(url.searchParams.get('name') || url.pathname);
+        if (previewURL?.search === url.search) return send(res,'image/webp',previewBytes,{'Cache-Control':'private, no-store'});
         if (url.searchParams.get('view')==='lite') {
             if (url.searchParams.get('format')==='json') {
                 calls.push({action:'study',method:req.method});
-                return send(res,'application/json',classEnded ? '{"ok":true,"snapshot":null}' : snapshot);
+                return send(res,'application/json',classEnded ? '{"ok":true,"snapshot":null}' : paperJson);
             }
-            return send(res,'text/html; charset=UTF-8',light,{'Content-Security-Policy':"default-src 'none'; style-src 'self'"});
+            return send(res,'text/html; charset=UTF-8',candidate?pageWithImage:light,{'Content-Security-Policy':"default-src 'none'; style-src 'self'; img-src 'self'"});
         }
         if (url.pathname==='/healthz') {
             assert.equal(url.search,''); assert.equal(req.headers.authorization,undefined); assert.equal(req.headers.referer,undefined);
@@ -116,10 +137,14 @@ test('light read-only fallback works with no JS and also appears automatically o
     await htmlOnly.getByText('<b>پیام تازهٔ آزمون</b>',{exact:true}).waitFor();
     assert.equal(await htmlOnly.locator('script').count(),0);
     assert.equal(await htmlOnly.locator('.lite-board path').count(),1);
+    if (candidate) {
+        assert.equal(await htmlOnly.locator('.lite-preview > img').evaluate(img=>img.naturalWidth),24);
+        assert.equal(await htmlOnly.locator('.lite-preview > svg path').count(),1);
+    }
     const start=requests.length;
     await htmlOnly.getByRole('link',{name:'تازه‌کردن',exact:true}).click();
     await htmlOnly.getByText(hasAttachments ? 'دریافت فایل اصلی' : 'آخرین پیام‌های کلاس',{exact:true}).waitFor();
-    assert.ok(requests.slice(start).length<=2,'manual refresh fetches only the page and possibly its stylesheet');
+    assert.ok(requests.slice(start).length<=(candidate?3:2),'manual refresh fetches only HTML, the active sheet and possibly its stylesheet');
     await htmlOnly.close();
 
     const page=await browser.newPage();
@@ -142,6 +167,10 @@ test('light read-only fallback works with no JS and also appears automatically o
     assert.equal(new URL(page.url()).searchParams.get('view'),null,'no navigation/click to show authorized study');
     assert.equal(await page.locator('#live-panel').isHidden(),true);
     assert.equal(await page.locator('#entry-lite svg path').count(),1);
+    if (candidate) {
+        await page.waitForFunction(()=>document.querySelector('#entry-lite .lite-preview > img')?.naturalWidth===24);
+        assert.equal(await page.locator('#entry-lite .lite-preview > svg path').count(),1);
+    }
     assert.ok(calls.some(r=>r.action==='study' && r.method==='GET'));
     assert.ok(calls.every(r=>['study','ticket','status'].includes(r.action) && !r.sid));
     classEnded=true;

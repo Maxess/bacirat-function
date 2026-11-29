@@ -47,7 +47,7 @@ $s->put('active','22',['id'=>$id]);
 $s->put('lesson',$id,$lesson);
 // Browser-only Windows rehearsals have no PHP attachment storage. Linux tests the
 // unchanged production private-path and byte-range guards against real files.
-$file = $oldFile = null;
+$file = $oldFile = $previewFile = null;
 $activity = cl_activity($s,$id);
 if (($request['documents'] ?? true) === true) {
     $bytes = "%PDF-1.4\nSynthetic lesson attachment\n";
@@ -59,6 +59,14 @@ if (($request['documents'] ?? true) === true) {
     $activity['doc'] = $phase === 'empty' ? null : $doc;
     $activity['docs'] = [$doc=>$row, $old=>array_replace($row,['id'=>$old])];
     $activity['page'] = 2;
+    if (!empty($request['paper']) && function_exists('cl_public_preview')) {
+        $paper = base64_decode($request['paper'],true);
+        $frameId = str_repeat('d',32);
+        $previewFile = dirname($file) . '/' . $frameId;
+        file_put_contents($previewFile,$paper);
+        $activity['preview'] = ['id'=>$frameId,'doc'=>$doc,'page'=>2,'epoch'=>cl_epoch($lesson),
+            'mime'=>'image/webp','bytes'=>strlen($paper),'width'=>24,'height'=>18];
+    }
 }
 $s->put('activity',$id,$activity);
 for ($i=1; $i<=19; $i++) cl_chat($s,$lesson,['role'=>'student','identity'=>'student-1','name'=>'همکلاسی'] ,
@@ -72,6 +80,7 @@ ob_start();
 $body = ob_get_clean();
 $status = http_response_code() ?: 200;
 if ($before !== $db->query("SELECT * FROM $table ORDER BY bucket,item")->fetchAll(PDO::FETCH_ASSOC)) throw new RuntimeException('A read changed store state');
+if ($previewFile !== null) unlink($previewFile);
 if ($file !== null) { unlink($file); unlink($oldFile); rmdir(dirname($file)); rmdir($dir . '/documents'); }
 rmdir($dir);
-echo json_encode(['status'=>$status,'body'=>$body], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+echo json_encode(['status'=>$status,'body'=>!empty($request['binary']) ? base64_encode($body) : $body], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);

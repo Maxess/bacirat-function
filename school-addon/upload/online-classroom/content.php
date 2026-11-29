@@ -16,6 +16,7 @@ try {
     $content = cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $cfg, $class, $actor) {
         $now = time();
         $live = cl_active($s, $class['id']);
+        $preview = array_key_exists('preview', $_GET);
         if (($_GET['light'] ?? null) === '1') {
             // A snapshot link is valid only for the current live epoch and displayed file.
             // This read path intentionally cannot serve photos or old/other board files.
@@ -23,9 +24,13 @@ try {
                 || array_key_exists('photo', $_GET)) throw new ClassroomError(404, '');
             $state = cl_activity($s, $live['id']);
             if ($state['doc'] === null || ($_GET['doc'] ?? null) !== $state['doc']) throw new ClassroomError(404, '');
-            return cl_board_file($live, $state, $state['doc']);
+            return $preview ? cl_board_preview($live, $state, $_GET) : cl_board_file($live, $state, $state['doc']);
         }
         $live = cl_check_live($cfg, $live, $actor, $_GET, $now);
+        if ($preview) {
+            if (array_key_exists('photo', $_GET)) throw new ClassroomError(404, '');
+            return cl_board_preview($live, cl_activity($s, $live['id']), $_GET);
+        }
         if (array_key_exists('photo', $_GET)) {
             $identity = $_GET['photo'];
             if (!cl_media_identity($identity, true) || !cl_entered($live, ['identity'=>$identity], $live['seen'][$identity] ?? null, $now)) {
@@ -54,7 +59,7 @@ try {
         return;
     }
     [$doc, $file] = $content;
-    cl_reply_board_file($doc, $file);
+    cl_reply_board_file($doc, $file, array_key_exists('preview', $_GET));
 } catch (ClassroomError $error) {
     http_response_code($error->status);
 } catch (Throwable $error) {

@@ -28,7 +28,7 @@ function fixture({staff=true,navigate=staff,reducedMotion=false}={}) {
                 id, dataset:{}, style:{}, children:[], scrollLeft:0, scrollTop:0, width:1600, height:1000, clientWidth:1000, clientHeight:500, scrollWidth:1000, scrollHeight:500,
                 value: id==='ink-color' ? '#0099ff' : id==='ink-size' ? '4' : '',
                 classList:{contains: k=>classes.has(k), add:k=>classes.add(k), toggle(k,v){ if (v) classes.add(k); else classes.delete(k); }, remove:k=>classes.delete(k)},
-                addEventListener(k,fn){ events[k]=fn; }, setAttribute(k,v){ this[k]=v; }, getContext:()=>context,
+                addEventListener(k,fn){ events[k]=fn; }, setAttribute(k,v){ this[k]=v; }, removeAttribute(k){ delete this[k]; }, getContext:()=>context,
                 querySelector: k=>el(k), querySelectorAll:()=>[], replaceChildren(){this.children=[];}, getBoundingClientRect:()=>rect,
                 append(node){node.parent=this; this.children.push(node);}, remove(){if(this.parent) this.parent.children=this.parent.children.filter(x=>x!==this);}, focus(){},
                 setPointerCapture(id){this.capture=id;}, hasPointerCapture(id){return id===this.capture;}, releasePointerCapture(){this.capture=null;},
