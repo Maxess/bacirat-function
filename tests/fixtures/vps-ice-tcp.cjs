@@ -32,29 +32,27 @@ async function rpc(method, body) {
 }
 
 const listener = { roomJoin: true, room, canSubscribe: true, canPublish: false, canPublishData: false };
-async function admissionProbe(page) {
+async function admissionProbe() {
     const edge = new URL(signal.replace('wss:', 'https:'));
-    const verify = new URL('/rtc/validate', edge).href;
-    const health = new URL('/healthz', edge).href;
-    const expired = jwt(listener, ids[1], -1);
-    const get = (url, headers) => fetch(url, { headers, signal: AbortSignal.timeout(8000), redirect: 'error' });
-    assert.equal((await get(health)).status, 200);
+    const verify = new URL('/rtc/validate', edge);
+    const request = (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(8000), redirect: 'error' });
+    assert.equal((await request(new URL('/healthz', edge))).status, 200);
     const origin = new URL(school).origin;
-    const authorize = token => get(verify, { Origin: origin, Authorization: `Bearer ${token}` });
-    assert.equal((await authorize(jwt(listener, ids[1]))).status, 200, 'valid listener reaches LiveKit validation');
-    assert.equal((await authorize(expired)).status, 403, 'expired listener is refused by admission');
-    // The gate runs before LiveKit. Without an exposed CORS response, the SDK
-    // cannot report the raw HTTP status even though the media host is reachable.
-    const visible = await page.evaluate(async ({ health, verify, expired }) => {
-        const check = opts => ({ ...opts, credentials: 'omit', referrerPolicy: 'no-referrer',
-            redirect: 'error', signal: AbortSignal.timeout(8000) });
-        const healthResponse = await fetch(health, check({ mode: 'no-cors' }));
-        const denial = await fetch(verify, check({ headers: { Authorization: `Bearer ${expired}` } }))
-            .then(response => response.status, () => 'opaque-to-script');
-        return { https: healthResponse.type, denial };
-    }, { health, verify, expired });
-    assert.deepEqual(visible, { https: 'opaque', denial: 'opaque-to-script' });
-    console.log('QA_RESILIENCE Trusted Caddy HTTPS is reachable, but an expired listener gets an admission 403 not exposed to browser JavaScript.');
+    const preflight = await request(verify, { method: 'OPTIONS', headers: { Origin: origin,
+        'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization' } });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+    const authorize = token => request(verify, { headers: { Origin: origin, Authorization: `Bearer ${token}` } });
+    const allowed = await authorize(jwt(listener, ids[1]));
+    assert.equal(allowed.status, 200, 'valid listener reaches LiveKit validation');
+    assert.ok([origin, '*'].includes(allowed.headers.get('access-control-allow-origin')), 'LiveKit supplies CORS on its response');
+    const refused = await authorize(jwt(listener, ids[1], -1));
+    assert.equal(refused.status, 403, 'expired listener is refused by admission');
+    // Inspect the response on the wire: the gate runs before LiveKit and does
+    // not expose its 403 to cross-origin JavaScript. Test guest DNS/IPs are not
+    // representative of the browser's separate local-network access policy.
+    assert.equal(refused.headers.get('access-control-allow-origin'), null);
+    console.log('QA_RESILIENCE Trusted Caddy HTTPS: valid listener 200; expired listener 403 without a CORS header.');
 }
 
 let stage = 'create';
@@ -62,6 +60,10 @@ let stage = 'create';
     await rpc('CreateRoom', { name: room, empty_timeout: 60, max_participants: 2 });
     let browser;
     try {
+        if (mode === 'tcp') {
+            stage = 'production Caddy and listener admission';
+            await admissionProbe();
+        }
         stage = 'browser';
         browser = await chromium.launch({ executablePath: process.env.BACI_QA_CHROMIUM,
             args: ['--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--no-proxy-server'] });
@@ -94,11 +96,6 @@ let stage = 'create';
             const page = await ctx.newPage();
             pages.push(page);
             await page.goto(school);
-            if (id === ids[0]) {
-                stage = 'production Caddy and listener admission';
-                await admissionProbe(page);
-                stage = `join-${id}`;
-            }
             await page.addScriptTag({ path: join(dir, 'livekit-client.umd.js') });
             const token = jwt(listener, id);
             await page.evaluate(async ({ signal, token }) => {
@@ -145,6 +142,6 @@ let stage = 'create';
     }
 })().catch(error => {
     // Credentials and token-bearing URLs must not be written to CI logs.
-    console.error(`TCP fixture failed at ${stage}: ${error.name} ${error.cause?.code || ''}`);
+    console.error(`TCP fixture failed at ${stage}: ${error.name} ${error.cause?.code || ''}${error.code === 'ERR_ASSERTION' ? ` (${error.actual} vs ${error.expected})` : ''}`);
     process.exitCode = 1;
 });
