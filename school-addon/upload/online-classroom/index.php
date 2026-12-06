@@ -10,15 +10,10 @@ $classes = $choices = [];
 $connect = $year = $schoolName = $classLabel = '';
 $now = time();
 $view = $_GET['view'] ?? 'classes';
-$lite = $view === 'lite';
-$liteJson = $lite && ($_GET['format'] ?? null) === 'json';
-$snapshot = $lightPayload = null;
+$liteRoute = $view === 'lite';
+if ($liteRoute) $view = 'classes'; // Old lesson links now return to the standard classroom path.
 $bellDate = cl_day($now)->format('Y-m-d');
 try {
-    if ($liteJson && ($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
-        header('Allow: GET');
-        throw new ClassroomError(405, 'فقط درخواست GET مجاز است.');
-    }
     $cfg = cl_config();
     $s = cl_store();
     if ($view === 'textbooks') {
@@ -39,25 +34,26 @@ try {
         $friday = cl_is_staff($actor) && cl_friday_window($cfg, $now) !== null;
         $classes = array_filter(cl_classes($s->db, $year), static fn($c) => cl_access_class($s->db, $c, $actor, $friday));
         if (isset($_GET['class'])) $class = $classes[cl_id($_GET['class'])] ?? throw new ClassroomError(403, 'این کلاس برای حساب تو در دسترس نیست.');
-        elseif (!isset($_GET['view']) && count($classes) === 1) {
+        if ($liteRoute) {
+            // Retire old lesson URLs to the canonical room (or ordinary class list), never a snapshot page.
+            if ($class === null && count($classes) === 1) $class = reset($classes);
+            $target = $class !== null ? ['class'=>$class['id']] : ['view'=>'classes'];
+            header('Location: ' . cl_href($target), true, 303);
+            return;
+        }
+        if (!isset($_GET['view']) && $class === null && count($classes) === 1) {
             // Use the real class URL as the canonical address of the waiting page.
             header('Location: ' . cl_href(['class'=>array_key_first($classes)]), true, 303);
             return;
         }
-        if ($class !== null && !$lite && cl_is_staff($actor)) {
+        if ($class !== null && cl_is_staff($actor)) {
             $choices = cl_staff_schedule($s, $cfg, $class, $actor, $now)['choices'];
         }
     }
-    if ($liteJson && $class === null) throw new ClassroomError(400, 'کلاس را انتخاب کن.');
     if ($class !== null) {
         $schoolName = cl_school_name($s->db);
         $classLabel = cl_class_label($class['name']);
-        if ($lite) {
-            require_once __DIR__ . '/lite.php';
-            if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
-            $snapshot = cl_lite_snapshot($s, $cfg, $class, $actor);
-            if ($liteJson && $snapshot !== null) $lightPayload = cl_lite_payload($class['id'], $snapshot);
-        } else $connect = $cfg['api_url'] . ' ' . $cfg['signal_url'];
+        $connect = $cfg['api_url'] . ' ' . $cfg['signal_url'];
     }
 } catch (ClassroomError $error) {
     http_response_code($error->status);
@@ -69,14 +65,7 @@ try {
 } finally {
     if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
 }
-if ($lite) header("Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
-else header("Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; connect-src 'self' " . $connect);
-if ($liteJson) {
-    header('Content-Type: application/json; charset=UTF-8');
-    echo json_encode($errorMessage !== null ? ['ok'=>false] : ['ok'=>true,'snapshot'=>$lightPayload],
-        JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
-    return;
-}
+header("Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; connect-src 'self' " . $connect);
 $staff = $actor !== null && cl_is_staff($actor);
 $bookAdmin = $staff && $errorMessage === null && cl_is_super_admin($s->db,$actor);
 $actorLabel = match ($actor['office'] ?? $actor['role'] ?? '') {
@@ -86,7 +75,7 @@ $panel = match ($actor['office'] ?? $actor['role'] ?? '') {
     'student'=>'student-panel.php', 'teacher'=>'teacher-panel.php', 'deputy'=>'deputy-panel.php', 'admin'=>'index.php?view=dashboard', default=>'index.php?view=login',
 };
 $roomPage = $class !== null && $errorMessage === null;
-if ($roomPage && !$lite) cl_headers(true, ($staff && ($cfg['screen_share'] ?? false) === true) || cl_pupil_screen_enabled($cfg), ($cfg['camera_share'] ?? false) === true);
+if ($roomPage) cl_headers(true, ($staff && ($cfg['screen_share'] ?? false) === true) || cl_pupil_screen_enabled($cfg), ($cfg['camera_share'] ?? false) === true);
 $pageTitle = $roomPage ? trim($schoolName . ' ' . $classLabel)
     : ($reports !== null ? 'حضور و غیاب کلاس مجازی' : 'کلاس مجازی');
 ?>
@@ -96,8 +85,8 @@ $pageTitle = $roomPage ? trim($schoolName . ' ' . $classLabel)
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?= cl_html($pageTitle) ?><?= $roomPage ? '' : ' | مدرسه' ?></title>
-    <link rel="stylesheet" href="<?= cl_html(cl_asset($lite ? 'classroom-lite.css' : 'classroom.css')) ?>">
-    <?php if ($roomPage && !$lite): ?>
+    <link rel="stylesheet" href="<?= cl_html(cl_asset('classroom.css')) ?>">
+    <?php if ($roomPage): ?>
     <script defer src="<?= cl_html(cl_asset('classroom-entry.js')) ?>"></script>
     <script defer src="<?= cl_html(cl_asset('board.js')) ?>"></script>
     <script defer src="<?= cl_html(cl_asset('room-attention.js')) ?>"></script>
@@ -133,8 +122,6 @@ $pageTitle = $roomPage ? trim($schoolName . ' ' . $classLabel)
             <?php foreach ($classes as $c): ?><a class="class-link" href="<?= cl_html(cl_href(['class'=>$c['id']])) ?>"><strong><?= cl_html($c['name']) ?></strong><small><?= $staff ? 'برنامه و اتاق کلاس' : 'ورود به اتاق انتظار' ?></small></a><?php endforeach; ?>
             </div>
         </section>
-    <?php elseif ($lite): ?>
-        <?php require __DIR__ . '/lite-view.php'; ?>
     <?php else: ?>
         <?php require __DIR__ . '/room-view.php'; ?>
     <?php endif; ?>

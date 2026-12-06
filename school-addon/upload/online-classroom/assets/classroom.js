@@ -31,6 +31,8 @@
     let lk = window.LivekitClient, sdkLoad;
     let cameraSource = lk?.Track.Source.Camera, micSource = lk?.Track.Source.Microphone, screenSource = lk?.Track.Source.ScreenShare;
     const network = window.navigator?.connection;
+    const mediaDevices = window.navigator?.mediaDevices;
+    const canUseMediaDevices = typeof mediaDevices?.getUserMedia === 'function';
     const audioOnlyControl = el('audio-only');
     let audioOnly = root.dataset.audio === 'yes' || network?.saveData === true
         || ['slow-2g','2g','3g'].includes(network?.effectiveType);
@@ -40,7 +42,7 @@
     const headLaser = 1, headAccess = 2, headPage = 4;
     const snapshotPeriod = 12000;
     const confirmationTimeout = 38000; // Last resort if status goes away; the server's startup cutoff remains authoritative.
-    const liveRetryLimit = 4, startRetryLimit = 3, liteAge = 22000, readmitGrace = 13000;
+    const liveRetryLimit = 4, startRetryLimit = 3, readmitGrace = 13000;
     const openTimeout = 75000; // At most the original startup and one fresh transport.
     const isRepeatSlot = value => typeof value === 'string' && /^repeat-[a-f0-9]{32}$/.test(value);
     const staff = root.dataset.moderator === 'yes';
@@ -50,6 +52,84 @@
     const persian = new Intl.NumberFormat('fa-IR');
     const faDigits = text => text.replace(/[0-9]/g, digit => persian.format(Number(digit)));
     const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+    const entryDeviceNames = {microphone:'میکروفون',camera:'دوربین'};
+    const issueLabels = {
+        'BROWSER-RTC':'مرورگر با کلاس سازگار نیست',
+        'SCHOOL-SESSION':'نشست مدرسه منقضی شده است',
+        'SCHOOL-ACCESS':'این کلاس برای این حساب در دسترس نیست',
+        'SCHOOL-SLOT':'این زنگ اکنون در دسترس نیست',
+        'RTC-AUTH':'ورود به سرور رسانه پذیرفته نشد',
+        'RTC-REFUSED':'ورود به سرور رسانه رد شد',
+        'DUPLICATE_IDENTITY':'این حساب از دستگاه دیگری وارد شده است',
+        'MEDIA-ASSETS':'اجزای اتصال کلاس بارگیری نشدند',
+        'SCHOOL-MEDIA':'در حال بازیابی ارتباط کلاس',
+        'ENTRY-CONFIRM':'در حال تأیید ورود به کلاس',
+    };
+    function setEntryDevice(device, state) {
+        const node = el(`device-${device}`), label = el(`device-${device}-label`);
+        if (!node || !label) return;
+        node.setAttribute('data-state',state);
+        const status = state === 'ready' ? 'آماده' : state === 'disabled' ? 'برای این کلاس غیرفعال است'
+            : state === 'error' ? 'در دسترس نیست' : 'در حال بررسی';
+        put(label,`${entryDeviceNames[device]}: ${status}`);
+    }
+    function stopCapture(stream) {
+        try { for (const track of stream?.getTracks?.() || []) { try { track.stop(); } catch (_) {} } } catch (_) {}
+    }
+    function hasCapture(stream, device) {
+        const getter = device === 'microphone' ? 'getAudioTracks' : 'getVideoTracks';
+        try { return typeof stream?.[getter] === 'function' && stream[getter]().some(track => track && track.readyState !== 'ended'); }
+        catch (_) { return false; }
+    }
+    async function probeEntryDevice(device) {
+        let stream;
+        try {
+            const constraints = device === 'microphone' ? {audio:true,video:false} : {audio:false,video:true};
+            stream = await mediaDevices.getUserMedia(constraints);
+            return hasCapture(stream,device);
+        } catch (_) { return false; }
+        finally { stopCapture(stream); }
+    }
+    async function checkEntryDevices() {
+        if (staff) return;
+        const generation = ++entryDeviceCheck;
+        const current = () => generation === entryDeviceCheck && !stopped;
+        if (!canUseMediaDevices) {
+            setEntryDevice('microphone','error'); setEntryDevice('camera','error');
+            return;
+        }
+        setEntryDevice('microphone','checking');
+        setEntryDevice('camera','checking');
+        if (root.dataset.cameraCheck !== 'yes') {
+            setEntryDevice('camera','disabled');
+            if (current()) setEntryDevice('microphone',await probeEntryDevice('microphone') ? 'ready' : 'error');
+            return;
+        }
+        let stream, microphoneReady = false, cameraReady = false, retryIndividually = false;
+        try {
+            // One combined permission prompt when possible; release both tracks immediately.
+            stream = await mediaDevices.getUserMedia({audio:true,video:true});
+            microphoneReady = hasCapture(stream,'microphone');
+            cameraReady = hasCapture(stream,'camera');
+        } catch (error) {
+            if (['NotAllowedError','PermissionDeniedError','SecurityError'].includes(error?.name)) {
+                if (current()) { setEntryDevice('microphone','error'); setEntryDevice('camera','error'); }
+                return;
+            }
+            retryIndividually = true;
+        } finally { stopCapture(stream); }
+        if (retryIndividually || !microphoneReady || !cameraReady) {
+            const [microphone,camera] = await Promise.all([
+                microphoneReady && !retryIndividually ? true : probeEntryDevice('microphone'),
+                cameraReady && !retryIndividually ? true : probeEntryDevice('camera'),
+            ]);
+            microphoneReady = microphone; cameraReady = camera;
+        }
+        if (current()) {
+            setEntryDevice('microphone',microphoneReady ? 'ready' : 'error');
+            setEntryDevice('camera',cameraReady ? 'ready' : 'error');
+        }
+    }
     const panels = ['people', 'chat'];
     const features = {mic:{label:'میکروفون',icons:['mic','mic-off'],source:2},
         camera:{label:'دوربین',icons:['camera','camera-off'],source:1}, board:{label:'نوشتن روی تخته',icons:['pen']}};
@@ -63,7 +143,7 @@
     const recordBoard = el('record-board-display'), recordScreen = el('record-screen-display');
     let closeIntent = null;
     const qualityFields = ['teacherCamera','studentCamera','teacherScreen','studentScreen'];
-    const canCaptureCamera = typeof window.navigator?.mediaDevices?.getUserMedia === 'function';
+    const canCaptureCamera = canUseMediaDevices;
     const displayPolicy = document.permissionsPolicy ?? document.featurePolicy;
     const screenBlocked = displayPolicy?.features?.().includes('display-capture') && displayPolicy.allowsFeature?.('display-capture') === false
         ? 'اجازهٔ مرورگر برای اشتراک صفحه در این برگه بسته است؛ کلاس را دوباره باز کن.'
@@ -75,8 +155,7 @@
     let state = {phase:'idle', ready:null}, chatCursor = 0, seconds = {}, admitted = false;
     let pollTimer, flow = 0, retryAt = 0, attempts = 0, dormant = false, retiring = null;
     let statusFailures = 0, statusRetryAt = 0, siteIssue = null, entryStage = '', entryIssue = null;
-    let entrySlow = false, slowTimer, signalProbe, lastOnline = -Infinity;
-    let study = null;
+    let lastOnline = -Infinity, entryDeviceCheck = 0;
     const offline = () => window.navigator?.onLine === false;
     const since = () => performance.now();
     let statusAt = 0, inkAt = Infinity, inkWakeAt = Infinity, aimAt = Infinity, inkRead = 0, inkRetryAt = 0, checkpointAt = Infinity;
@@ -820,141 +899,6 @@
         if (schedule.next) return `زنگ بعدی: ${faDigits(schedule.next)} (به وقت تهران).`;
         return schedule.timed ? 'برای این حساب اکنون زنگی در ساعت‌های ثبت‌شدهٔ امروز نیست.' : 'زنگ مجاز دیگری برای امروز در برنامهٔ این کلاس نیست.';
     }
-
-    function clearStudy(view = study) {
-        if (!view) return;
-        clearTimeout(view.timer);
-        clearTimeout(view.expiry);
-        view.controller?.abort();
-        el('entry-lite-content').replaceChildren();
-        view.contentKey = '';
-        study = null;
-    }
-    function drawStudy(view, snapshot) {
-        const updated = el('entry-lite-status'), body = el('entry-lite-content');
-        if (!snapshot || (view.lesson && (snapshot.lesson !== view.lesson || snapshot.epoch !== view.epoch))) {
-            body.replaceChildren(); view.contentKey = ''; view.previewNode = null;
-            put(updated, 'فعلاً زنگی با حضور تأییدشدهٔ دبیر برای نمایش در دسترس نیست.');
-            return;
-        }
-        put(updated, `آخرین دریافت: ${faDigits(snapshot.clock)} به وقت تهران`);
-        const {doc, preview, paths, chat, subject, page} = snapshot;
-        const key = JSON.stringify([snapshot.lesson,snapshot.epoch,doc,preview,paths,chat,subject,page]);
-        if (view.contentKey === key) return; // Don't move a reader's focus or rebuild unchanged ink.
-        const text = (tag, label) => {
-            const node = document.createElement(tag);
-            put(node, label);
-            return node;
-        };
-        const boardTitle = text('h3', `${subject} · تختهٔ کلاس`);
-        const nodes = [boardTitle];
-        if (doc && !doc.href) nodes.push(text('p', `${doc.name} · صفحهٔ ${persian.format(page)}`));
-        if (doc?.href) {
-            const url = new URL(doc.href, document.baseURI);
-            if (url.origin === new URL(document.baseURI).origin && url.searchParams.get('light') === '1') {
-                const file = text('a', `دریافت فایل جاری: ${doc.name} · صفحهٔ ${persian.format(page)}`);
-                file.href = url.href; file.target = '_blank'; file.rel = 'noopener noreferrer';
-                const line = document.createElement('p');
-                line.append(file); nodes.push(line);
-            }
-        }
-        let surface;
-        if (preview && [preview.width,preview.height].every(n=>Number.isSafeInteger(n) && n > 0 && n <= 1440)) {
-            const link = new URL(preview.href,document.baseURI);
-            if (link.origin === new URL(document.baseURI).origin && link.searchParams.get('light') === '1'
-                && link.searchParams.has('preview')) {
-                let image = view.previewNode;
-                if (image?.src !== link.href) {
-                    image = document.createElement('img');
-                    image.width = preview.width; image.height = preview.height;
-                    image.alt = `تصویر صفحهٔ ${persian.format(page)} تخته`;
-                    image.decoding = 'async';
-                    image.addEventListener('error',() => {
-                        if (study !== view || view.previewNode !== image) return;
-                        // The next ordinary snapshot may retry an interrupted image;
-                        // never spin or fetch the original automatically in lite mode.
-                        view.contentKey = ''; view.previewNode = null;
-                    },{once:true});
-                    view.previewNode = image; image.src = link.href;
-                }
-                surface = document.createElement('div'); surface.className = 'lite-preview';
-                surface.append(image); nodes.push(surface);
-            }
-        }
-        if (!surface) view.previewNode = null;
-        if (paths?.length) {
-            if (doc && !surface) nodes.push(text('p','خطوط تخته، جدا از تصویر فایل:'));
-            const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
-            const picture = svg('svg');
-            for (const [attr, value] of Object.entries({viewBox:'0 0 10000 10000',preserveAspectRatio:'none',role:'img',
-                'aria-label':'پیش‌نمایش خطوط تخته',fill:'none','stroke-linecap':'round','stroke-linejoin':'round'})) picture.setAttribute(attr,value);
-            for (const mark of paths) {
-                const path = svg('path');
-                path.setAttribute('d',mark.d); path.setAttribute('stroke',mark.color); path.setAttribute('stroke-width',mark.width);
-                picture.append(path);
-            }
-            if (surface) surface.append(picture); else nodes.push(picture);
-        } else if (paths === null) nodes.push(text('p','پیش‌نمایش خطوط این صفحه در دسترس نیست.'));
-        else if (!doc) nodes.push(text('p','تخته فعلاً خالی است.'));
-        if (chat.length) {
-            const list = document.createElement('ul');
-            for (const post of chat) {
-                const row = document.createElement('li'), content = text('p',post.text);
-                content.dir = 'auto'; row.append(text('bdi',post.by), content); list.append(row);
-            }
-            nodes.push(text('h3','آخرین پیام‌های کلاس'), list);
-        }
-        body.replaceChildren(...nodes);
-        view.contentKey = key;
-    }
-    function scheduleStudy(view, delay = 400 + Math.random()*850) {
-        if (view !== study || document.hidden || view.controller || view.timer) return;
-        view.timer = setTimeout(async () => {
-            view.timer = null;
-            if (view !== study || document.hidden) return;
-            const controller = view.controller = new AbortController();
-            const deadline = setTimeout(() => controller.abort(), 6500);
-            try {
-                const response = await fetch(root.dataset.lite,{credentials:'same-origin',cache:'no-store',
-                    redirect:'error',signal:controller.signal,priority:'low'});
-                if (!response.ok) throw new Error('snapshot unavailable');
-                const result = await response.json();
-                if (view !== study || stopped || hasAccess()) return;
-                if (result?.ok !== true) throw new Error('snapshot unavailable');
-                drawStudy(view,result.snapshot);
-                clearTimeout(view.expiry);
-                view.expiresAt = since()+liteAge;
-                view.expiry = setTimeout(() => expireStudy(view),liteAge);
-            } catch {
-                if (view === study) expireStudy(view,'آخرین وضعیت درس دریافت نشد.');
-            } finally {
-                clearTimeout(deadline);
-                view.controller = null;
-                scheduleStudy(view, 11000 + Math.random()*3000);
-            }
-        },delay);
-    }
-    function expireStudy(view, message = 'برای دریافت وضعیت تازهٔ درس صبر کن…') {
-        if (study !== view) return;
-        el('entry-lite-content').replaceChildren(); view.contentKey = ''; view.previewNode = null; view.expiresAt = 0;
-        put(el('entry-lite-status'),message);
-    }
-    function showStudy(show) {
-        const section = el('entry-lite');
-        if (!section) return;
-        section.hidden = !show;
-        el('waiting').dataset.study = show ? 'yes' : 'no';
-        if (!show) { clearStudy(); return; }
-        const lesson = state.lesson, epoch = state.epoch;
-        if (study && (study.lesson !== lesson || study.epoch !== epoch)) clearStudy();
-        if (!study) {
-            study = {lesson,epoch};
-            put(el('entry-lite-status'),'در حال دریافت آخرین وضعیت تخته و پیام‌ها…');
-        }
-        if (study.expiresAt && since() >= study.expiresAt) expireStudy(study);
-        scheduleStudy(study);
-    }
-
     function render() {
         const live = hasAccess();
         const phase = state.phase;
@@ -964,9 +908,6 @@
             : state.callbackMissing ? failure('SCHOOL-CALLBACK','اتصال دبیر دیده شد، اما رویداد امضاشدهٔ LiveKit نرسید. مدیر مدرسه دریافت وب‌هوک را بررسی کند.')
             : state.startFailure === 'presence' ? failure('ENTRY-CONFIRM','ورود اولیه در مهلت تعیین‌شده تأیید نشد.') : null;
         const issue = siteIssue || serverIssue || entryIssue;
-        const showLight = !live && !stopped && !permanent && !!root.dataset.lite && (!!issue || entrySlow || !!active?.reconnecting)
-            && (phase === 'live' || (state.ready === false && phase === 'paused') || (state.ready === null && !!siteIssue));
-        const checking = !!siteIssue || state.ready === null;
         const waiting = el('waiting');
         const recording = state.recording;
         const capture = recording?.notice;
@@ -980,15 +921,18 @@
         if (recordClose?.open && closeIntent?.lesson !== state.lesson) recordClose.close();
         el('live-panel').hidden = !live;
         waiting.hidden = live;
-        waiting.dataset.wait = !live && !permanent && (checking || busy || connectingNow || phase === 'closing'
-            || (wanted && !dormant && !staff && phase !== 'reserved') || (wanted && phase === 'starting')) ? 'yes' : 'no';
-        showStudy(showLight);
-        const details = el('entry-details');
-        if (details) {
-            details.hidden = live || !issue;
-            if (issue) put(el('entry-code'), [issue.code,issue.http ? `HTTP=${issue.http}` : '',issue.https ? `HTTPS=${issue.https}` : '',
-                issue === entryIssue && attempts ? `attempt=${attempts}` : ''].filter(Boolean).join(' · '));
-        }
+        const entryInProgress = connecting || !!active || !!retiring || !!opening || phase === 'starting' || (phase === 'live' && !dormant);
+        const waitMessage = issue ? issueLabels[issue.code] || (dormant ? 'اتصال برقرار نشد' : issue.retry ? 'در حال اتصال به کلاس' : 'اتصال به کلاس برقرار نشد')
+            : state.ready === null || state.ready === false || entryInProgress ? 'در حال اتصال به کلاس'
+            : phase === 'paused' ? 'در انتظار ادامهٔ کلاس'
+            : phase === 'closing' ? 'کلاس در حال پایان است'
+            : phase === 'reserved' ? (staff ? 'اتاق این کلاس در اختیار جلسهٔ دیگری است' : 'در انتظار آزادشدن اتاق کلاس')
+            : phase === 'idle' ? staff ? bellMessage() : state.practiceAvailable ? 'آزمایش جمعه برای کلاس تو مجاز است. پس از تأیید اتصال دبیر، خودکار وارد می‌شوی.' : 'در انتظار شروع کلاس'
+            : 'در حال اتصال به کلاس';
+        waiting.dataset.wait = !live && !permanent && (state.ready === null || state.ready === false || entryInProgress || (!!issue?.retry && !dormant)) ? 'yes' : 'no';
+        put(el('wait-message'),waitMessage);
+        const browserLink = el('other-browser');
+        if (browserLink) browserLink.hidden = live || !(issue?.code === 'BROWSER-RTC' || issue?.code === 'MEDIA-ASSETS' || !canUseMediaDevices);
         const progress = el('request-progress');
         if (progress) progress.hidden = !live || !busy;
         if (audioOnlyControl) {
@@ -997,7 +941,7 @@
         }
         root.dataset.live = live ? 'yes' : 'no';
         attention.setLive(live, state.wakeMode, state.wakeControl === true, busy);
-        const status = live ? 'در جریان' : showLight ? 'نمای سبک' : siteIssue ? 'ارتباط با سایت ناپایدار است' : (checking || connectingNow) ? 'در حال اتصال' : 'اتاق انتظار';
+        const status = live ? 'در حال برگزاری' : waitMessage;
         put(el('status'), status);
         el('status-dot').title = status;
         const start = state.startTime || '';
@@ -1028,29 +972,6 @@
                 || (!entryIssue.retry && entryIssue.code !== 'DUPLICATE_IDENTITY');
             retry.disabled = busy || !!opening || !state.ready;
         }
-        put(el('wait-title'), permanent ? 'ورود به نمای کامل ممکن نشد' : phase === 'closing' ? 'کلاس در حال پایان است'
-            : showLight ? 'ورود زنده هنوز کامل نشده' : siteIssue ? 'در حال بازیابی ارتباط با سایت…' : checking ? 'در حال بررسی وضعیت کلاس…'
-            : connectingNow ? (active?.confirmed ? 'در حال بازیابی ورود…' : 'در حال ورود…')
-            : phase === 'paused' ? 'کلاس موقتاً متوقف است' : staff ? 'در انتظار شروع زنگ' : 'در انتظار ورود دبیر یا مسئول مدرسه');
-        const progressText = entryStage === 'sdk' ? 'در حال بارگیری بخش صدا و ویدیو…'
-            : entryStage === 'site' ? 'در حال دریافت مجوز ورود از سایت مدرسه…'
-            : entryStage === 'signal' ? 'در حال اتصال به سرور صدا و تصویر…'
-            : connecting && entryStage === 'media' ? 'سرور رسانه پاسخ داد؛ در حال برقراری مسیر صدا و تصویر…'
-            : active?.reconnecting ? 'در حال بازیابی ارتباط زندهٔ رسانه…'
-            : 'برای تأیید اتصال صبر کن؛ نیازی به زدن دوبارهٔ دکمهٔ ورود نیست.';
-        const faultText = issue ? issueText(issue) + (!issue.retry ? ' برای دریافت درس از نمای سبک استفاده کن.'
-            : dormant || (!wanted && issue === entryIssue) ? ' در صورت بازگشت شبکه یا با «تلاش دوباره» ورود زنده را بررسی کن؛ برای خواندن درس از نمای سبک استفاده کن.'
-            : ' خودکار دوباره بررسی می‌کنیم؛ نیازی به زدن دکمه نیست. می‌توانی درس را در نمای سبک دنبال کنی.') : '';
-        put(el('wait-message'), permanent || siteIssue ? faultText
-            : state.ready === null ? 'در حال خواندن وضعیت از سایت مدرسه…'
-            : phase === 'reserved' ? (staff ? 'اتاق این کلاس در اختیار جلسهٔ دیگری است.' : 'اتاق این کلاس هنوز برای ورود دانش‌آموز باز نیست.')
-            : serverIssue ? faultText
-            : connecting || recovering ? progressText
-            : issue ? faultText : connectingNow ? progressText
-            : phase === 'paused' ? 'با خروج آخرین مسئول، تایمر حضور متوقف می‌شود. بعد از بازگشت مسئول و تأیید اتصال، کلاس ادامه پیدا می‌کند.'
-            : staff ? bellMessage()
-            : state.practiceAvailable ? 'آزمایش جمعه برای کلاس تو مجاز است. پس از تأیید اتصال دبیر، خودکار وارد می‌شوی.'
-            : 'وقتی اتصال دبیر یا مسئول مدرسه تأیید شود، خودکار وارد کلاس می‌شوی.');
         const local = active?.room.localParticipant;
         el('microphone').disabled = !live || busy || !maySpeak(local);
         const micOn = live && !!local?.isMicrophoneEnabled;
@@ -1170,7 +1091,7 @@
                 tag.onload = tag.onerror = null;
                 tag.remove();
                 lk = window.LivekitClient;
-                if (!lk?.Room) { reject(new PublicError('بخش صدا و تصویر بارگیری نشد. از نمای سبک استفاده کن یا دوباره تلاش کن. (MEDIA-ASSETS)', 503)); return; }
+                if (!lk?.Room) { reject(new PublicError('بخش صدا و تصویر بارگیری نشد. دوباره تلاش کن. (MEDIA-ASSETS)', 503)); return; }
                 cameraSource = lk.Track.Source.Camera;
                 micSource = lk.Track.Source.Microphone;
                 screenSource = lk.Track.Source.ScreenShare;
@@ -1199,7 +1120,6 @@
     const browserFailure = () => failure('BROWSER-RTC', 'ورود صوتی به HTTPS معتبر و مرورگر سازگار با WebRTC نیاز دارد.', false);
     const confirmationFailure = () => failure('ENTRY-CONFIRM', 'اتصال رسانه برقرار شد، اما سایت هنوز ورود دستگاه را تأیید نکرد.');
     const disconnectedFailure = () => failure('RTC-RECONNECT','ارتباط زندهٔ رسانه قطع شد.');
-    const issueText = issue => `${issue.text} (${issue.code})`;
     function schoolFailure(error, stage, action) {
         const status = error instanceof PublicError ? error.status : null;
         if (status === 401) return failure('SCHOOL-SESSION','نشست مدرسه به پایان رسیده است؛ از پنل مدرسه دوباره وارد شو.',false,status);
@@ -1238,36 +1158,14 @@
         }
         return failure('RTC-SIGNAL','ارتباط اولیه با سرور صدا و تصویر برقرار نشد.',true,status);
     }
-    async function checkMediaHttps(address, issue) {
-        if (!address || offline() || !['RTC-SIGNAL','RTC-SIGNAL-OPEN'].includes(issue.code)) return;
-        let url;
-        try { url = new URL(address); } catch { return; }
-        const scheme = url.protocol === 'wss:' ? 'https:' : url.protocol === 'ws:' ? 'http:' : '';
-        if (!scheme) return;
-        const endpoint = `${scheme}//${url.host}/healthz`;
-        if (signalProbe?.endpoint !== endpoint || since()-signalProbe.at >= 17000) {
-            // A response proves only that the HTTPS host was reachable, not WSS, ICE or admission.
-            // No bearer, cookies, room, Referer or redirected request leaves the school page here.
-            const control = new AbortController();
-            const timeout = setTimeout(() => control.abort(),2300);
-            const result = fetch(endpoint,{mode:'no-cors',credentials:'omit',referrerPolicy:'no-referrer',
-                cache:'no-store',redirect:'error',signal:control.signal,priority:'low'})
-                .then(() => 'response', () => 'unconfirmed').finally(() => clearTimeout(timeout));
-            signalProbe = {endpoint,result,at:since()};
-        }
-        issue.https = await signalProbe.result;
-        if (entryIssue === issue && !stopped) render();
-    }
     function resetEntry() {
-        attempts = retryAt = 0; dormant = entrySlow = false; entryIssue = null;
-        clearTimeout(slowTimer);
+        attempts = retryAt = 0; dormant = false; entryIssue = null;
     }
     function stopEntry(issue) {
         wanted = false; autoStart = false; optedIntoTest = false; opening = null; dormant = false; retryAt = 0;
-        clearTimeout(slowTimer); entrySlow = false;
         if (issue) entryIssue = issue;
     }
-    function retryEntry(issue, ticket) {
+    function retryEntry(issue) {
         if (!wanted || stopped || permanent) return;
         entryIssue = issue;
         attempts++;
@@ -1284,7 +1182,6 @@
                 : 650 * (2 ** (attempts - 1)) + Math.random()*300;
             retryAt = since() + delay;
         }
-        checkMediaHttps(ticket?.url,issue);
     }
     function disposeRoom(room) {
         return (typeof room.dispose === 'function' ? room.dispose() : room.disconnect()).catch(() => {});
@@ -1299,8 +1196,6 @@
         const pending = ++flow;
         connecting = true;
         entryStage = lk?.Room ? 'site' : 'sdk';
-        clearTimeout(slowTimer);
-        if (!entrySlow) slowTimer = setTimeout(() => { entrySlow = true; render(); },6500);
         render();
         let link = null, room, ticket, deadline;
         try {
@@ -1412,12 +1307,12 @@
             if (active === link) entryStage = 'confirm';
         } catch (error) {
             const current = link ? active === link : pending === flow;
-            if (current) retryEntry(link ? mediaFailure(error,entryStage) : schoolFailure(error,entryStage,action),ticket);
+            if (current) retryEntry(link ? mediaFailure(error,entryStage) : schoolFailure(error,entryStage,action));
             if (link && active === link) release(link,true);
             else if (room && !link) await disposeRoom(room);
         } finally {
             clearTimeout(deadline);
-            if (!active) { entryStage = ''; clearTimeout(slowTimer); }
+            if (!active) entryStage = '';
             connecting = false;
             render(); refresh();
         }
@@ -1487,6 +1382,7 @@
                 if (result.qualityRev && result.qualityRev === prior.qualityRev) result.quality ??= prior.quality;
             }
             state = result;
+            if (!staff && state.phase === 'starting' && !lk?.Room) loadSdk().catch(() => {});
             syncSlots();
             if (opening && (state.phase === 'closing' || state.phase === 'reserved'
                 || (state.lesson ? (state.slot !== opening.slot || (opening.lesson && state.lesson !== opening.lesson)) : opening.lesson))) {
@@ -1580,10 +1476,13 @@
                 // poll less often, still comfortably inside the unchanged 12 s pulse TTL.
                 const now = performance.now();
                 const pending = awaitingConfirmation() || !!opening;
+                const lobbyWait = !staff && wanted && !active && !connecting && !dormant && !document.hidden;
                 const quick = (active || connecting || (wanted && state.phase === 'starting')) && (staff || !hasAccess());
-                statusAt = wanted && !active && !connecting && retryAt > now ? Math.max(now+60,retryAt)
-                    : now + (pending ? 760 : quick ? 1900 : hasAccess() ? 3500 : (document.hidden || (!staff && !wanted)) ? 12000 : 4200)
-                        + Math.random()*(pending ? 190 : quick ? 270 : 900);
+                const interval = pending ? 760 : lobbyWait && state.phase === 'starting' ? 850
+                    : lobbyWait && state.phase === 'live' ? 1900
+                    : quick ? 1900 : hasAccess() ? 3500 : (document.hidden || (!staff && !wanted)) ? 12000 : 4200;
+                const jitter = pending ? 190 : lobbyWait && ['starting','live'].includes(state.phase) ? 250 : quick ? 270 : 900;
+                statusAt = wanted && !active && !connecting && retryAt > now ? Math.max(now+60,retryAt) : now + interval + Math.random()*jitter;
                 // First recovery is intentionally quick; repeated failures back off even
                 // if UI events or another tab becoming visible request status again.
                 if (statusFailures) statusAt = statusRetryAt;
@@ -1909,8 +1808,8 @@
     el('leave').addEventListener('click', event => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         // The single exit goes back to the school panel without ending the lesson for everyone.
-        wanted = false; stopped = true; flow++; clearTimeout(pollTimer); clearTimeout(slowTimer);
-        clearStudy(); release(active,true);
+        wanted = false; stopped = true; flow++; entryDeviceCheck++; clearTimeout(pollTimer);
+        release(active,true);
     });
     if (staff) {
         el('slot').addEventListener('change', () => { autoStart = false; render(); });
@@ -2010,10 +1909,12 @@
         wanted = true; resetEntry(); note(); render(); refresh();
     });
     window.addEventListener('pagehide', () => {
-        stopped = true; flow++; clearTimeout(pollTimer); clearTimeout(slowTimer);
-        clearStudy(); release(active,true);
+        stopped = true; flow++; entryDeviceCheck++; clearTimeout(pollTimer);
+        release(active,true);
     });
-    window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; refresh(); } });
+    window.addEventListener('pageshow', event => {
+        if (event.persisted) { stopped = false; if (!staff) checkEntryDevices(); refresh(); }
+    });
     document.addEventListener('visibilitychange', () => { render(); if (!document.hidden) refresh(); });
     window.addEventListener('online', () => {
         if (stopped || permanent || since()-lastOnline < 4000) return;
@@ -2033,6 +1934,9 @@
     }
     render();
     root.dataset.entryReady = 'yes';
-    if (!staff) statusAt = performance.now() + Math.random()*700; // Flatten the first waiting-room burst.
+    if (!staff) {
+        checkEntryDevices();
+        statusAt = performance.now() + Math.random()*700; // Flatten the first waiting-room burst.
+    }
     schedulePoll();
 })();

@@ -411,6 +411,8 @@ class Site32ReleaseTest(unittest.TestCase):
             self.assertCountEqual(new.namelist(), ['plugin.json', *current['files']])
             self.assertEqual(set(new.namelist()) - set(old.namelist()),
                 {'textbooks.php', 'textbooks-view.php', 'book-import.php', 'class-files.php'})
+            self.assertEqual(set(old.namelist()) - set(new.namelist()),
+                {'lite.php', 'lite-view.php', 'assets/classroom-lite.css'})
             for name, digest in current['files'].items():
                 data = new.read(name)
                 self.assertEqual(sha256(data).hexdigest(), digest, name)

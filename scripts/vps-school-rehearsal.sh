@@ -7,26 +7,33 @@ run_school_rehearsal() (
     local spool=/var/lib/school-classroom-recorder
     local results=${BACI_QA_SCHOOL_RESULTS:?}
     local seconds=${BACI_QA_SCHOOL_SECONDS:-60} trial=${BACI_QA_SCHOOL_TRIAL:-} candidate=${BACI_QA_SCHOOL_CANDIDATE:-0}
+    local plan=${BACI_QA_SCHOOL_PLAN:-0}
+    [[ "$plan" == 0 || "$plan" == 1 ]]
     [[ "$seconds" =~ ^(60|90|120)$ && -d "$results" && "$VM_BENCH_CLIENT_CPUS" != '' ]]
     [[ "$quality" == low || "$quality" == medium || "$quality" == high ]]
-    [[ "$count" == 0 || "$count" == 3 || "$count" == 9 ]]
-    if [[ -n "$trial" ]]; then
-        [[ "$quality" == high && "$count" == 9 && ( "$trial" == baseline || "$trial" == udp-batch ) ]]
-    fi
     local udp_ab=${BACI_QA_SCHOOL_UDP_INTERVAL:-} bells=${BACI_QA_SCHOOL_BELLS:-1}
     local site_version=${BACI_QA_SCHOOL_SITE_VERSION:-0.4.27}
     [[ "$bells" == 1 || "$bells" == 2 ]]
-    [[ "$site_version" == 0.4.27 || ( "$site_version" == 0.4.28 && "$candidate" == 1 ) ]]
-    if [[ "$bells" == 2 ]]; then [[ "$candidate" == 1 && -z "$udp_ab" ]]; fi
-    if [[ "$candidate" == 1 ]]; then [[ "$count" == 9 && "$quality" == high && -z "$trial" ]]; fi
-    if [[ -n "$udp_ab" ]]; then [[ "$candidate" == 1 && ( "$udp_ab" == 1ms || "$udp_ab" == 500us ) ]]; fi
+    if [[ "$plan" == 1 ]]; then
+        [[ "$count" == 0 || "$count" == 3 ]]
+        [[ "$quality" == high && "$bells" == 1 && -z "$trial" && -z "$udp_ab" && "$candidate" == 0 ]]
+    else
+        [[ "$count" == 0 || "$count" == 3 || "$count" == 9 ]]
+        if [[ -n "$trial" ]]; then
+            [[ "$quality" == high && "$count" == 9 && ( "$trial" == baseline || "$trial" == udp-batch ) ]]
+        fi
+        [[ "$site_version" == 0.4.27 || ( "$site_version" == 0.4.28 && "$candidate" == 1 ) ]]
+        if [[ "$bells" == 2 ]]; then [[ "$candidate" == 1 && -z "$udp_ab" ]]; fi
+        if [[ "$candidate" == 1 ]]; then [[ "$count" == 9 && "$quality" == high && -z "$trial" ]]; fi
+        if [[ -n "$udp_ab" ]]; then [[ "$candidate" == 1 && ( "$udp_ab" == 1ms || "$udp_ab" == 500us ) ]]; fi
+    fi
     mkdir -m 700 "$q"
     cp "$work/qa.crt" "$work/school.pem" "$work/school.key" "$q/"
     vm 'sudo cat /etc/school-classroom/site-pairing.json' > "$q/pair.json"
     chmod 600 "$q/pair.json"
     in_net() { sudo ip netns exec "$net" "$@"; }
     as_runner() {
-        in_net runuser -u "$(id -un)" -- env "BACI_QA_DIR=$q" "SSL_CERT_FILE=$q/qa.crt" \
+        in_net runuser -u "$(id -un)" -- env "BACI_QA_DIR=$q" "BACI_QA_SCHOOL_PLAN=$plan" "SSL_CERT_FILE=$q/qa.crt" \
             taskset -c "$VM_BENCH_CLIENT_CPUS" "$@"
     }
     school() { as_runner php -d "curl.cainfo=$q/qa.crt" "$php" "$@"; }
@@ -80,32 +87,51 @@ ip link set "$iface" up
 sed -i -E 's/^172\.30\.123\.2 school\.example\.test$/172.30.124.2 school.example.test/' /etc/hosts
 systemctl stop baci-fixture-peer
 GUEST
-    # The historical experiments still use their immutable baseline and their
-    # explicitly labelled disposable cap edits. Never patch a candidate package.
-    local site=baci-classroom-site-upgrade-v0.4.26.zip plugin=school-classroom-plugin-v0.4.26.zip
-    local digest=493b09e48376222001f728616d0fc0445a75c29951bdf488a1e8467acd35bebf
-    local patched=$count
-    if [[ "$candidate" == 1 ]]; then
-        site=baci-classroom-site-upgrade-v$site_version.zip
-        plugin=school-classroom-plugin-v$site_version.zip
-        digest=$(sha256sum "$root/artifacts/$site" | cut -d ' ' -f 1)
+    # Historical experiments retain their immutable baseline and labelled
+    # disposable cap edits. The plan run verifies and loads the exact .32 site
+    # upgrade and its separately published plugin without modifying either.
+    local site plugin digest plugin_digest='' patched=$count
+    if [[ "$plan" == 1 ]]; then
+        site=baci-classroom-site-upgrade-v0.4.32.zip
+        plugin=school-classroom-plugin-v0.4.32.zip
+        (cd "$root/artifacts" && sha256sum --strict -c SHA256SUMS-v0.4.32.txt)
+        digest=$(awk -v name="$site" '$2 == name {print $1}' "$root/artifacts/SHA256SUMS-v0.4.32.txt")
+        plugin_digest=$(awk -v name="$plugin" '$2 == name {print $1}' "$root/artifacts/SHA256SUMS-v0.4.32.txt")
+        [[ "$digest" =~ ^[a-f0-9]{64}$ && "$plugin_digest" =~ ^[a-f0-9]{64}$ ]]
+        cp "$root/artifacts/$site" "$root/artifacts/$plugin" "$q/"
         patched=0
-        vm 'sudo grep -Fxq "    batch_size: 64" /etc/school-classroom/livekit.yaml && sudo grep -Fxq "    max_flush_interval: 1ms" /etc/school-classroom/livekit.yaml && sudo grep -Fxq "  udp_port: 7882" /etc/school-classroom/livekit.yaml'
-        echo "QA_SCHOOL_VARIANT packaged site $site_version, UDP batching enabled by installer; no cap overrides"
+        echo "QA_SCHOOL_VARIANT exact packaged site/plugin 0.4.32; VPS 1.3.5; no cap overrides"
+    else
+        site=baci-classroom-site-upgrade-v0.4.26.zip
+        plugin=school-classroom-plugin-v0.4.26.zip
+        digest=493b09e48376222001f728616d0fc0445a75c29951bdf488a1e8467acd35bebf
+        if [[ "$candidate" == 1 ]]; then
+            site=baci-classroom-site-upgrade-v$site_version.zip
+            plugin=school-classroom-plugin-v$site_version.zip
+            digest=$(sha256sum "$root/artifacts/$site" | cut -d ' ' -f 1)
+            patched=0
+            vm 'sudo grep -Fxq "    batch_size: 64" /etc/school-classroom/livekit.yaml && sudo grep -Fxq "    max_flush_interval: 1ms" /etc/school-classroom/livekit.yaml && sudo grep -Fxq "  udp_port: 7882" /etc/school-classroom/livekit.yaml'
+            echo "QA_SCHOOL_VARIANT packaged site $site_version, UDP batching enabled by installer; no cap overrides"
+        fi
+        vm "cat baci-classroom-vps-offline/$site" > "$q/$site"
     fi
-    vm "cat baci-classroom-vps-offline/$site" > "$q/$site"
     printf '%s  %s\n' "$digest" "$q/$site" | sha256sum --strict -c
-    python3 - "$q" "$site" "$plugin" "$patched" <<'PY_SITE'
+    python3 - "$q" "$site" "$plugin" "$patched" "$plan" "$plugin_digest" <<'PY_SITE'
+import hashlib
 import io
 from pathlib import Path, PurePosixPath
 import sys
 from zipfile import ZipFile
 
-q, site, plugin, count = sys.argv[1:]
+q, site, plugin, count, plan, expected_plugin = sys.argv[1:]
 q = Path(q)
 with ZipFile(q/site) as companion:
     member, = [p for p in companion.namelist() if PurePosixPath(p).name == plugin]
-    with ZipFile(io.BytesIO(companion.read(member))) as packed:
+    payload = companion.read(member)
+    if plan == '1':
+        assert hashlib.sha256(payload).hexdigest() == expected_plugin
+        assert (q/plugin).read_bytes() == payload
+    with ZipFile(io.BytesIO(payload)) as packed:
         packed.extractall(q/'site')
 if count == '9':
     dest = q/'site/recording.php'
@@ -163,7 +189,9 @@ subprocess.run(['systemctl', 'restart', 'school-classroom-sfu.service'],check=Tr
 print(f'QA_SCHOOL_TRIAL {variant}: UDP 7882, loopback-only profiling in disposable VM')
 PY_SFU
     fi
-    python3 "$root/tests/fixtures/vps-record-inputs.py" "$q" "$quality"
+    local input_options=()
+    if [[ "$plan" == 1 ]]; then input_options=(--school-plan); fi
+    python3 "$root/tests/fixtures/vps-record-inputs.py" "$q" "$quality" "${input_options[@]}"
     school init
     as_runner php -d "curl.cainfo=$q/qa.crt" -S 127.0.0.1:18391 "$php" > "$q/php.log" 2>&1 &
     in_net taskset -c "$VM_BENCH_CLIENT_CPUS" python3 "$root/tests/fixtures/vps-record-tls.py" "$q" telegram --multi > "$q/tls.log" 2>&1 &
@@ -203,6 +231,8 @@ PY_BATCH
     fi
     vm "awk -F': ' '/^model name/{print \$2; exit}' /proc/cpuinfo" > "$q/cpu-model.txt"
     send "$root/tests/fixtures/vps-school-sample.py"
+    local load_mode=--fixture board_count=7 client_procs=2
+    if [[ "$plan" == 1 ]]; then load_mode=--plan board_count=4 client_procs=1; fi
     local bell_no live_start tick eligible_first=''
     for bell_no in $(seq 1 "$bells"); do
         printf '%s\n' "$bell_no" > "$q/bell-number.tmp"
@@ -214,7 +244,7 @@ PY_BATCH
         kill -0 "$sampler_pid"
         phase join
         ( umask 077; school tickets > "$q/tickets.json" )
-        as_runner bash -c 'ulimit -Sn 8192; export GOMAXPROCS=2; exec "$@"' qa "$client" --fixture "$q" "$quality" > "$q/load.log" 2>&1 &
+        as_runner bash -c 'ulimit -Sn 8192; export GOMAXPROCS="$1"; shift; exec "$@"' qa "$client_procs" "$client" "$load_mode" "$q" "$quality" > "$q/load.log" 2>&1 &
         local load_pid=$!
         for n in $(seq 1 120); do
             if [[ -f "$q/peers-joined" ]]; then break; fi
@@ -247,7 +277,7 @@ PY_BATCH
                 --data "$tick" 'http://127.0.0.1:18391/qa-local-board' >> "$q/board.jsonl"
             sleep 2
         done
-        echo "QA_SCHOOL_BOARD active_whiteboards=7 synthetic_pen_lines_per_room=$tick sample_delta_checks=$((7*tick))"
+        echo "QA_SCHOOL_BOARD active_whiteboards=$board_count synthetic_pen_lines_per_room=$tick sample_delta_checks=$((board_count*tick))"
         kill -0 "$load_pid"
         kill -0 "$sampler_pid"
         live_jobs >/dev/null
@@ -364,8 +394,14 @@ PY_BATCH
             echo "QA_SCHOOL_VERIFY bell=$bell_no"
             python3 "$root/tests/fixtures/vps-school-results.py" "$q/bell-$bell_no" "$evidence/measurement.json" "$count" "$quality" "$seconds" "$variant" --bell "$bell_no"
         done
+    elif [[ "$plan" == 1 ]]; then
+        python3 "$root/tests/fixtures/vps-school-results.py" "$q" "$results/measurement.json" "$count" "$quality" "$seconds" "$variant" --plan
     else
         python3 "$root/tests/fixtures/vps-school-results.py" "$q" "$results/measurement.json" "$count" "$quality" "$seconds" "$variant"
     fi
-    echo 'QA_SCHOOL_PASS exact UDP workload and all planned receipts verified'
+    if [[ "$plan" == 1 ]]; then
+        echo 'QA_SCHOOL_PASS exact 0.4.32 site/plugin with four screen shares and 12 rotating microphones on the 1.3.5 three-core VM.'
+    else
+        echo 'QA_SCHOOL_PASS exact UDP workload and all planned receipts verified'
+    fi
 )

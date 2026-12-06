@@ -7,6 +7,7 @@ header("Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'n
 $file = null;
 try {
     if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') { header('Allow: GET'); throw new ClassroomError(405, ''); }
+    if (array_key_exists('light', $_GET)) throw new ClassroomError(404, ''); // Retired read-only snapshot links.
     $cfg = cl_config();
     $s = cl_store();
     $year = cl_current_year($s->db);
@@ -17,16 +18,6 @@ try {
         $now = time();
         $live = cl_active($s, $class['id']);
         $preview = array_key_exists('preview', $_GET);
-        if (($_GET['light'] ?? null) === '1') {
-            // A snapshot link is valid only for the current live epoch and displayed file.
-            // This read path intentionally cannot serve photos or old/other board files.
-            if (!cl_readable_lesson($cfg, $live, $class, $actor, $now) || !cl_match_transport($live, $_GET)
-                || array_key_exists('photo', $_GET)) throw new ClassroomError(404, '');
-            $state = cl_activity($s, $live['id']);
-            if ($state['doc'] === null || ($_GET['doc'] ?? null) !== $state['doc']
-                || (!$preview && cl_book_official($state['docs'][$state['doc']]))) throw new ClassroomError(404, '');
-            return $preview ? cl_board_preview($live, $state, $_GET) : cl_board_file($live, $state, $state['doc']);
-        }
         if ($live && $live['year'] !== $class['year']) throw new ClassroomError(404,'');
         $live = cl_check_live($cfg, $live, $actor, $_GET, $now);
         if ($preview) {

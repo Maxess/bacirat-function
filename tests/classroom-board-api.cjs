@@ -149,7 +149,7 @@ test('packaged API restores board controls for the admitted manager in normal an
         await variant('pupil',frame,416,`bytes=${frame1.length}-`);
         await variant('pupil',frame,416,'bytes=0-1,17-21');
         await variant('unauthorized',frame,403);
-        assert.deepEqual(Buffer.from((await variant('pupil',{...frame,light:1},200)).bytes),frame1);
+        await variant('pupil',{...frame,light:1},404); // Retired snapshot links cannot bypass the admitted-room content path.
         await variant('pupil',{...frame,page:2},404);
         await variant('pupil',{...frame,doc:image.id},404);
         await variant('pupil',{...frame,sid:'PA_Stale'},409);

@@ -131,8 +131,8 @@ def plugin_entries(pdf_archive):
         'index.php', 'core.php', 'calendar.php', 'api.php', 'deactivate.php', 'media.php', 'school.php', 'store.php', 'lesson.php',
         'textbooks.php', 'textbooks-view.php', 'book-import.php', 'class-files.php',
         'activity.php', 'content.php', 'events.php', 'reports.php', 'notifications.php', 'job.php', 'room-view.php',
-        'lite.php', 'lite-view.php', 'quality.php', 'video-presets.json', 'recording.php', 'recording-api.php', 'recordings-view.php',
-        'assets/classroom.js', 'assets/classroom-entry.js', 'assets/classroom.css', 'assets/classroom-lite.css', 'assets/board.js', 'assets/room-attention.js',
+        'quality.php', 'video-presets.json', 'recording.php', 'recording-api.php', 'recordings-view.php',
+        'assets/classroom.js', 'assets/classroom-entry.js', 'assets/classroom.css', 'assets/board.js', 'assets/room-attention.js',
     )}
     if hashlib.sha256(LEGACY.read_bytes()).hexdigest() != LEGACY_SHA:
         raise ValueError('Original reviewed SDK archive is not the published v0.1.0 ZIP')

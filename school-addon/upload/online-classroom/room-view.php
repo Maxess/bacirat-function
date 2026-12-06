@@ -44,9 +44,9 @@ function cl_room_icon(string $name): string
 }
 ?>
 <section id="classroom" class="room-shell" data-api="<?= cl_html(cl_href(['route'=>'api'])) ?>" data-csrf="<?= cl_html(cl_context()['csrf']) ?>"
-  data-lite="<?= cl_html(cl_href(['class'=>$class['id'],'view'=>'lite','format'=>'json'])) ?>"
   data-sdk="<?= cl_html(cl_asset('livekit-client.umd.js')) ?>" data-audio="<?= ($_GET['audio'] ?? null) === '1' ? 'yes' : 'no' ?>"
   data-class="<?= $class['id'] ?>" data-bell-date="<?= cl_html($bellDate) ?>" data-moderator="<?= $staff ? 'yes' : 'no' ?>"
+  data-camera-check="<?= ($cfg['camera_share'] ?? false) === true ? 'yes' : 'no' ?>"
   data-page-delivery="1" data-content="<?= cl_html(cl_href(['route'=>'content','class'=>$class['id']])) ?>"
   data-pdf="<?= cl_html(cl_pdf_href('runtime/pdf.min.mjs')) ?>" data-pdf-worker="<?= cl_html(cl_pdf_href('runtime/pdf.worker.min.mjs')) ?>"
   data-pdf-data="<?= cl_html(cl_pdf_href()) ?>">
@@ -159,33 +159,31 @@ function cl_room_icon(string $name): string
     </div>
     <?php endif; ?>
     <p id="notice" role="status" class="room-toast" hidden></p>
-    <section class="waiting board-grid" id="waiting" data-wait="yes" aria-labelledby="wait-title">
+    <section class="waiting" id="waiting" data-wait="yes" aria-label="وضعیت ورود به کلاس">
         <div class="waiting-copy">
-            <span class="waiting-icon" aria-hidden="true"><?= cl_room_icon('clock') ?></span>
-            <h2 id="wait-title"><?= $staff ? 'در انتظار شروع زنگ' : 'در انتظار ورود دبیر یا مسئول مدرسه' ?></h2>
-            <p id="wait-message" role="status">در حال آماده‌سازی صفحهٔ کلاس…</p>
-            <p><a class="lite-link" href="<?= cl_html(cl_href(['class'=>$class['id'],'view'=>'lite'])) ?>">نمای سبک درس (بدون صدا و ویدیو)</a></p>
-            <noscript><p>ورود صوتی به جاوااسکریپت و مرورگر سازگار نیاز دارد. برای خواندن درس از نمای سبک استفاده کن.</p></noscript>
-            <button type="button" id="join" hidden>تلاش دوباره برای ورود زنده</button>
-            <details id="entry-details" class="entry-details" hidden>
-                <summary>جزئیات برای پشتیبانی</summary>
-                <code id="entry-code" dir="ltr"></code>
-                <p>همین کد و ساعت رخداد را به مسئول مدرسه بده؛ لینک اتصال یا رمز نفرست.</p>
-            </details>
-            <p class="wait-hint"><?= cl_room_icon('clock') ?> زمان انتظار در تایمر حضور حساب نمی‌شود.</p>
+            <p id="wait-message" role="status">در حال اتصال به کلاس</p>
+            <?php if (!$staff): ?>
+            <ul class="waiting-devices" id="waiting-devices" aria-label="وضعیت دوربین و میکروفون">
+                <?php foreach (['microphone'=>'میکروفون','camera'=>'دوربین'] as $device=>$label): ?>
+                <li class="device-status" id="device-<?= $device ?>" data-state="checking" role="status" aria-live="polite">
+                    <span class="device-icons" aria-hidden="true"><?= cl_room_icon('clock') . cl_room_icon('check') . cl_room_icon('close') ?></span>
+                    <span id="device-<?= $device ?>-label"><?= cl_html($label) ?>: در حال بررسی</span>
+                </li>
+                <?php endforeach; ?>
+            </ul>
+            <?php endif; ?>
+            <a id="other-browser" class="other-browser-link" href="<?= cl_html(cl_href(['class'=>$class['id']])) ?>" hidden>لینک همین کلاس برای بازکردن در مرورگر دیگر</a>
+            <noscript>
+                <p>برای بررسی دستگاه‌ها و ورود به کلاس، جاوااسکریپت را فعال کن.</p>
+                <a class="other-browser-link" href="<?= cl_html(cl_href(['class'=>$class['id']])) ?>">لینک همین کلاس برای بازکردن در مرورگر دیگر</a>
+            </noscript>
+            <button type="button" id="join" hidden>تلاش دوباره</button>
         </div>
-    </section>
-    <section id="entry-lite" class="entry-lite" aria-labelledby="entry-lite-title" hidden>
-        <h2 id="entry-lite-title">درس در نمای سبک</h2>
-        <p>این نما خواندنی است؛ صدا، ویدیو، ارسال پیام و ثبت حضور ندارد.</p>
-        <p id="entry-lite-status" role="status"></p>
-        <div id="entry-lite-content"></div>
     </section>
     <div id="live-panel" hidden>
         <div class="connection-tools">
             <button type="button" id="play-class-audio" class="subtle-button" hidden>فعال‌کردن صدای کلاس</button>
             <label id="audio-only-label"><input type="checkbox" id="audio-only"> دریافت فقط صدا، بدون ویدیو</label>
-            <a href="<?= cl_html(cl_href(['class'=>$class['id'],'view'=>'lite'])) ?>">نمای سبک</a>
             <span id="request-progress" role="status" hidden><span class="mini-spinner" aria-hidden="true"></span> در حال انجام درخواست…</span>
         </div>
         <section class="camera-strip" id="camera-strip" aria-label="دوربین‌های روشن" hidden></section>

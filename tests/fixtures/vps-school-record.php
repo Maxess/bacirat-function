@@ -1,7 +1,8 @@
 <?php
 // Disposable VM QA only. Load the packaged school code from our isolated copy.
 declare(strict_types=1);
-const QA_ROOMS = 9;
+define('QA_SCHOOL_PLAN', getenv('BACI_QA_SCHOOL_PLAN') === '1');
+define('QA_ROOMS', QA_SCHOOL_PLAN ? 4 : 9);
 const QA_PUPILS = 20;
 const QA_DOC = 'cccccccccccccccccccccccccccccccc';
 const QA_PREFIX = 'test-aaaaaaaaaaaaaaaaaaaa';
@@ -105,7 +106,7 @@ try {
                         }
                     }
                     sort($kinds);
-                    $expected = match ($c) {
+                    $expected = QA_SCHOOL_PLAN ? ['MICROPHONE','MICROPHONE','MICROPHONE','SCREEN_SHARE'] : match ($c) {
                         8 => ['CAMERA','MICROPHONE','MICROPHONE'],
                         9 => ['MICROPHONE','MICROPHONE','SCREEN_SHARE'],
                         default => ['MICROPHONE','MICROPHONE','MICROPHONE'],
@@ -118,8 +119,9 @@ try {
                         'phase'=>'live','sample'=>$now,'room'=>room($c),'started'=>$now-10,'created'=>$now-11,'deadline'=>$now+360,
                         'staff'=>[$teacher['identity']=>$sid],'active_seconds'=>10,
                         'pulses'=>[$teacher['identity']=>['sid'=>$sid,'at'=>$now]], 'seen'=>$seen, 'camera_codec'=>'vp8',
-                        'media_mode'=>$c <= 7 ? 'audio' : 'standard','access'=>['camera'=>['members'=>[$teacher['identity']=>true]]]];
-                    if ($c === 9) $live['screen'] = ['identity'=>$teacher['identity'],'sid'=>$sid,'until'=>$now+360];
+                        'media_mode'=>QA_SCHOOL_PLAN ? 'standard' : ($c <= 7 ? 'audio' : 'standard'),
+                        'access'=>['camera'=>['members'=>[$teacher['identity']=>true]]]];
+                    if (QA_SCHOOL_PLAN || $c === 9) $live['screen'] = ['identity'=>$teacher['identity'],'sid'=>$sid,'until'=>$now+360];
                     $s->put('lesson', $id, $live);
                     $s->put('active', (string)$c, ['id'=>$id]);
                     need(copy($dir . '/board.pdf', cl_lesson_dir($id, true) . '/' . QA_DOC), 'synthetic PDF required');
@@ -128,24 +130,33 @@ try {
                     $state['docs'][QA_DOC] = ['id'=>QA_DOC,'mime'=>'application/pdf','bytes'=>filesize($dir . '/board.pdf'),'name'=>'QA.pdf','pages'=>1];
                     $s->put('activity',$id,$state);
                 }
-                need(count($trackTotals) === QA_ROOMS, 'nine rooms required');
-                echo "QA_SCHOOL_SOURCES pupils=180 teachers=9 rooms=9 microphones=25 cameras=1 screens=1\n";
+                need(count($trackTotals) === QA_ROOMS, 'unexpected room count');
+                if (QA_SCHOOL_PLAN) {
+                    echo "QA_SCHOOL_SOURCES pupils=80 teachers=4 rooms=4 microphones=12 cameras=0 screens=4\n";
+                } else {
+                    echo "QA_SCHOOL_SOURCES pupils=180 teachers=9 rooms=9 microphones=25 cameras=1 screens=1\n";
+                }
                 break;
             case 'start':
                 $count = (int)($argv[2] ?? -1);
                 $candidate = defined('CL_REC_PAGED_PLAN');
-                need($candidate ? $count === 9 : in_array($count, [0,3,9], true) && CL_REC_CAPTURE_LIMIT === ($count === 9 ? 9 : 3),
-                    'unexpected tested capacity');
-                if ($candidate) need(($s->get('record-worker','heartbeat')['plan_format'] ?? null) === CL_REC_PAGED_PLAN, 'shipped worker must negotiate paged plans');
+                if (QA_SCHOOL_PLAN) {
+                    need(!$candidate && in_array($count, [0,3], true) && CL_REC_CAPTURE_LIMIT === 3, 'unexpected .32 recording plan');
+                } else {
+                    need($candidate ? $count === 9 : in_array($count, [0,3,9], true) && CL_REC_CAPTURE_LIMIT === ($count === 9 ? 9 : 3),
+                        'unexpected tested capacity');
+                    if ($candidate) need(($s->get('record-worker','heartbeat')['plan_format'] ?? null) === CL_REC_PAGED_PLAN, 'shipped worker must negotiate paged plans');
+                }
                 $roster = cl_classes($db, '1405/1406');
-                $chosen = $count === 9 ? $classes : ($count === 3 ? [1,8,9] : []);
+                $chosen = QA_SCHOOL_PLAN ? ($count === 3 ? [1,2,3] : []) : ($count === 9 ? $classes : ($count === 3 ? [1,8,9] : []));
                 $start = static function (int $c) use ($s,$cfg,$roster,$now): array {
                     $live = cl_active($s, $c);
                     return cl_class_lock($s, $cfg, $c, static fn() => cl_rec_start($s,$cfg,$roster[$c],$live,teacher($c),$now));
                 };
                 foreach ($chosen as $c) need($start($c)['recording']['notice'] === 'preparing', 'recording countdown required');
                 if ($count === 3) {
-                    try { $start(2); throw new RuntimeException('stock incorrectly accepted fourth capture'); }
+                    $fourth = QA_SCHOOL_PLAN ? 4 : 2;
+                    try { $start($fourth); throw new RuntimeException('stock incorrectly accepted fourth capture'); }
                     catch (ClassroomError $e) { need($e->status === 409 && str_contains($e->getMessage(), 'سه ضبط'), 'unexpected fourth capture refusal'); }
                     echo "QA_SCHOOL_LIMIT stock fourth live capture refused (409)\n";
                 }
@@ -180,7 +191,7 @@ try {
                         need($job['state'] === 'queued' && $job['not_before'] === $now + 60 && $job['sent'] === 0, 'off-peak delay required');
                     }
                 }
-                echo "QA_SCHOOL_CLOSE nine verified retirements; only consented jobs queued with a one-minute test delay\n";
+                echo 'QA_SCHOOL_CLOSE ' . QA_ROOMS . " verified retirements; only consented jobs queued with a one-minute test delay\n";
                 break;
             default: throw new RuntimeException('unexpected fixture operation');
         }
@@ -195,7 +206,7 @@ try {
         $tick = (int)file_get_contents('php://input', false, null, 0, 12);
         need($tick > 0 && $tick <= 120, 'invalid board sample');
         $sizes = [];
-        foreach (range(1, 7) as $c) {
+        foreach (range(1, QA_SCHOOL_PLAN ? QA_ROOMS : 7) as $c) {
             $lesson = cl_active($s, $c);
             need($lesson !== null && cl_lesson_live($lesson, $now), 'board needs live class');
             $actor = teacher($c);

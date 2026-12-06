@@ -9,7 +9,7 @@ $GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['base'=>'/plugins/school-plugins.php?plugin=s
     'asset_hashes'=>$manifest['files'], 'pdf_hash'=>$manifest['files'][$manifest['pdf_resources']]];
 $actor = ['role'=>getenv('MPM_TEST_ROOM_ROLE') ?: 'teacher'];
 $staff = cl_is_staff($actor);
-$cfg = ['room_video_quality'=>true,'screen_share'=>true,'student_screen_share'=>true];
+$cfg = ['room_video_quality'=>true,'screen_share'=>true,'student_screen_share'=>true,'camera_share'=>true];
 $class = ['id'=>22];
 $schoolName = 'مدرسهٔ آزمایشی';
 $classLabel = '۷/۱';

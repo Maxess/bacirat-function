@@ -1,16 +1,23 @@
 """Build only the synthetic test patterns; FFmpeg runs outside the 512 MiB VM."""
+import argparse
 from pathlib import Path
 import struct
 import subprocess
-import sys
 
 
 def ffmpeg(*args):
     subprocess.run(['ffmpeg', '-hide_banner', '-v', 'error', '-nostdin', *args], check=True)
 
 
-p = Path(sys.argv[1])
-profile = sys.argv[2] if len(sys.argv) == 3 else 'rehearsal'
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('output', type=Path)
+parser.add_argument('profile', nargs='?', default='rehearsal', choices=('rehearsal','low','medium','high'))
+parser.add_argument('--school-plan', action='store_true', help='require the four-screen high-profile school plan inputs')
+args = parser.parse_args()
+p = args.output
+profile = args.profile
+if args.school_plan and profile != 'high':
+    parser.error('--school-plan requires the high media profile')
 quality = {
     'rehearsal': [('640x360', 10, '260k'), ('1280x720', 10, '420k')],
     'low': [('128x128', 8, '25k'), ('640x360', 5, '70k')],
@@ -65,3 +72,7 @@ for i, item in enumerate(items, 1):
 (p / 'board.pdf').write_bytes(pdf + b'xref\n0 5\n0000000000 65535 f \n' +
     b''.join(f'{offset:010d} 00000 n \n'.encode() for offset in offsets[1:]) +
     f'trailer\n<</Size 5 /Root 1 0 R>>\nstartxref\n{len(pdf)}\n%%EOF\n'.encode())
+if args.school_plan:
+    assert len((p / 'screen.ivf').read_bytes()) > 1024
+    assert all((p / f'{name}.opus').stat().st_size > 0 for name in ('teacher','pupil','pupil2'))
+    print('QA_SCHOOL_INPUTS profile=high screens=4x1280x720@15fps screen_target=500kbps microphones=3x12kbps tones=440,730,1030')

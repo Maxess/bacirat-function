@@ -1,16 +1,24 @@
-/* Deliberately ES5: a browser unable to parse the full classroom can still use the HTML link. */
+/* Deliberately ES5: if the room script cannot run, offer the same class link in another browser. */
 (function () {
     'use strict';
     document.addEventListener('DOMContentLoaded', function () {
         var root = document.getElementById('classroom');
         if (!root || root.getAttribute('data-entry-ready') === 'yes') return;
-        document.getElementById('waiting').setAttribute('data-wait', 'no');
-        document.getElementById('wait-title').textContent = 'نمای کامل آماده نشد';
-        document.getElementById('wait-message').textContent = 'فایل‌های نمای کامل بارگیری یا اجرا نشدند. برای خواندن درس از نمای سبک استفاده کن. (PAGE-ASSETS)';
-        var details = document.getElementById('entry-details');
-        if (details) {
-            document.getElementById('entry-code').textContent = 'PAGE-ASSETS';
-            details.hidden = false;
+        var waiting = document.getElementById('waiting');
+        if (waiting) waiting.setAttribute('data-wait', 'no');
+        var status = document.getElementById('wait-message');
+        if (status) status.textContent = 'مرورگر نتوانست کلاس را آماده کند';
+        var link = document.getElementById('other-browser');
+        if (link) link.hidden = false;
+        var devices = [
+            ['microphone', 'میکروفون'],
+            ['camera', 'دوربین']
+        ];
+        for (var i = 0; i < devices.length; i++) {
+            var device = document.getElementById('device-' + devices[i][0]);
+            var label = document.getElementById('device-' + devices[i][0] + '-label');
+            if (device) device.setAttribute('data-state', 'error');
+            if (label) label.textContent = devices[i][1] + ': در دسترس نیست';
         }
     });
 }());

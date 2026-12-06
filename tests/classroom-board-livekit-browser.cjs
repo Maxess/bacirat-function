@@ -125,7 +125,8 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     const bellDate=staffHTML.toString().match(/data-bell-date="([^"]+)"/)[1];
     const members = {}, ops = [], log = [];
     const lesson='qa-lesson', epoch='qa-epoch', owner='teacher-1', pupil='student-1';
-    let head=0, seq=0, unlock, replay=false, startedAt, admittedAt, blocked=true, denied=0;
+    let head=0, seq=0, unlock, replay=false, startedAt, admittedAt, blocked=true, denied=0, releaseDenied;
+    const deniedSignal=new Promise(resolve=>{releaseDenied=resolve;});
     const pageDelivery=staffHTML.includes('data-page-delivery="1"'), pdf=twoPageBoardPDF();
     let boardRev=1, page=1, documentFile=null, image=null, imageWait, pageRequests=0, originalRequests=0;
     let lastStage='first admission';
@@ -135,10 +136,8 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         if (/^\/rtc(?:\/v1)?\/validate$/.test(pageUrl.pathname)) return send(res,'text/plain','reachable');
         if (pageUrl.pathname==='/healthz') return send(res,'text/plain','reachable');
         if (pageUrl.pathname==='/fixture.js') return send(res,'text/javascript',`(${observeBoard})();`);
-        if (pageUrl.searchParams.get('view')==='lite' && pageUrl.searchParams.get('format')==='json') {
-            assert.equal(req.method,'GET');
-            return send(res,'application/json',JSON.stringify({ok:true,snapshot:admittedAt ? {lesson,epoch,subject:'ریاضی',clock:'08:32:10',
-                page:1,paths:[],doc:null,chat:[{by:'دبیر',text:'در حال خواندن درس تا اتصال صدا'}]} : null}));
+        if (pageUrl.searchParams.get('view')==='lite' || pageUrl.searchParams.has('format')) {
+            throw new Error('the waiting room must not request a legacy light snapshot');
         }
         if (pageUrl.searchParams.get('name') === 'assets/livekit-client.umd.js') {
             return send(res,'text/javascript',Buffer.concat([fixture.asset('livekit-client.umd.js'),Buffer.from(`\n;(${observeRoom})();`)]));
@@ -229,7 +228,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         if (!fixture.serve(pageUrl,res)) res.writeHead(404).end();
     }, ['--use-fake-device-for-media-stream','--autoplay-policy=no-user-gesture-required'], (req,socket,initial)=>{
         if (blocked) {
-            denied++;
+            denied++; releaseDenied();
             socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
             return;
         }
@@ -245,7 +244,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         socket.pipe(remote).pipe(socket);
     });
     async function open(path, beforeGoto) {
-        const page=await browser.newPage({permissions:path==='/teacher'?['microphone','camera']:[]});
+        const page=await browser.newPage({permissions:['microphone','camera']});
         page.on('pageerror',error=>t.diagnostic(error.message));
         // Model two different active devices rather than two tabs with one foreground.
         await page.addInitScript(()=>Object.defineProperty(document,'hidden',{get:()=>false}));
@@ -294,7 +293,14 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     });
     const initialAdmission=connectingPupil.then(()=>{ if (blocked) assert.fail('not admitted while the signal was blocked'); });
     await Promise.race([pupilReady,initialAdmission]);
-    await Promise.race([pupilPage.locator('#entry-lite').getByText('در حال خواندن درس تا اتصال صدا').waitFor({timeout:11_000}),initialAdmission]);
+    await Promise.race([deniedSignal,initialAdmission,delay(11_000).then(()=>assert.fail('pupil signal was never attempted'))]);
+    await pupilPage.locator('#join').waitFor({state:'visible',timeout:10_000});
+    assert.equal(await pupilPage.locator('#waiting').isVisible(),true);
+    assert.equal(await pupilPage.locator('#live-panel').isHidden(),true);
+    assert.equal(await pupilPage.locator('#other-browser').isHidden(),true);
+    await pupilPage.waitForFunction(()=>['ready','error'].includes(document.querySelector('#device-microphone').dataset.state)
+        && ['ready','error'].includes(document.querySelector('#device-camera').dataset.state),undefined,{timeout:10_000});
+    assert.equal(await pupilPage.locator('#entry-lite').count(),0);
     assert.ok(denied>=1 && !members[pupil],'blocked WSS had no pupil admission');
     const beforeUnblock = performance.now();
     blocked = false;
@@ -302,8 +308,10 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     await pupilPage.evaluate(()=>dispatchEvent(new Event('online')));
     lastStage='automatic pupil signal recovery';
     const student=await connectingPupil;
-    assert.equal(await student.locator('#entry-lite').isHidden(),true);
-    t.diagnostic(`BACI_ENTRY pupil study while signal blocked; automatic real LiveKit admission in ${(performance.now()-beforeUnblock).toFixed(1)} ms after network-return event`);
+    assert.equal(await student.locator('#waiting').isHidden(),true);
+    assert.equal(await student.locator('#live-panel').isVisible(),true);
+    assert.equal(await student.locator('#entry-lite').count(),0);
+    t.diagnostic(`BACI_ENTRY concise waiting state while signaling was blocked; automatic real LiveKit admission in ${(performance.now()-beforeUnblock).toFixed(1)} ms after network-return event`);
     assert.ok(admittedAt-startedAt>=0 && admittedAt-startedAt<32_000);
     await student.waitForFunction(()=>window.boardQA.hints>=1,{},{timeout:8_000});
     assert.equal(await student.evaluate(()=>window.boardQA.room.localParticipant.permissions.canPublishData),false);
@@ -323,10 +331,12 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         return route.continue();
     });
     await student.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
-    try { await student.locator('#wait-message').filter({hasText:/SITE-STATUS/}).waitFor({timeout:8000}); }
+    try { await student.locator('#live-panel').waitFor({state:'hidden',timeout:8000}); }
     catch (error) {
         throw new Error(`school-response fault=${!!lostStatusAt} wait=${await student.locator('#wait-message').textContent()}`,{cause:error});
     }
+    assert.equal(await student.locator('#wait-message').textContent(),'در حال اتصال به کلاس');
+    assert.equal(await student.locator('#waiting').isVisible(),true);
     assert.equal(await student.locator('#live-panel').isVisible(),false);
     releaseStatus();
     await student.locator('#live-panel').waitFor({state:'visible',timeout:6500});

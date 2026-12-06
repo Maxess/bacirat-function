@@ -41,8 +41,9 @@ $s = cl_store();
 $phase = $request['phase'] ?? 'live';
 $lesson = ['id'=>$id,'class_id'=>22,'class_name'=>'هفتم۱','year'=>'1405/1406', 'teacher'=>1,'room'=>$cfg['room_prefix'] . '-22-' . str_repeat('e',24),
     'subject'=>'ریاضی', 'date'=>cl_day($now)->format('Y-m-d'), 'deadline'=>$now+120, 'sample'=>$phase === 'stale' ? $now-14 : $now,
-    'phase'=>in_array($phase,['stale','empty'],true) ? 'live' : $phase, 'staff'=>['teacher-1'=>'PA_Teacher'], 'seen'=>['teacher-1'=>'PA_Teacher'],
-    'pulses'=>['teacher-1'=>['sid'=>'PA_Teacher','at'=>$now]],'first_seen'=>[], 'seconds'=>[]];
+    'phase'=>in_array($phase,['stale','empty'],true) ? 'live' : $phase, 'staff'=>['teacher-1'=>'PA_Teacher'],
+    'seen'=>['teacher-1'=>'PA_Teacher','student-1'=>'PA_Student'],
+    'pulses'=>['teacher-1'=>['sid'=>'PA_Teacher','at'=>$now],'student-1'=>['sid'=>'PA_Student','at'=>$now]],'first_seen'=>[], 'seconds'=>[]];
 $s->put('active','22',['id'=>$id]);
 $s->put('lesson',$id,$lesson);
 // Browser-only Windows rehearsals have no PHP attachment storage. Linux tests the

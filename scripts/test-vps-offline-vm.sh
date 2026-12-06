@@ -14,8 +14,10 @@ swap_mib=${8:-0}
 # and close UDP on two external browser peers, using the exact release payload.
 resilience=${BACI_QA_RESILIENCE:-0}
 school_captures=${BACI_QA_SCHOOL_CAPTURES:-}
+school_plan=${BACI_QA_SCHOOL_PLAN:-0}
 vm_baseline=${BACI_QA_BASELINE:-minimal}
 provider=${BACI_QA_PROVIDER:-telegram}
+[[ "$school_plan" == 0 || "$school_plan" == 1 ]]
 [[ "$vm_baseline" == minimal || "$vm_baseline" == noble-ga-server ]]
 [[ "$provider" == telegram || "$provider" == bale || "$provider" == rubika ]]
 if [[ "$vm_baseline" == noble-ga-server ]]; then
@@ -31,17 +33,28 @@ if [[ "$scenario" == upgrade || "$scenario" == capacity-update ]]; then original
 if [[ "$scenario" == capacity-update ]]; then [[ "$mode" == files && "$ram" == 4096 && -z "$capacity" ]]; fi
 if [[ -n "$capacity" ]]; then capacity=$(realpath "$capacity"); fi
 [[ "$mode" == files || "$mode" == auto ]]
-[[ "$ram" == 512 || "$ram" == 1024 || "$ram" == 4096 ]]
+[[ "$ram" == 512 || "$ram" == 1024 || "$ram" == 3072 || "$ram" == 4096 ]]
 cpus=2
 profile=full
-if [[ "$ram" != 4096 ]]; then cpus=1; profile=live; fi
+if [[ "$ram" == 512 || "$ram" == 1024 ]]; then cpus=1; profile=live; fi
+if [[ "$ram" == 3072 ]]; then cpus=3; profile=full; fi
 if [[ "$scenario" == compact ]]; then profile=compact; fi
 if [[ "$scenario" == upgrade ]]; then profile=live; fi
 if [[ "$scenario" == compact || "$scenario" == upgrade ]]; then test "$ram" != 4096; fi
 vm_affinity=()
-if [[ -n "$school_captures" ]]; then
-    # For capacity comparisons never fall back to software emulation or run
-    # the synthetic WebRTC peers on the measured guest's allowed CPUs.
+if [[ "$school_plan" == 1 ]]; then
+    # Model the announced package on a pinned 3-vCPU/3-GiB KVM guest. Keep the
+    # external WebRTC driver on a distinct host CPU, never inside the guest.
+    [[ "$school_captures" =~ ^(0|3)$ && -x "$capacity" && "$ram" == 3072 && "$mode" == files \
+        && "$scenario" == default && "$swap_mib" == 0 && "$resilience" == 0 && "$vm_baseline" == minimal \
+        && "$provider" == telegram && -r /dev/kvm && -w /dev/kvm && -z ${4:-} ]]
+    mapfile -t host_cpus < <(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0)), sep="\n")')
+    (( ${#host_cpus[@]} >= 4 ))
+    vm_affinity=(taskset -c "${host_cpus[0]},${host_cpus[1]},${host_cpus[2]}")
+    VM_BENCH_CLIENT_CPUS="${host_cpus[3]}"
+    printf 'QA_SCHOOL_PLAN_CI guest_cpu_affinity=%s fixture_cpu_affinity=%s\n' "${vm_affinity[2]}" "$VM_BENCH_CLIENT_CPUS"
+elif [[ -n "$school_captures" ]]; then
+    # Historical 2-vCPU comparisons use their original 4096-MiB guest shape.
     [[ "$school_captures" =~ ^(0|3|9)$ && -x "$capacity" && "$ram" == 4096 && "$mode" == files \
         && "$scenario" == default && "$swap_mib" == 0 && "$resilience" == 0 && "$vm_baseline" == minimal \
         && "$provider" == telegram && -r /dev/kvm && -w /dev/kvm && -z ${4:-} ]]
@@ -130,7 +143,9 @@ package_upgrade: false
 EOF_USER
 printf 'instance-id: baci-offline-qa\nlocal-hostname: classroom-qa\n' > "$work/meta-data"
 cloud-localds "$work/seed.img" "$work/user-data" "$work/meta-data"
-qemu-img create -q -f qcow2 -F qcow2 -b "$work/base.img" "$work/vm.img" 24G
+disk_size=24G
+if [[ "$school_plan" == 1 ]]; then disk_size=50G; fi
+qemu-img create -q -f qcow2 -F qcow2 -b "$work/base.img" "$work/vm.img" "$disk_size"
 accel=(-accel tcg -cpu max)
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
 extra_nic=()
@@ -242,7 +257,7 @@ else
     done
     send "$work/pebble" "$work/pebble-challtestsrv" "$work/acme.pem" "$work/acme.key" "$root/tests/fixtures/vps-acme-gateway.py"
 fi
-vm "ARCHIVE=$(basename "$archive") MODE=$mode RAM=$ram PROFILE=$profile SCENARIO=$scenario QA_SWAP_MIB=$swap_mib QA_RESILIENCE=$resilience QA_BASELINE=$vm_baseline bash -s" <<'GUEST'
+vm "ARCHIVE=$(basename "$archive") MODE=$mode RAM=$ram PROFILE=$profile SCENARIO=$scenario QA_SWAP_MIB=$swap_mib QA_RESILIENCE=$resilience QA_BASELINE=$vm_baseline QA_SCHOOL_PLAN=$school_plan bash -s" <<'GUEST'
 set -Eeuo pipefail
 trap 'echo "VM guest failure at line $LINENO: $BASH_COMMAND" >&2' ERR
 installed_packages() {
@@ -436,6 +451,20 @@ else
     "${installer[@]}" | tee installation.log
 fi
 grep -Fq "installation=ok tls=$MODE profile=$PROFILE" installation.log
+if [[ "$QA_SCHOOL_PLAN" == 1 ]]; then
+    sudo /usr/bin/python3 -IB - <<'PY_PLAN_VM'
+import json, os, shutil
+from pathlib import Path
+state = json.loads(Path('/etc/school-classroom/offline-vps.json').read_text())
+mem_kib = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:')))
+disk = shutil.disk_usage('/')
+assert state['version'] == '1.3.5' and state['profile'] == 'full', state
+assert os.cpu_count() == 3, os.cpu_count()
+assert 2_500_000 <= mem_kib <= 3_072 * 1024, mem_kib
+assert disk.total >= 40 * 1024**3, disk.total
+print(f"QA_SCHOOL_PLAN_VM vps={state['version']} profile={state['profile']} vcpus={os.cpu_count()} ram_mib={mem_kib/1024:.0f} disk_gib={disk.total/1024**3:.1f} swap_kib={int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('SwapTotal:')))}")
+PY_PLAN_VM
+fi
 if [[ "$QA_BASELINE" == noble-ga-server ]]; then
     installed_packages > installed.after
     python3 - <<'PY_PACKAGES'

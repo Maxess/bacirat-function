@@ -1,0 +1,90 @@
+name: Four-screen school plan capacity on 3 GiB VM
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/vps-school-plan-capacity.yml
+      - scripts/test-vps-offline-vm.sh
+      - scripts/vps-school-rehearsal.sh
+      - tests/fixtures/vps-school-*
+      - tests/fixtures/vps-record-inputs.py
+      - docs/vps-offline-release.json
+      - artifacts/SHA256SUMS-v0.4.32.txt
+      - artifacts/baci-classroom-site-upgrade-v0.4.32.zip
+      - artifacts/school-classroom-plugin-v0.4.32.zip
+permissions:
+  contents: read
+jobs:
+  plan-load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        recordings: [0, 3]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.2'
+          cache-dependency-path: server/recorder/native/go.sum
+      - name: Prepare KVM, real WebRTC load, and isolated school fixtures
+        env:
+          CGO_ENABLED: '0'
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/prepare-plan.log"
+          trap 'proof=$(tail -18 "$log" | paste -sd "|"); echo "::error title=Plan QA preparation::${proof:0:3500}"' ERR
+          exec 3>&1
+          {
+            sudo apt-get -q -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+            sudo apt-get -qy -o Acquire::Retries=3 install --no-install-recommends \
+              qemu-system-x86 qemu-utils cloud-image-utils ffmpeg php8.3-cli php8.3-sqlite3 php8.3-curl
+            sudo chmod a+rw /dev/kvm
+            gofmt -w tests/fixtures/vps-school-load.go tests/fixtures/vps-school-load_test.go
+            (cd server/recorder/native && go test -mod=readonly -trimpath "$GITHUB_WORKSPACE/tests/fixtures/vps-school-load.go" "$GITHUB_WORKSPACE/tests/fixtures/vps-school-load_test.go")
+            (cd server/recorder/native && go build -mod=readonly -trimpath -o "$RUNNER_TEMP/school-load" "$GITHUB_WORKSPACE/tests/fixtures/vps-school-load.go")
+            python3 -m py_compile tests/fixtures/vps-record-inputs.py tests/fixtures/vps-school-results.py tests/fixtures/vps-school-sample.py
+            bash -n scripts/test-vps-offline-vm.sh scripts/vps-school-rehearsal.sh
+            php -l tests/fixtures/vps-school-record.php
+            (cd artifacts && sha256sum --strict -c SHA256SUMS-v0.4.32.txt)
+          } > "$log" 2>&1
+          tail -14 "$log" >&3
+      - name: Download and verify the exact VPS 1.3.5 offline release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          name=baci-classroom-vps-offline-v1.3.5-ubuntu24.04-amd64.tar.gz
+          sha=$(python3 -c 'import json; print(json.load(open("docs/vps-offline-release.json"))["artifact_sha256"])')
+          gh release download vps-offline-v1.3.5 --repo Maxess/bacirat-function --pattern "$name" --dir "$RUNNER_TEMP"
+          printf '%s  %s\n' "$sha" "$RUNNER_TEMP/$name" | sha256sum --strict -c
+          echo "BACI_ARCHIVE=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
+      - name: Run the packaged school site and real UDP media against the 3-core VM
+        env:
+          BACI_QA_SCHOOL_PLAN: '1'
+          BACI_QA_SCHOOL_CAPTURES: ${{ matrix.recordings }}
+          BACI_QA_SCHOOL_QUALITY: high
+          BACI_QA_SCHOOL_SECONDS: '90'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/school-plan-results"
+          mkdir -m 700 "$out"
+          export BACI_QA_SCHOOL_RESULTS="$out"
+          log="$RUNNER_TEMP/school-plan.log"
+          trap 'proof=$(grep -E "^QA_SCHOOL_(PLAN|SOURCES|JOIN|ACTIVE|BOARD|RECEIPTS|PASS|FAILURE)|^QA_SCHOOL_PLAN_METRICS|^QA_SCHOOL_PLAN_RESULT|[Ee]rror:|AssertionError|^VM guest failure|^VM rehearsal failed" "$log" | tail -22 | paste -sd "|"); echo "::error title=Three-core plan rehearsal::${proof:0:4200}"' ERR
+          bash scripts/test-vps-offline-vm.sh "$BACI_ARCHIVE" files 3072 '' default "$RUNNER_TEMP/school-load" '' 0 2>&1 | tee "$log"
+          test -s "$out/measurement.json"
+          grep -E '^QA_SCHOOL_(PLAN_CI|PLAN_VM|PLAN |INPUTS|SOURCES|JOIN|LIMIT|ACTIVE|BOARD|RECEIPTS|METRICS|PASS|VARIANT)|^QA_SCHOOL_PLAN_METRICS|^QA_SCHOOL_PLAN_RESULT' "$log" | while IFS= read -r line; do
+            echo "::notice title=School plan capacity::$line"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: school-plan-recordings-${{ matrix.recordings }}
+          path: ${{ runner.temp }}/school-plan-results/
+          if-no-files-found: ignore
+          retention-days: 30

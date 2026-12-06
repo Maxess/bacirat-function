@@ -28,8 +28,9 @@ import (
 )
 
 const pupils = 20
-const schools = 9
-const slots = 3
+const maxSchools = 9
+const slots = 4
+const planSchools = 4
 
 var opus = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}
 var vp8 = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}
@@ -61,6 +62,42 @@ type stream struct {
 	stampIndex    map[string]int
 	stamps        []atomic.Int64
 	probe         *audioProbe
+	intermittent  bool
+	roomIndex     int
+	speechEpoch   time.Time
+}
+
+func (s *stream) speechTurn(at time.Time) (bool, int64) {
+	if !s.intermittent {
+		return true, 0
+	}
+	elapsed := at.Sub(s.speechEpoch) + time.Duration(s.roomIndex)*2*time.Second
+	if elapsed < 0 {
+		return false, -1
+	}
+	cycle := elapsed / (24 * time.Second)
+	within := elapsed % (24 * time.Second)
+	turn := int(within / (8 * time.Second))
+	talk := s.owner == turn && within%(8*time.Second) < 6*time.Second
+	return talk, int64(cycle)*3 + int64(turn)
+}
+
+func (s *stream) activeSeconds(from, to time.Time) float64 {
+	if !s.intermittent {
+		return to.Sub(from).Seconds()
+	}
+	var active time.Duration
+	for at := from; at.Before(to); {
+		next := at.Add(10 * time.Millisecond)
+		if next.After(to) {
+			next = to
+		}
+		if speaking, _ := s.speechTurn(at); speaking {
+			active += next.Sub(at)
+		}
+		at = next
+	}
+	return active.Seconds()
 }
 
 type room struct {
@@ -143,6 +180,14 @@ func (p *audioProbe) run(ctx context.Context, dir, url string, rooms []*room) er
 	// These observations belong to each NEW subscription; old RTP-reader
 	// goroutines cannot mark a rejoined pupil ready as they finish closing.
 	var first [2][2][slots]atomic.Bool
+	target := 0
+	for _, r := range rooms[7:] {
+		for _, s := range r.streams {
+			if s != nil {
+				target += 2 // the two rejoined pupils subscribe to each track
+			}
+		}
+	}
 	var all sync.WaitGroup
 	errs := make(chan error, n)
 	for rindex, r := range rooms[7:] {
@@ -165,12 +210,12 @@ func (p *audioProbe) run(ctx context.Context, dir, url string, rooms []*room) er
 		for ri := range first {
 			for seat := range first[ri] {
 				for stream := range first[ri][seat] {
-					if first[ri][seat][stream].Load() { ready++ }
+					if rooms[7+ri].streams[stream] != nil && first[ri][seat][stream].Load() { ready++ }
 				}
 			}
 		}
-		if ready == n * slots { break }
-		if time.Since(start) >= 10*time.Second { return fmt.Errorf("rejoined pupils received %d of %d source subscriptions", ready, n*slots) }
+		if ready == target { break }
+		if time.Since(start) >= 10*time.Second { return fmt.Errorf("rejoined pupils received %d of %d source subscriptions", ready, target) }
 		time.Sleep(20*time.Millisecond)
 	}
 	resumed := time.Since(start).Milliseconds()
@@ -230,6 +275,9 @@ func (r *room) connect(url string, i int, first *[slots]atomic.Bool) error {
 	cb := lksdk.NewRoomCallback()
 	cb.OnTrackSubscribed = func(track *webrtc.TrackRemote, pub *lksdk.RemoteTrackPublication, from *lksdk.RemoteParticipant) {
 		for k, s := range r.streams {
+			if s == nil {
+				continue
+			}
 			if from.Identity() == r.Tickets[s.owner].Identity && pub.Source() == s.kind && strings.EqualFold(track.Codec().MimeType, s.codec.MimeType) {
 				go func() {
 					var last time.Time
@@ -247,11 +295,17 @@ func (r *room) connect(url string, i int, first *[slots]atomic.Bool) error {
 						if s.kind == livekit.TrackSource_MICROPHONE {
 							now := time.Now()
 							if s.probe != nil { s.observe(pkt.Payload, now) }
+							active, turn := s.speechTurn(now)
 							if !last.IsZero() {
-								if now.Sub(last) > 40*time.Millisecond {
-									received.late.Add(1)
+								continuous := !s.intermittent
+								if s.intermittent {
+									wasActive, previousTurn := s.speechTurn(last)
+									continuous = wasActive && active && previousTurn == turn
 								}
-								received.units.Add(1)
+								if continuous {
+									if now.Sub(last) > 40*time.Millisecond { received.late.Add(1) }
+									received.units.Add(1)
+								}
 							}
 							last = now
 						}
@@ -282,6 +336,9 @@ func send(ctx context.Context, s *stream, track *lksdk.LocalTrack, faults chan<-
 		}
 		index := i%len(s.frames)
 		p := s.frames[index]
+		if s.intermittent {
+			if speaking, _ := s.speechTurn(time.Now()); !speaking { continue }
+		}
 		if s.stamps != nil { s.stamps[index].Store(time.Since(s.probe.begin).Microseconds()) }
 		if err := track.WriteSample(media.Sample{Data: p, Duration: period}, nil); err != nil {
 			if ctx.Err() == nil {
@@ -294,8 +351,12 @@ func send(ctx context.Context, s *stream, track *lksdk.LocalTrack, faults chan<-
 	}
 }
 
-func run(dir, profile string) error {
+func run(dir, profile string, planMode bool) error {
 	lksdk.SetLogger(logger.LogRLogger(logr.Discard()))
+	schoolCount, streamCount := maxSchools, 3
+	if planMode {
+		schoolCount, streamCount = planSchools, 4
+	}
 	var pair struct {
 		Site   string `json:"site"`
 		URL    string `json:"signal_url"`
@@ -313,8 +374,8 @@ func run(dir, profile string) error {
 		return errors.New("isolated QA pairing required")
 	}
 	var plans []bell
-	if err := read("tickets.json", &plans); err != nil || len(plans) != schools {
-		return errors.New("nine synthetic bells required")
+	if err := read("tickets.json", &plans); err != nil || len(plans) != schoolCount {
+		return fmt.Errorf("%d synthetic school rooms required", schoolCount)
 	}
 	var sounds [3][][]byte
 	for i, file := range []string{"teacher.opus", "pupil.opus", "pupil2.opus"} {
@@ -344,7 +405,7 @@ func run(dir, profile string) error {
 	api := lksdk.NewRoomServiceClient(pair.URL, pair.Key, pair.Secret)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	rooms := make([]*room, schools)
+	rooms := make([]*room, schoolCount)
 	var probe *audioProbe
 	if _, err := os.Stat(filepath.Join(dir, "udp-probe")); err == nil { probe = &audioProbe{begin:time.Now()} }
 	bellNumber := 1
@@ -353,21 +414,35 @@ func run(dir, profile string) error {
 		if err != nil || n < 1 || n > 2 { return errors.New("invalid test bell number") }
 		bellNumber = n
 	}
+	speechEpoch := time.Now()
+	if planMode {
+		fmt.Println("QA_SCHOOL_PLAN classrooms=4 pupils=80 teachers=4 screens=4 screen=1280x720@15fps target_kbps=500 microphones=12 concurrency_ceiling=4 scheduled_peak_mics=3 speech=6s_pause=2s_stagger=2s")
+	}
 	for k, p := range plans {
 		want := fmt.Sprintf("test-%s-v4-c%d-%024x", strings.Repeat("a", 20), k+1, (bellNumber-1)*16+k+1)
 		if p.Room != want || len(p.Tickets) != pupils+1 {
 			return errors.New("unexpected room or seat count")
 		}
 		r := &room{bell: p}
-		for i := range r.streams {
-			r.streams[i] = &stream{owner: i, kind: livekit.TrackSource_MICROPHONE, codec: opus, fps: 50, frames: sounds[i]}
-		}
-		if k == 7 {
-			r.streams[2] = &stream{owner: 0, kind: livekit.TrackSource_CAMERA, codec: vp8, width: cw, height: cw, fps: cf, frames: cam}
-		} else if k == 8 {
-			r.streams[2] = &stream{owner: 0, kind: livekit.TrackSource_SCREEN_SHARE, codec: vp8, width: sw, height: sh, fps: sf, frames: screen}
+		if planMode {
+			for i := 0; i < 3; i++ {
+				r.streams[i] = &stream{owner:i, kind:livekit.TrackSource_MICROPHONE, codec:opus, fps:50,
+					frames:sounds[i], intermittent:true, roomIndex:k, speechEpoch:speechEpoch}
+			}
+			r.streams[3] = &stream{owner:0, kind:livekit.TrackSource_SCREEN_SHARE, codec:vp8,
+				width:sw, height:sh, fps:sf, frames:screen}
+		} else {
+			for i := 0; i < 3; i++ {
+				r.streams[i] = &stream{owner:i, kind:livekit.TrackSource_MICROPHONE, codec:opus, fps:50, frames:sounds[i]}
+			}
+			if k == 7 {
+				r.streams[2] = &stream{owner:0, kind:livekit.TrackSource_CAMERA, codec:vp8, width:cw, height:cw, fps:cf, frames:cam}
+			} else if k == 8 {
+				r.streams[2] = &stream{owner:0, kind:livekit.TrackSource_SCREEN_SHARE, codec:vp8, width:sw, height:sh, fps:sf, frames:screen}
+			}
 		}
 		for _, s := range r.streams {
+			if s == nil { continue }
 			s.probe = probe
 			if probe == nil || s.kind != livekit.TrackSource_MICROPHONE { continue }
 			s.stamps = make([]atomic.Int64,len(s.frames))
@@ -391,7 +466,7 @@ func run(dir, profile string) error {
 	joinStart := time.Now()
 	var all sync.WaitGroup
 	gate := make(chan struct{}, 16)
-	joinErrors := make(chan error, schools*(pupils+1))
+	joinErrors := make(chan error, schoolCount*(pupils+1))
 	for _, r := range rooms {
 		for i := range r.peers {
 			all.Go(func() {
@@ -419,11 +494,11 @@ func run(dir, profile string) error {
 	if err := <-joinErrors; err != nil {
 		return err
 	}
-	fmt.Printf("QA_SCHOOL_JOIN pupils=180 teachers=9 rooms=9 seconds=%.2f stagger_limit=16\n", time.Since(joinStart).Seconds())
+	fmt.Printf("QA_SCHOOL_JOIN pupils=%d teachers=%d rooms=%d seconds=%.2f stagger_limit=16\n", schoolCount*pupils, schoolCount, schoolCount, time.Since(joinStart).Seconds())
 	if err := os.WriteFile(filepath.Join(dir, "peers-joined"), nil, 0600); err != nil {
 		return err
 	}
-	faults := make(chan error, schools*slots+1)
+	faults := make(chan error, schoolCount*streamCount+1)
 	probeDone := make(chan struct{})
 	if probe != nil {
 		probeCtx, stopProbe := context.WithCancel(ctx)
@@ -436,11 +511,17 @@ func run(dir, profile string) error {
 	broadcast, stop := context.WithCancel(ctx)
 	var writers sync.WaitGroup
 	defer func() { stop(); writers.Wait() }()
+	speechEpoch = time.Now()
+	for _, r := range rooms {
+		for _, s := range r.streams {
+			if s != nil && s.intermittent { s.speechEpoch = speechEpoch }
+		}
+	}
 	for _, r := range rooms {
 		for i := 0; i < 3; i++ {
 			var allowed []livekit.TrackSource
 			for _, s := range r.streams {
-				if s.owner == i {
+				if s != nil && s.owner == i {
 					allowed = append(allowed, s.kind)
 				}
 			}
@@ -455,6 +536,7 @@ func run(dir, profile string) error {
 			}
 		}
 		for _, s := range r.streams {
+			if s == nil { continue }
 			track, err := lksdk.NewLocalSampleTrack(s.codec)
 			if err != nil {
 				return err
@@ -467,8 +549,8 @@ func run(dir, profile string) error {
 			writers.Go(func() { send(broadcast, s, track, faults) })
 		}
 	}
-	var sent, units [schools][slots]uint64
-	var seen, gaps, late [schools][pupils + 1][slots]uint64
+	var sent, units [maxSchools][slots]uint64
+	var seen, gaps, late [maxSchools][pupils + 1][slots]uint64
 	var previous time.Time
 	windows := 0
 	tick := time.NewTicker(10 * time.Second)
@@ -482,22 +564,34 @@ func run(dir, profile string) error {
 		case now := <-tick.C:
 			minBytes, minPace := 1., 1.
 			var audio, camera, share, speakerPackets, audioGaps, lateGaps uint64
+			var activeMicSeconds float64
+			var audioByRoom [maxSchools]uint64
 			var worstGapRate float64
 			for ri, r := range rooms {
 				for k, s := range r.streams {
+					if s == nil { continue }
 					total, u := s.sent.bytes.Load(), s.sent.units.Load()
 					payload := total - sent[ri][k]
 					newUnits := u - units[ri][k]
 					sent[ri][k], units[ri][k] = total, u
+					activeSeconds := 0.0
 					if !previous.IsZero() {
+						activeSeconds = now.Sub(previous).Seconds()
+						if s.intermittent { activeSeconds = s.activeSeconds(previous, now) }
+					}
+					if !previous.IsZero() && s.kind == livekit.TrackSource_MICROPHONE {
+						activeMicSeconds += activeSeconds
+					}
+					if !previous.IsZero() && activeSeconds > .75 {
 						if payload == 0 {
-							return errors.New("expected track is not sending")
+							return errors.New("expected active track is not sending")
 						}
-						minPace = min(minPace, float64(newUnits)/(now.Sub(previous).Seconds()*float64(s.fps)))
+						minPace = min(minPace, float64(newUnits)/(activeSeconds*float64(s.fps)))
 					}
 					switch s.kind {
 					case livekit.TrackSource_MICROPHONE:
 						audio += payload
+						audioByRoom[ri] += payload
 						speakerPackets += newUnits
 					case livekit.TrackSource_CAMERA:
 						camera += payload
@@ -510,7 +604,7 @@ func run(dir, profile string) error {
 						}
 						received := &r.seen[pi][k]
 						got := received.bytes.Load()
-						if !previous.IsZero() {
+						if !previous.IsZero() && activeSeconds > .75 {
 							minBytes = min(minBytes, float64(got-seen[ri][pi][k])/float64(payload))
 						}
 						seen[ri][pi][k] = got
@@ -526,11 +620,18 @@ func run(dir, profile string) error {
 					}
 				}
 			}
+			if planMode && !previous.IsZero() {
+				for ri := range rooms {
+					if audioByRoom[ri] == 0 {
+						return fmt.Errorf("no scheduled microphone audio in classroom %d", ri+1)
+					}
+				}
+			}
 			if !previous.IsZero() {
 				windows++
 				t := now.Sub(previous).Seconds()
-				fmt.Printf("QA_SCHOOL_MEDIA window=%d min_payload_ratio=%.3f min_offer_pace=%.3f audio_kbps=%.1f camera_kbps=%.1f screen_kbps=%.1f audio_source_pps=%.0f late_audio_gap_pct=%.4f worst_audio_gap_pct=%.4f\n",
-					windows, minBytes, minPace, float64(audio)*.008/t, float64(camera)*.008/t, float64(share)*.008/t, float64(speakerPackets)/t,
+				fmt.Printf("QA_SCHOOL_MEDIA window=%d min_payload_ratio=%.3f min_offer_pace=%.3f active_mic_equiv=%.2f audio_kbps=%.1f camera_kbps=%.1f screen_kbps=%.1f audio_source_pps=%.0f late_audio_gap_pct=%.4f worst_audio_gap_pct=%.4f\n",
+					windows, minBytes, minPace, activeMicSeconds/t, float64(audio)*.008/t, float64(camera)*.008/t, float64(share)*.008/t, float64(speakerPackets)/t,
 					100*float64(lateGaps)/float64(max(1, audioGaps)), 100*worstGapRate)
 				if minPace < .96 || (minBytes < .90 && !recentReconnect(dir,previous)) {
 					return errors.New("steady media was under-driven or did not reach every intended subscriber")
@@ -568,11 +669,11 @@ func recentReconnect(dir string, previous time.Time) bool {
 }
 
 func main() {
-	if len(os.Args) != 4 || os.Args[1] != "--fixture" {
-		fmt.Fprintln(os.Stderr, "expected --fixture private-directory low|medium|high")
+	if len(os.Args) != 4 || (os.Args[1] != "--fixture" && os.Args[1] != "--plan") {
+		fmt.Fprintln(os.Stderr, "expected --fixture|--plan private-directory low|medium|high")
 		os.Exit(1)
 	}
-	if err := run(os.Args[2], os.Args[3]); err != nil {
+	if err := run(os.Args[2], os.Args[3], os.Args[1] == "--plan"); err != nil {
 		fmt.Fprintln(os.Stderr, "QA_SCHOOL_LOAD failed:", err)
 		os.Exit(1)
 	}
