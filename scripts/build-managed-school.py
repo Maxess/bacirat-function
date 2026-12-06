@@ -19,7 +19,7 @@ SRC = ROOT / 'school-addon/upload/online-classroom'
 LEGACY = ARTIFACTS / 'school-classroom-pilot-v0.1.0.zip'
 LEGACY_SHA = 'bebc35a02f57346880373a034ee493b757a8017a12812a133ab957358d9de161'
 VERSION = '0.4.33'
-MANAGER_VERSION = '0.1.40'
+MANAGER_VERSION = '0.1.41'
 # The historical pairing companion through VPS 1.3.2 stays byte-for-byte frozen.
 PAIRING_CLASSROOM_VERSION = '0.4.24'
 PAIRING_MANAGER_VERSION = '0.1.31'

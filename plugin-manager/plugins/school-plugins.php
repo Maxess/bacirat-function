@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-const MPM_VERSION = '0.1.40';
+const MPM_VERSION = '0.1.41';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -432,12 +432,16 @@ function mpm_upgrade(PDO $db, string $dir, array $row, array $manifest, string $
     if (version_compare($manifest['version'], $row['version'], '<=')) {
         throw new MpmNotice('برای به‌روزرسانی، ZIP نسخهٔ جدیدتر را انتخاب کن.');
     }
-    if ($row['state'] !== 'disabled' || mpm_owned_row($db, $row)['runtime'] !== null) {
-        throw new MpmNotice('برای به‌روزرسانی ابتدا اتاق را ببند و افزونه را غیرفعال کن.');
+    if ($row['state'] !== 'disabled') {
+        throw new MpmNotice('افزونه هنوز فعال است؛ پیش از به‌روزرسانی باید غیرفعال شود.');
     }
-    $previous = mpm_manifest_for($dir, $row);
+    if (mpm_owned_row($db, $row)['runtime'] !== null) {
+        throw new MpmNotice('افزونه غیرفعال است، اما پاک‌سازی اجرای قبلی از VPS تأیید نشده است؛ این نشانگر به‌تنهایی ثابت نمی‌کند اتاقی باز است. برای حفاظت از جلسه، به‌روزرسانی انجام نشد.');
+    }
+    if (mpm_native_release($row)) mpm_require_classroom_idle($db, $row);
+    $previous = mpm_previous_manifest_for_upgrade($dir, $row, $manifest);
     if ($manifest['format'] !== $previous['format'] || ($manifest['settings'] !== $previous['settings']
-        && !in_array($previous['version'], $manifest['preserve_settings_from'] ?? [], true))) {
+        && !in_array($row['version'], $manifest['preserve_settings_from'] ?? [], true))) {
         throw new MpmNotice('ساختار تنظیمات نسخهٔ جدید با نصب فعلی سازگار نیست؛ تنظیمات تغییر نکرد.');
     }
     $sha = hash('sha256', $raw);
@@ -527,6 +531,27 @@ function mpm_manifest_for(string $dir, array $row): array
     $m = mpm_manifest($raw);
     if ($m['id'] !== $row['slug'] || $m['version'] !== $row['version']) throw new MpmNotice('نسخهٔ نصب‌شده با رجیستری یکسان نیست.');
     return $m;
+}
+
+function mpm_previous_manifest_for_upgrade(string $dir, array $row, array $incoming): array
+{
+    try {
+        return mpm_manifest_for($dir, $row);
+    } catch (MpmNotice $localError) {
+        // A reviewed update may repair a missing/corrupt local release only when the
+        // registry still identifies an exact catalogued version and the incoming
+        // manifest explicitly promises to preserve its settings. Never infer trust
+        // from the version label alone, and never bypass path/ownership checks.
+        $expected = MPM_CATALOG[$row['slug']][$row['version']] ?? null;
+        if (!is_string($expected) || !hash_equals($expected, $row['manifest_sha'])
+            || ($incoming['format'] ?? null) !== 1
+            || !in_array($row['version'], $incoming['preserve_settings_from'] ?? [], true)) {
+            throw $localError;
+        }
+        mpm_path($dir, $row);
+        error_log('mtagbot plugin manager: repairing an unreadable catalogued release with an explicitly compatible update');
+        return ['format'=>1, 'version'=>$row['version'], 'settings'=>null];
+    }
 }
 
 function mpm_verified_file(string $dir, array $row, array $manifest, string $name): string
@@ -712,6 +737,25 @@ function mpm_require_classroom_idle(PDO $db, array $row): void
     if (mpm_query($db, "SELECT 1 FROM `$table` WHERE bucket IN ('host-pending','host-outbox') LIMIT 1")->fetchColumn() !== false) {
         throw new MpmNotice('اعلان حضور هنوز در صف است. تا تخلیهٔ صف با Cron هاست صبر کن؛ غیرفعال‌سازی معمولی نزن.');
     }
+}
+
+function mpm_reconcile_idle_runtime(PDO $db, array $row, bool $operatorConfirmedVpsIdle): bool
+{
+    if ($row['state'] !== 'disabled') throw new MpmNotice('بازیابی نشانگر فقط برای افزونه‌ای که از قبل غیرفعال است مجاز است.');
+    $owned = mpm_owned_row($db, $row);
+    if ($owned['runtime'] === null) return false;
+    if (!$operatorConfirmedVpsIdle) throw new MpmNotice('پیش از بازیابی، تأیید کن که روی VPS هیچ کلاس یا ضبطی فعال نیست.');
+    if (!is_string($owned['runtime']) || $owned['runtime'] === '') throw new MpmNotice('نشانگر اجرای افزونه معتبر نیست؛ هیچ تغییری انجام نشد.');
+
+    // Require both the owned lesson/recording store to be idle and an explicit
+    // super-admin confirmation before clearing this conservative lifecycle marker.
+    mpm_require_classroom_idle($db, $row);
+    $table = mpm_data_table($row['slug']);
+    $update = mpm_query($db, "UPDATE `$table` SET runtime=NULL WHERE id=1 AND owner=? AND runtime=?",
+        [$row['owner'], $owned['runtime']]);
+    if ($update->rowCount() !== 1) throw new MpmNotice('نشانگر هم‌زمان تغییر کرد؛ صفحه را تازه کن و وضعیت را دوباره بررسی کن.');
+    error_log('mtagbot plugin manager: runtime marker reconciled after idle-store and operator VPS confirmation');
+    return true;
 }
 
 function mpm_vps_pair_supported(array $row, array $manifest): bool
@@ -1175,6 +1219,12 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             return 'افزونه، فایل‌ها، تنظیمات و جدول اختصاصی آن حذف شدند.' . $warning;
         }
         if (in_array($row['state'], ['installing', 'removing'], true)) throw new MpmNotice('برای این افزونه فقط حذف کامل مجاز است.');
+        if ($action === 'reconcile-runtime') {
+            $cleared = mpm_reconcile_idle_runtime($db, $row, ($_POST['confirm_vps_idle'] ?? null) === 'yes');
+            return $cleared
+                ? 'بی‌کاری دفتر کلاس تأیید شد و شما هم نبود جلسهٔ فعال در VPS را تأیید کردی؛ فقط نشانگر اجرای باقی‌مانده پاک شد. هیچ تنظیم یا سابقه‌ای حذف نشد. اکنون ZIP رسمیِ نسخهٔ جدیدتر را بارگذاری کن.'
+                : 'نشانگر اجرای قبلی از قبل پاک است؛ هیچ تغییری انجام نشد.';
+        }
         if ($action === 'disable' || $action === 'prepare-update') {
             if ($action === 'prepare-update') {
                 if (!mpm_native_release($row) || $row['state'] !== 'enabled') throw new MpmNotice('افزونه برای آماده‌سازی ارتقا باید فعال باشد.');
@@ -1396,19 +1446,37 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
         $manifest = null;
         $values = [];
         $runtime = null;
+        $manifestError = null;
+        $settingsError = null;
+        $runtimeError = null;
         $pending = in_array($row['state'], ['installing', 'removing'], true);
         if (!$pending) {
-            try {
-                $manifest = mpm_manifest_for($dir, $row);
-                $values = mpm_settings($db, $dir, $row);
-                $runtime = mpm_owned_row($db, $row)['runtime'];
-            } catch (Throwable $ignored) {
-                $manifest = null;
+            try { $manifest = mpm_manifest_for($dir, $row); }
+            catch (MpmNotice $error) { $manifestError = $error->getMessage(); }
+            catch (Throwable $error) {
+                error_log('mtagbot plugin manager: installed manifest could not be read (' . get_class($error) . ')');
+                $manifestError = 'فهرست نسخهٔ نصب‌شده خوانده نشد.';
+            }
+            try { $values = mpm_settings($db, $dir, $row); }
+            catch (MpmNotice $error) { $settingsError = $error->getMessage(); }
+            catch (Throwable $error) {
+                error_log('mtagbot plugin manager: installed settings could not be read (' . get_class($error) . ')');
+                $settingsError = 'تنظیمات نسخهٔ نصب‌شده خوانده نشد.';
+            }
+            try { $runtime = mpm_owned_row($db, $row)['runtime']; }
+            catch (MpmNotice $error) { $runtimeError = $error->getMessage(); }
+            catch (Throwable $error) {
+                error_log('mtagbot plugin manager: runtime marker could not be read (' . get_class($error) . ')');
+                $runtimeError = 'وضعیت اجرای افزونه از پایگاه داده خوانده نشد.';
             }
         }
+        $settingsReadable = $settingsError === null;
         echo '<section class="card mb-3"><h2>' . mpm_html($manifest['title'] ?? $slug) . '</h2><p>نسخهٔ ' . mpm_html($row['version']) . ' · ' . mpm_html($labels[$row['state']] ?? 'نامعتبر') . '</p>';
+        if ($manifestError !== null) echo '<p role="alert">فایل‌های نسخهٔ نصب‌شده تأیید نشدند: ' . mpm_html($manifestError) . '</p>';
+        if ($settingsError !== null) echo '<p role="alert">تنظیمات نسخهٔ نصب‌شده خوانده نشد: ' . mpm_html($settingsError) . ' هیچ تنظیمی را حذف یا بازنویسی نکن.</p>';
+        if ($runtimeError !== null) echo '<p role="alert">وضعیت اجرای قبلی خوانده نشد: ' . mpm_html($runtimeError) . '</p>';
         $compatible = mpm_native_release($row);
-        if ($manifest && $compatible && $row['state'] === 'disabled' && $runtime === null) {
+        if ($manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null) {
             if (mpm_vps_pair_supported($row, $manifest)) {
                 echo '<form class="mb-3" method="post" enctype="multipart/form-data" action="' . $action . '">';
                 mpm_hidden($csrf, 'pair-vps', $slug);
@@ -1473,8 +1541,8 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
             if ($group !== null) echo '</fieldset>';
             echo '<button class="btn btn-primary" type="submit">ذخیرهٔ تنظیمات</button></form>';
         }
-        if ($manifest && $compatible && mpm_has_setting($manifest, 'bell_hours', 'bell-hours')) mpm_render_bell_hours($csrf, $slug, $values['bell_hours'] ?? [], $action);
-        if ($manifest && $compatible && mpm_has_setting($manifest, 'friday_test', 'friday-test')) {
+        if ($manifest && $settingsReadable && $compatible && mpm_has_setting($manifest, 'bell_hours', 'bell-hours')) mpm_render_bell_hours($csrf, $slug, $values['bell_hours'] ?? [], $action);
+        if ($manifest && $settingsReadable && $compatible && mpm_has_setting($manifest, 'friday_test', 'friday-test')) {
             mpm_render_friday_test($csrf, $slug, $values['friday_test'] ?? [], $row['state'] === 'enabled',
                 version_compare($row['version'], MPM_CLASSROOM_PUPIL_TRIAL, '>='), $action);
         }
@@ -1486,26 +1554,36 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
         }
         if ($manifest || $row['state'] === 'enabled') {
             $enabled = $row['state'] === 'enabled';
-            $retryRoom = !$enabled && $runtime !== null;
-            if ($enabled || $retryRoom || $compatible) {
+            $retryRoom = !$enabled && $runtime !== null && $settingsReadable && $manifest !== null;
+            $canEnable = !$enabled && $compatible && $runtime === null && $settingsReadable && $manifest !== null;
+            if ($enabled || $retryRoom || $canEnable) {
                 echo '<form class="mb-3" method="post" action="' . $action . '">';
                 mpm_hidden($csrf, ($enabled || $retryRoom) ? 'disable' : 'enable', $slug);
-                echo '<button class="btn btn-primary" type="submit">' . ($enabled ? 'غیرفعال‌سازی (حفظ داده)' : ($retryRoom ? 'تلاش دوباره برای بستن اتاق VPS' : 'فعال‌سازی')) . '</button></form>';
+                echo '<button class="btn btn-primary" type="submit">' . ($enabled ? 'غیرفعال‌سازی (حفظ داده)' : ($retryRoom ? 'تلاش دوباره برای تأیید پاک‌سازی VPS' : 'فعال‌سازی')) . '</button></form>';
             }
-            if ($enabled && $compatible) {
+            if ($enabled && $compatible && $settingsReadable) {
                 echo '<form class="mb-3" method="post" action="' . $action . '">';
                 mpm_hidden($csrf, 'prepare-update', $slug);
                 echo '<button class="btn btn-primary" type="submit">آماده‌سازی ارتقا (حفظ داده و کنترل صف)</button></form>';
             }
-            if ($enabled && isset($manifest['routes']['recording'])) {
+            if ($enabled && $manifest && isset($manifest['routes']['recording'])) {
                 echo '<p><a target="_top" href="plugins/school-plugins.php?plugin=school-classroom&amp;view=recordings">گروه‌های پیام‌رسان و ضبط کلاس</a></p>'
                     . '<p>نشانی سرویس ضبط VPS: <code dir="ltr" style="overflow-wrap:anywhere">'
                     . mpm_html($siteBase . '/plugins/school-plugins.php?plugin=school-classroom&route=recording') . '</code></p>';
             }
-            if ($enabled && $compatible) echo '<p><a target="_top" href="plugins/school-plugins.php?plugin=' . rawurlencode($slug) . '">بازکردن افزونه</a></p>';
-        } elseif (!$pending) {
-            echo '<p>فایل‌ها یا تنظیمات قابل خواندن نیستند. حذف کامل همچنان در دسترس است.</p>';
+            if ($enabled && $compatible && $manifest) echo '<p><a target="_top" href="plugins/school-plugins.php?plugin=' . rawurlencode($slug) . '">بازکردن افزونه</a></p>';
         }
+        if (!$pending && $row['state'] === 'disabled' && $runtime !== null
+            && ($manifestError !== null || $settingsError !== null)) {
+            echo '<form class="mb-3" method="post" action="' . $action . '"><fieldset>'
+                . '<legend>بازیابی امن نشانگر اجرای قبلی</legend>'
+                . '<p>افزونه از قبل غیرفعال است، اما نشانگر اجرای قبلی باقی مانده. به‌دلیل خوانده‌نشدن فایل یا تنظیمات، تلاش عادی برای پاک‌سازی در دسترس نیست. مدیر ابتدا بررسی می‌کند که دفتر کلاس و صف‌های ضبط/اعلان خالی باشند. این اقدام خودش به VPS فرمان بستن اتاق نمی‌فرستد؛ فقط اگر خودت نیز روی VPS تأیید کرده‌ای هیچ کلاس یا ضبطی فعال نیست، ادامه بده. اگر مطمئن نیستی، ادامه نده.</p>'
+                . '<label><input required type="checkbox" name="confirm_vps_idle" value="yes"> تأیید می‌کنم اکنون هیچ جلسهٔ کلاس یا ضبط فعالی روی VPS نداریم.</label>'
+                . '<button class="btn btn-primary" type="submit">بررسی بی‌کاری و پاک‌کردن نشانگر باقی‌مانده</button></fieldset>';
+            mpm_hidden($csrf, 'reconcile-runtime', $slug);
+            echo '</form>';
+        }
+        if (!$manifest && !$pending && $manifestError === null) echo '<p>فهرست افزونه خوانده نشد؛ فایل‌ها و تنظیمات را حذف نکن.</p>';
         echo '<form class="mt-3" method="post" action="' . $action . '">';
         mpm_hidden($csrf, 'remove', $slug);
         echo '<label><input required type="checkbox" name="confirm_delete" value="yes"> حذف دائمی فایل‌ها و داده‌های همین افزونه را تأیید می‌کنم.</label><button class="btn btn-primary" type="submit">حذف کامل افزونه</button></form></section>';

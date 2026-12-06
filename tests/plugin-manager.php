@@ -737,15 +737,51 @@ try {
     submit($db,$site,'prepare-update');
     expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.32.zip'), 'upgrade the .31 site');
     $row = mpm_row($db,$slug);
-    expect(MPM_VERSION === '0.1.40' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
+    expect(MPM_VERSION === '0.1.41' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
         && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='recording' AND item=?",[$historicId])->fetchColumn() === $historicRecording,
         'catalog update keeps encrypted settings, private ownership, and recording/lesson history');
-    submit($db,$site,'enable');
-    submit($db,$site,'prepare-update');
-    expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.33.zip'), 'the .40 manager upgrades the .32 site');
+    $row = mpm_row($db,$slug);
+    $manifestFile = mpm_release_dir($dir,$row) . '/plugin.json';
+    mpm_query($db, "UPDATE `$table` SET runtime='scheduled-v2' WHERE id=1");
+    $keyFile = $dir . '/settings.key';
+    $validKey = file_get_contents($keyFile);
+    file_put_contents($keyFile, 'unreadable');
+    ob_start(); mpm_render_settings($db,$site,'fixture',''); $settingsErrorUi = ob_get_clean();
+    expect(str_contains($settingsErrorUi,'کلید خصوصی تنظیمات مدیر افزونه‌ها در دسترس نیست')
+        && str_contains($settingsErrorUi,'بازیابی امن نشانگر اجرای قبلی')
+        && !str_contains($settingsErrorUi,'name="action" value="settings"'),
+        'unreadable encryption key is diagnosed without rendering a destructive empty settings form');
+    file_put_contents($manifestFile, '{}'); // Simulate the state shown when installed files cannot be verified.
+    $blockedMessage = '';
+    try { mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.33.zip'); }
+    catch (MpmNotice $error) { $blockedMessage = $error->getMessage(); }
+    expect(str_contains($blockedMessage,'پاک‌سازی اجرای قبلی') && !str_contains($blockedMessage,'غیرفعال شود'),
+        'an already-disabled plugin reports an unconfirmed cleanup marker instead of asking to disable again');
+    ob_start(); mpm_render_settings($db,$site,'fixture',''); $recoveryUi = ob_get_clean();
+    expect(str_contains($recoveryUi,'فهرست افزونه روی هاست موجود یا معتبر نیست')
+        && str_contains($recoveryUi,'بازیابی امن نشانگر اجرای قبلی')
+        && str_contains($recoveryUi,'name="action" value="reconcile-runtime"')
+        && str_contains($recoveryUi,'name="confirm_vps_idle" value="yes"'),
+        'the manager identifies the unreadable release and offers only an explicit, guarded recovery path');
+    mpm_query($db, "INSERT INTO `$store` (bucket,item,payload) VALUES ('active','22','{}')");
+    denied(fn()=>submit($db,$site,'reconcile-runtime',['confirm_vps_idle'=>'yes']));
+    expect(mpm_owned_row($db,$row)['runtime'] === 'scheduled-v2', 'an active lesson blocks stale-marker recovery');
+    mpm_query($db, "DELETE FROM `$store` WHERE bucket='active' AND item='22'");
+    denied(fn()=>submit($db,$site,'reconcile-runtime'));
+    expect(mpm_owned_row($db,$row)['runtime'] === 'scheduled-v2', 'stale-marker recovery requires an explicit VPS-idle confirmation');
+    $recoveryNotice = submit($db,$site,'reconcile-runtime',['confirm_vps_idle'=>'yes']);
+    expect(mpm_owned_row($db,$row)['runtime'] === null && str_contains($recoveryNotice,'هیچ تنظیم یا سابقه‌ای حذف نشد'),
+        'explicit VPS-idle confirmation plus an empty owned store clears only the runtime marker');
+    $row = mpm_row($db,$slug);
+    $trustedManifestSha = $row['manifest_sha'];
+    mpm_query($db, 'UPDATE ' . MPM_REGISTRY . ' SET manifest_sha=? WHERE slug=?', [str_repeat('0',64), $slug]);
+    denied(fn()=>mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.33.zip'));
+    mpm_query($db, 'UPDATE ' . MPM_REGISTRY . ' SET manifest_sha=? WHERE slug=?', [$trustedManifestSha, $slug]);
+    expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.33.zip'), 'the .41 manager repairs a corrupt local .32 manifest only from a trusted registry identity and compatible ZIP');
+    file_put_contents($keyFile, $validKey);
     $row = mpm_row($db,$slug);
     expect($row['version'] === '0.4.33' && $row['state'] === 'disabled'
         && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
