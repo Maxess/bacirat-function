@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-const MPM_VERSION = '0.1.39';
+const MPM_VERSION = '0.1.40';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -54,6 +54,7 @@ const MPM_CATALOG = [
         '0.4.30' => '2b738ae95ad220c09bd7769ad0a4d3591798afd9a144ff6de54ad80f76e29c76',
         '0.4.31' => '25a2a6fa017b0da5b659794200619659a2047c4cc425fd48629c0529ece64db1',
         '0.4.32' => 'ff60381e1db0c306c40a549c530275807f15994c2fe3d51314fe1dc09e51dc85',
+        '0.4.33' => '017987b19dd6148cd010dcbd7c7f0876035ab6eea6f0c20e7aa560fe02601150',
     ],
 ];
 

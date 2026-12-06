@@ -398,7 +398,6 @@ class Site32ReleaseTest(unittest.TestCase):
             self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
             self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
             gateway = updater.read(GATEWAY)
-            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
             self.assertIn(b"const MPM_VERSION = '0.1.39';", gateway)
         with ZipFile(ARTIFACTS / plugin) as new, ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.31.zip') as old:
             raw = new.read('plugin.json')
@@ -418,6 +417,49 @@ class Site32ReleaseTest(unittest.TestCase):
                 self.assertEqual(sha256(data).hexdigest(), digest, name)
                 source = ROOT / 'school-addon/upload/online-classroom' / name
                 self.assertEqual(data, source.read_bytes() if source.is_file() else old.read(name), name)
+
+
+class Site33ReleaseTest(unittest.TestCase):
+    def test_existing_032_site_can_install_a_newer_033_package(self):
+        plugin = 'school-classroom-plugin-v0.4.33.zip'
+        update = 'baci-plugin-manager-update-v0.1.40.zip'
+        full = 'baci-plugin-manager-v0.1.40.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.33.zip'
+        expected = hashes((ARTIFACTS / 'SHA256SUMS-v0.4.33.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((ARTIFACTS / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(ARTIFACTS / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
+            self.assertEqual(outer.read('START-HERE-fa.txt'), (ROOT / 'docs/baci-classroom-site-v0.4.33.fa.txt').read_bytes())
+            self.assertEqual(hashes(outer.read('SHA256SUMS.txt')),
+                {n: sha256(outer.read(n)).hexdigest() for n in (plugin, update, 'START-HERE-fa.txt')})
+            for name in (plugin, update):
+                self.assertEqual(expected[name], sha256(outer.read(name)).hexdigest())
+        with ZipFile(ARTIFACTS / update) as updater, ZipFile(ARTIFACTS / full) as complete, \
+                ZipFile(ARTIFACTS / 'baci-plugin-manager-update-v0.1.39.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
+            gateway = updater.read(GATEWAY)
+            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            self.assertIn(b"const MPM_VERSION = '0.1.40';", gateway)
+        with ZipFile(ARTIFACTS / plugin) as new, ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.32.zip') as old:
+            raw, prior_raw = new.read('plugin.json'), old.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(prior_raw)
+            self.assertIn(f"'0.4.33' => '{sha256(raw).hexdigest()}'".encode(), gateway)
+            self.assertIn(f"'0.4.32' => '{sha256(prior_raw).hexdigest()}'".encode(), gateway)
+            self.assertEqual(current['version'], '0.4.33')
+            self.assertEqual(current['settings'], prior['settings'])
+            self.assertEqual(current['routes'], prior['routes'])
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.32'])
+            self.assertEqual(current['files'], prior['files'], 'the new release retains the exact reviewed payload')
+            self.assertCountEqual(new.namelist(), ['plugin.json', *current['files']])
+            self.assertCountEqual(new.namelist(), old.namelist())
+            for name, digest in current['files'].items():
+                data = new.read(name)
+                self.assertEqual(sha256(data).hexdigest(), digest, name)
+                self.assertEqual(data, old.read(name), name)
 
 
 if __name__ == '__main__':
