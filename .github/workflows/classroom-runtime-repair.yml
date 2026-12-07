@@ -1,5 +1,6 @@
 name: Classroom runtime-queue repair
 on:
+  workflow_dispatch:
   push:
     paths:
       - .github/workflows/classroom-runtime-repair.yml
