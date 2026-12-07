@@ -1,0 +1,53 @@
+name: Classroom runtime-queue repair
+on:
+  push:
+    paths:
+      - .github/workflows/classroom-runtime-repair.yml
+      - release/classroom-runtime-repair/**
+      - scripts/build-classroom-runtime-repair.py
+      - tests/classroom-runtime-recovery.php
+      - tests/plugin-manager-runtime-042.php
+      - tests/test_classroom_runtime_repair_release.py
+      - artifacts/baci-classroom-site-repair-v0.1.42.zip
+      - artifacts/baci-plugin-manager-update-v0.1.42.zip
+      - artifacts/baci-plugin-manager-v0.1.42.zip
+      - artifacts/school-classroom-plugin-v0.4.32-base-669d5ab6.zip
+      - artifacts/SHA256SUMS-classroom-runtime-repair-v0.1.42.txt
+      - artifacts/reference/baci-plugin-manager-update-v0.1.39-669d5ab6.zip
+      - artifacts/reference/baci-plugin-manager-v0.1.39-669d5ab6.zip
+      - artifacts/school-classroom-plugin-v0.4.32.zip
+permissions:
+  contents: read
+jobs:
+  repair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Install PHP test extensions
+        run: |
+          sudo apt-get -q -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+          sudo apt-get -qy -o Acquire::Retries=3 install --no-install-recommends php8.3-cli php8.3-sqlite3 php8.3-zip php8.3-curl
+      - name: Test the pinned manager repair against SQLite fixtures
+        run: |
+          set -euo pipefail
+          php8.3 -l release/classroom-runtime-repair/school-plugins.php
+          php8.3 -l tests/plugin-manager-runtime-042.php
+          php8.3 -l tests/classroom-runtime-recovery.php
+          php8.3 tests/plugin-manager-runtime-042.php
+          php8.3 tests/classroom-runtime-recovery.php
+      - name: Rebuild and verify the exact archives
+        run: |
+          set -euo pipefail
+          python3 -m unittest tests.test_classroom_runtime_repair_release -v
+          python3 scripts/build-classroom-runtime-repair.py --output-dir "$RUNNER_TEMP/runtime-repair"
+          for name in \
+            baci-plugin-manager-update-v0.1.42.zip \
+            baci-plugin-manager-v0.1.42.zip \
+            baci-classroom-site-repair-v0.1.42.zip \
+            school-classroom-plugin-v0.4.32-base-669d5ab6.zip \
+            SHA256SUMS-classroom-runtime-repair-v0.1.42.txt; do
+            cmp "$RUNNER_TEMP/runtime-repair/$name" "artifacts/$name"
+          done
