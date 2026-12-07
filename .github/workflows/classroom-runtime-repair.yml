@@ -1,4 +1,4 @@
-name: Classroom runtime-queue repair
+name: Classroom runtime repair manager
 on:
   workflow_dispatch:
   push:
@@ -7,20 +7,21 @@ on:
       - release/classroom-runtime-repair/**
       - scripts/build-classroom-runtime-repair.py
       - tests/classroom-runtime-recovery.php
-      - tests/plugin-manager-runtime-042.php
+      - tests/plugin-manager-downgrade.php
       - tests/test_classroom_runtime_repair_release.py
-      - artifacts/baci-classroom-site-repair-v0.1.42.zip
-      - artifacts/baci-plugin-manager-update-v0.1.42.zip
-      - artifacts/baci-plugin-manager-v0.1.42.zip
+      - tests/fixtures/school-classroom-plugin-v0.4.31.zip
+      - tests/fixtures/school-classroom-plugin-v0.4.32-published-variant.zip
+      - artifacts/baci-classroom-site-repair-v0.1.43.zip
+      - artifacts/baci-plugin-manager-update-v0.1.43.zip
+      - artifacts/baci-plugin-manager-v0.1.43.zip
       - artifacts/school-classroom-plugin-v0.4.32-base-669d5ab6.zip
-      - artifacts/SHA256SUMS-classroom-runtime-repair-v0.1.42.txt
+      - artifacts/SHA256SUMS-classroom-runtime-repair-v0.1.43.txt
       - artifacts/reference/baci-plugin-manager-update-v0.1.39-669d5ab6.zip
       - artifacts/reference/baci-plugin-manager-v0.1.39-669d5ab6.zip
-      - artifacts/school-classroom-plugin-v0.4.32.zip
 permissions:
   contents: read
 jobs:
-  repair:
+  rollback-manager:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -31,13 +32,13 @@ jobs:
         run: |
           sudo apt-get -q -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
           sudo apt-get -qy -o Acquire::Retries=3 install --no-install-recommends php8.3-cli php8.3-sqlite3 php8.3-zip php8.3-curl
-      - name: Test the pinned manager repair against SQLite fixtures
+      - name: Test safe recovery and approved rollback
         run: |
           set -euo pipefail
           php8.3 -l release/classroom-runtime-repair/school-plugins.php
-          php8.3 -l tests/plugin-manager-runtime-042.php
+          php8.3 -l tests/plugin-manager-downgrade.php
           php8.3 -l tests/classroom-runtime-recovery.php
-          php8.3 tests/plugin-manager-runtime-042.php
+          php8.3 tests/plugin-manager-downgrade.php
           php8.3 tests/classroom-runtime-recovery.php
       - name: Rebuild and verify the exact archives
         run: |
@@ -45,10 +46,10 @@ jobs:
           python3 -m unittest tests.test_classroom_runtime_repair_release -v
           python3 scripts/build-classroom-runtime-repair.py --output-dir "$RUNNER_TEMP/runtime-repair"
           for name in \
-            baci-plugin-manager-update-v0.1.42.zip \
-            baci-plugin-manager-v0.1.42.zip \
-            baci-classroom-site-repair-v0.1.42.zip \
+            baci-plugin-manager-update-v0.1.43.zip \
+            baci-plugin-manager-v0.1.43.zip \
+            baci-classroom-site-repair-v0.1.43.zip \
             school-classroom-plugin-v0.4.32-base-669d5ab6.zip \
-            SHA256SUMS-classroom-runtime-repair-v0.1.42.txt; do
+            SHA256SUMS-classroom-runtime-repair-v0.1.43.txt; do
             cmp "$RUNNER_TEMP/runtime-repair/$name" "artifacts/$name"
           done

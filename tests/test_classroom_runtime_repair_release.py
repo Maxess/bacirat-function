@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / 'artifacts'
 SOURCE = ROOT / 'release/classroom-runtime-repair/school-plugins.php'
 BASE_PLUGIN = ARTIFACTS / 'school-classroom-plugin-v0.4.32-base-669d5ab6.zip'
-UPDATE = ARTIFACTS / 'baci-plugin-manager-update-v0.1.42.zip'
-FULL = ARTIFACTS / 'baci-plugin-manager-v0.1.42.zip'
-BUNDLE = ARTIFACTS / 'baci-classroom-site-repair-v0.1.42.zip'
-SUMS = ARTIFACTS / 'SHA256SUMS-classroom-runtime-repair-v0.1.42.txt'
+UPDATE = ARTIFACTS / 'baci-plugin-manager-update-v0.1.43.zip'
+FULL = ARTIFACTS / 'baci-plugin-manager-v0.1.43.zip'
+BUNDLE = ARTIFACTS / 'baci-classroom-site-repair-v0.1.43.zip'
+SUMS = ARTIFACTS / 'SHA256SUMS-classroom-runtime-repair-v0.1.43.txt'
 BASE_UPDATE = ARTIFACTS / 'reference/baci-plugin-manager-update-v0.1.39-669d5ab6.zip'
 BASE_FULL = ARTIFACTS / 'reference/baci-plugin-manager-v0.1.39-669d5ab6.zip'
 GATEWAY = 'plugins/school-plugins.php'
@@ -37,10 +37,10 @@ def sums(raw: bytes) -> dict[str, str]:
 class ClassroomRuntimeRepairReleaseTest(unittest.TestCase):
     def test_published_hashes_and_pinned_inputs(self):
         expected = {
-            UPDATE.name: '743adc676eeec2cd4c15d7cd438b3e52077a1c919ae2f80c8bdda41959e6f127',
-            FULL.name: 'ec92b482cd613b21476d74f85dd34eb95f001f77d6f3bdd6bec948aa694c686c',
+            UPDATE.name: 'e8ced6986a49618436fc5eff6beb4fdde3a920afd43b30a335a4928477f67d66',
+            FULL.name: 'c07581ce61dc1a91c60aff8cb23efd5e1ec45f71ffb0b6b64e91007ca90a4fd9',
             BASE_PLUGIN.name: '28aa94b4cbe5c08da7f01cf957a2bd95a6be56452f090388120ec0b24363d2aa',
-            BUNDLE.name: '8c5493337472ede049ffb0664c1e4b445c6e9a0f697cb5d39553590362efa328',
+            BUNDLE.name: 'f34189805f80ce416fa301ad0725da755aa0b9f469f967ee8e834dad88feb8fa',
         }
         self.assertEqual(sums(SUMS.read_bytes()), expected)
         for name, digest in expected.items():
@@ -50,9 +50,12 @@ class ClassroomRuntimeRepairReleaseTest(unittest.TestCase):
 
     def test_manager_archives_are_exact_039_overlays_except_for_reviewed_gateway(self):
         source = SOURCE.read_bytes()
-        self.assertIn(b"const MPM_VERSION = '0.1.42';", source)
+        self.assertIn(b"const MPM_VERSION = '0.1.43';", source)
         self.assertIn(b'function mpm_classroom_idle_report', source)
         self.assertIn(b'function mpm_reconcile_idle_runtime', source)
+        self.assertIn(b'function mpm_stage_release', source)
+        self.assertIn(b"return 'downgraded'", source)
+        self.assertNotIn(b"version_compare($manifest['version'], $row['version'], '<=')", source)
         for release, baseline in ((UPDATE, BASE_UPDATE), (FULL, BASE_FULL)):
             with ZipFile(release) as new, ZipFile(baseline) as old:
                 self.assertCountEqual(new.namelist(), old.namelist())
@@ -76,11 +79,23 @@ class ClassroomRuntimeRepairReleaseTest(unittest.TestCase):
         self.assertIn(b"'0.4.32' => '147d3d3ef5af698aad4df10d29861521b69a006ed65447ae9a3e78f714288ed1'", gateway)
         self.assertIn(b"ff60381e1db0c306c40a549c530275807f15994c2fe3d51314fe1dc09e51dc85", gateway)
         # The already-published manager-side .32 variant remains accepted too.
-        with ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.32.zip') as archive:
+        with ZipFile(ROOT / 'tests/fixtures/school-classroom-plugin-v0.4.32-published-variant.zip') as archive:
             self.assertEqual(json.loads(archive.read('plugin.json'))['version'], '0.4.32')
+            self.assertEqual(sha(archive.read('plugin.json')),
+                             'ff60381e1db0c306c40a549c530275807f15994c2fe3d51314fe1dc09e51dc85')
+
+    def test_approved_031_rollback_fixture_is_the_catalogued_release(self):
+        package = ROOT / 'tests/fixtures/school-classroom-plugin-v0.4.31.zip'
+        self.assertEqual(sha(package.read_bytes()),
+                         '3801756a86d1b4359b582dfcd92970fc80a49e17d2d30370610f33f99bac42f9')
+        with ZipFile(package) as archive:
+            manifest_raw = archive.read('plugin.json')
+            self.assertEqual(json.loads(manifest_raw)['version'], '0.4.31')
+            self.assertEqual(sha(manifest_raw),
+                             '25a2a6fa017b0da5b659794200619659a2047c4cc425fd48629c0529ece64db1')
 
     def test_bundle_contains_only_the_update_pair_guide_and_inner_checksums(self):
-        inner_names = ['baci-plugin-manager-update-v0.1.42.zip',
+        inner_names = ['baci-plugin-manager-update-v0.1.43.zip',
                        'school-classroom-plugin-v0.4.32.zip', 'START-HERE-fa.txt']
         with ZipFile(BUNDLE) as archive:
             self.assertCountEqual(archive.namelist(), [*inner_names, 'SHA256SUMS.txt'])

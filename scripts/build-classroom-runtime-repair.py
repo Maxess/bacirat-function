@@ -14,7 +14,7 @@ RELEASE = ROOT / 'release/classroom-runtime-repair'
 MANAGER_SOURCE = RELEASE / 'school-plugins.php'
 GUIDE = RELEASE / 'START-HERE-fa.txt'
 
-VERSION = '0.1.42'
+VERSION = '0.1.43'
 CLASSROOM_VERSION = '0.4.32'
 BASE_COMMIT = '669d5ab6cdc77f1019698edba0d084c860c6f3fc'
 BASE_MANAGER_UPDATE = ARTIFACTS / 'reference/baci-plugin-manager-update-v0.1.39-669d5ab6.zip'
@@ -75,6 +75,11 @@ def build(output_dir: Path) -> dict[str, str]:
         raise ValueError('Release guide does not identify the requested base commit')
     if f"const MPM_VERSION = '{VERSION}';".encode() not in gateway:
         raise ValueError('Release manager source/version mismatch')
+    if b"version_compare($manifest['version'], $row['version'], '<=')" in gateway:
+        raise ValueError('The manager still blocks equal/older approved releases')
+    for feature in (b'function mpm_stage_release', b"return 'downgraded'", b'function mpm_release_matches_package'):
+        if feature not in gateway:
+            raise ValueError(f'Release manager is missing required rollback behavior: {feature!r}')
     if f"'0.4.32' => '147d3d3ef5af698aad4df10d29861521b69a006ed65447ae9a3e78f714288ed1'".encode() not in gateway:
         raise ValueError('The manager must pin the exact 0.4.32 manifest from the requested base commit')
 
