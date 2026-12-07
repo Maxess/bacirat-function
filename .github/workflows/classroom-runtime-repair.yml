@@ -7,15 +7,16 @@ on:
       - release/classroom-runtime-repair/**
       - scripts/build-classroom-runtime-repair.py
       - tests/classroom-runtime-recovery.php
+      - tests/classroom-removal-recovery.php
       - tests/plugin-manager-downgrade.php
       - tests/test_classroom_runtime_repair_release.py
       - tests/fixtures/school-classroom-plugin-v0.4.31.zip
       - tests/fixtures/school-classroom-plugin-v0.4.32-published-variant.zip
-      - artifacts/baci-classroom-site-repair-v0.1.43.zip
-      - artifacts/baci-plugin-manager-update-v0.1.43.zip
-      - artifacts/baci-plugin-manager-v0.1.43.zip
+      - artifacts/baci-classroom-site-repair-v0.1.44.zip
+      - artifacts/baci-plugin-manager-update-v0.1.44.zip
+      - artifacts/baci-plugin-manager-v0.1.44.zip
       - artifacts/school-classroom-plugin-v0.4.32-base-669d5ab6.zip
-      - artifacts/SHA256SUMS-classroom-runtime-repair-v0.1.43.txt
+      - artifacts/SHA256SUMS-classroom-runtime-repair-v0.1.44.txt
       - artifacts/reference/baci-plugin-manager-update-v0.1.39-669d5ab6.zip
       - artifacts/reference/baci-plugin-manager-v0.1.39-669d5ab6.zip
 permissions:
@@ -38,18 +39,20 @@ jobs:
           php8.3 -l release/classroom-runtime-repair/school-plugins.php
           php8.3 -l tests/plugin-manager-downgrade.php
           php8.3 -l tests/classroom-runtime-recovery.php
+          php8.3 -l tests/classroom-removal-recovery.php
           php8.3 tests/plugin-manager-downgrade.php
           php8.3 tests/classroom-runtime-recovery.php
+          php8.3 tests/classroom-removal-recovery.php
       - name: Rebuild and verify the exact archives
         run: |
           set -euo pipefail
           python3 -m unittest tests.test_classroom_runtime_repair_release -v
           python3 scripts/build-classroom-runtime-repair.py --output-dir "$RUNNER_TEMP/runtime-repair"
           for name in \
-            baci-plugin-manager-update-v0.1.43.zip \
-            baci-plugin-manager-v0.1.43.zip \
-            baci-classroom-site-repair-v0.1.43.zip \
+            baci-plugin-manager-update-v0.1.44.zip \
+            baci-plugin-manager-v0.1.44.zip \
+            baci-classroom-site-repair-v0.1.44.zip \
             school-classroom-plugin-v0.4.32-base-669d5ab6.zip \
-            SHA256SUMS-classroom-runtime-repair-v0.1.43.txt; do
+            SHA256SUMS-classroom-runtime-repair-v0.1.44.txt; do
             cmp "$RUNNER_TEMP/runtime-repair/$name" "artifacts/$name"
           done

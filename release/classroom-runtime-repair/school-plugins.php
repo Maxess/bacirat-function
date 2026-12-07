@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-const MPM_VERSION = '0.1.43';
+const MPM_VERSION = '0.1.44';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -1016,6 +1016,29 @@ function mpm_apply_vps_pair(PDO $db, string $dir, array $row, array $manifest, s
     return true;
 }
 
+function mpm_apply_vps_pair_recovery(PDO $db, string $dir, array $row, array $manifest, string $origin, string $raw,
+    bool $operatorConfirmedOldVpsIdle): bool
+{
+    if (!mpm_vps_pair_supported($row, $manifest)) throw new MpmNotice('برای اتصال خودکار کلاس ۰٫۴٫۲۴ یا نسخهٔ سازگار لازم است.');
+    if ($row['state'] !== 'disabled') throw new MpmNotice('جفت‌سازی بازیابی فقط برای افزونهٔ غیرفعال ممکن است.');
+    if (!$operatorConfirmedOldVpsIdle) throw new MpmNotice('پیش از جفت‌سازی دوباره، تأیید کن سرویس VPS قبلی هیچ کلاس یا ضبط فعالی ندارد.');
+    $owned = mpm_owned_row($db, $row);
+    if (!is_string($owned['runtime']) || $owned['runtime'] === '') {
+        throw new MpmNotice('نشانگر اجرای قبلی معتبر نیست؛ اتصال تغییر نکرد.');
+    }
+    $report = mpm_classroom_idle_report($db, $row);
+    $otherWork = array_filter($report['busy'], static fn(array $item): bool => ($item['kind'] ?? '') !== 'active');
+    if ($report['busy'] === [] || $otherWork !== []) {
+        throw new MpmNotice('این مسیر فقط برای اتاق‌های کلاسِ باقی‌مانده است؛ صف ضبط، اعلان یا کار دیگر مانع جفت‌سازی شد. هیچ داده‌ای تغییر نکرد.');
+    }
+    $link = mpm_parse_vps_pair($raw, mpm_site_base($origin), $origin);
+    $old = mpm_settings($db, $dir, $row);
+    $new = array_replace($old, $link); // Preserve all school settings, lesson data, and the runtime marker.
+    if ($new === $old) return false;
+    mpm_write_settings($db, $dir, $row, $new);
+    return true;
+}
+
 function mpm_state(PDO $db, array $row, string $target): void
 {
     mpm_query($db, 'UPDATE ' . MPM_REGISTRY . ' SET state=? WHERE slug=? AND owner=?', [$target, $row['slug'], $row['owner']]);
@@ -1071,9 +1094,34 @@ function mpm_prepare_store(PDO $db, array $row): void
     mpm_query($db, "INSERT INTO `$table` (bucket,item,payload) VALUES ('!owner','1',?)", [$row['owner']]);
 }
 
-function mpm_uninstall(PDO $db, string $dir, array $row, ?array $site = null): string
+function mpm_restore_pending_removal(PDO $db, string $dir, array $row, bool $operatorConfirmedKeep): void
 {
-    mpm_state($db, $row, 'removing'); // Stop all routes even if clean-up fails and needs a retry.
+    if (!$operatorConfirmedKeep) throw new MpmNotice('برای بازگرداندن حذف ناتمام، تأیید نگه‌داشتن افزونه و داده‌ها لازم است.');
+    if ($row['state'] !== 'removing' || !mpm_native_release($row)) {
+        throw new MpmNotice('فقط حذف ناتمامِ افزونهٔ کلاسِ یکپارچه قابل بازگردانی به حالت غیرفعال است.');
+    }
+    $manifest = mpm_manifest_for($dir, $row);
+    $table = mpm_data_table($row['slug']);
+    if (!mpm_table_exists($db, $table)) throw new MpmNotice('جدول دادهٔ افزونه پیدا نشد؛ هیچ وضعیتی تغییر نکرد.');
+    mpm_assert_table_owner($db, $table, $row);
+    if (!empty($manifest['store'])) {
+        $store = mpm_store_table($row);
+        if (!mpm_table_exists($db, $store)) throw new MpmNotice('دفتر کلاس پیدا نشد؛ هیچ وضعیتی تغییر نکرد.');
+        mpm_check_store($db, $row);
+    }
+    // This only reopens the manager's disabled-state recovery UI; no files, settings,
+    // classroom records, or runtime markers are deleted or reset.
+    mpm_state($db, $row, 'disabled');
+}
+
+function mpm_uninstall(PDO $db, string $dir, array $row, ?array $site = null, ?callable $deactivate = null): string
+{
+    $previousState = $row['state'];
+    // Always stop public routes first. If remote cleanup fails (or PHP is interrupted),
+    // leave a native classroom in a recoverable, disabled state rather than a stuck "removing" state.
+    $targetState = $previousState === 'installing' ? 'removing' : 'disabled';
+    mpm_state($db, $row, $targetState);
+    $row['state'] = $targetState;
     $table = mpm_data_table($row['slug']);
     $exists = mpm_table_exists($db, $table);
     $path = mpm_path($dir, $row);
@@ -1081,8 +1129,24 @@ function mpm_uninstall(PDO $db, string $dir, array $row, ?array $site = null): s
     $store = mpm_store_table($row);
     if (mpm_table_exists($db, $store)) mpm_check_store($db, $row, true);
     else $store = null;
-    $warning = $exists && $site && $row['state'] !== 'installing' ? mpm_deactivate($db, $site, $dir, $row) : '';
-    if ($warning !== '' && mpm_native_release($row)) throw new MpmNotice('حذف متوقف شد تا اطلاعات لازم برای بستن اتاق‌ها از بین نرود.' . $warning);
+    $warning = $exists && $site && $previousState !== 'installing'
+        ? ($deactivate ? $deactivate($db, $site, $dir, $row) : mpm_deactivate($db, $site, $dir, $row)) : '';
+    if ($warning === '' && $exists && $site && $previousState !== 'installing' && mpm_native_release($row)) {
+        try {
+            if (mpm_owned_row($db, $row)['runtime'] !== null) {
+                $warning = ' نشانگر اجرای قبلی هنوز باقی است؛ حذف انجام نشد.';
+            }
+        } catch (Throwable $error) {
+            error_log('mtagbot plugin manager: runtime cleanup state could not be verified (' . get_class($error) . ')');
+            $warning = ' وضعیت بستن اتاق‌ها و نشانگر اجرا تأیید نشد؛ حذف انجام نشد.';
+        }
+    }
+    if ($warning !== '' && mpm_native_release($row)) {
+        // Keep files, tables, settings, and the runtime marker for a safe retry/re-pair.
+        mpm_state($db, $row, 'disabled');
+        throw new MpmNotice('حذف انجام نشد؛ افزونه در حالت غیرفعال ماند تا تنظیم اتصال یا وضعیت VPS بررسی شود. فایل‌ها و جدول‌های افزونه حذف نشدند.' . $warning);
+    }
+    mpm_state($db, $row, 'removing');
     mpm_remove_tree($path);
     [$current] = mpm_paths($dir, $row);
     if ($path === $current) @rmdir(dirname($current)); // Only remove an empty plugin container.
@@ -1439,7 +1503,12 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             $warning = mpm_uninstall($db, $dir, $row, $site);
             return 'افزونه، فایل‌ها، تنظیمات و جدول اختصاصی آن حذف شدند.' . $warning;
         }
-        if (in_array($row['state'], ['installing', 'removing'], true)) throw new MpmNotice('برای این افزونه فقط حذف کامل مجاز است.');
+        if ($action === 'restore-removing') {
+            if (($_POST['confirm_keep'] ?? '') !== 'yes') throw new MpmNotice('برای لغو حذف ناتمام و حفظ افزونه تأیید لازم است.');
+            mpm_restore_pending_removal($db, $dir, $row, true);
+            return 'حذف ناتمام لغو شد؛ افزونه غیرفعال ماند. تنظیمات، کلاس‌ها، گزارش‌ها و نشانگر VPS دست‌نخورده‌اند. اکنون می‌توانی اتصال VPS را بررسی یا بازیابی کنی.';
+        }
+        if (in_array($row['state'], ['installing', 'removing'], true)) throw new MpmNotice('برای این افزونه فقط حذف کامل یا بازگردانی امنِ حذف ناتمام مجاز است.');
         if ($action === 'reconcile-runtime') {
             $changed = mpm_reconcile_idle_runtime($db, $row, ($_POST['confirm_vps_idle'] ?? null) === 'yes');
             return $changed
@@ -1455,6 +1524,19 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             return 'غیرفعال شد؛ داده‌ها و فایل‌ها حفظ شدند.' . mpm_deactivate($db, $site, $dir, $row);
         }
         $manifest = mpm_manifest_for($dir, $row);
+        if ($action === 'pair-vps-recovery') {
+            if (($_POST['confirm_old_vps_idle'] ?? null) !== 'yes') throw new MpmNotice('پیش از جفت‌سازی دوباره، بی‌کاری VPS قبلی را تأیید کن.');
+            $upload = $_FILES['vps_pair'] ?? [];
+            $temp = $upload['tmp_name'] ?? null;
+            if (($upload['error'] ?? -1) !== UPLOAD_ERR_OK || !is_string($temp) || !is_uploaded_file($temp)) {
+                throw new MpmNotice('فایل اتصال خصوصی دریافت نشد.');
+            }
+            $raw = @file_get_contents($temp, false, null, 0, MPM_VPS_PAIR_LIMIT + 1);
+            if (!is_string($raw)) throw new MpmNotice('فایل اتصال قابل خواندن نیست.');
+            $changed = mpm_apply_vps_pair_recovery($db, $dir, $row, $manifest, $site['origin'], $raw, true);
+            return ($changed ? 'اتصال خصوصی VPS جدید ذخیره شد. ' : 'همین اتصال از قبل ذخیره شده بود. ')
+                . 'افزونه غیرفعال است؛ نشانگر اجرا و سوابق کلاس تغییر نکردند. اکنون «تلاش دوباره برای بستن اتاق VPS» را بزن. تنظیمات مدرسه و سابقهٔ ضبط حفظ شدند.';
+        }
         if ($action === 'pair-vps') {
             if (($_POST['confirm_vps'] ?? null) !== 'yes') throw new MpmNotice('تغییر اتصال به VPS جدید را تأیید کن.');
             $upload = $_FILES['vps_pair'] ?? [];
@@ -1706,11 +1788,23 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
         }
         $settingsReadable = $settingsError === null;
         echo '<section class="card mb-3"><h2>' . mpm_html($manifest['title'] ?? $slug) . '</h2><p>نسخهٔ ' . mpm_html($row['version']) . ' · ' . mpm_html($labels[$row['state']] ?? 'نامعتبر') . '</p>';
+        if ($row['state'] === 'removing' && mpm_native_release($row)) {
+            echo '<form class="mb-3" method="post" action="' . $action . '"><fieldset>'
+                . '<legend>بازیابی حذف ناتمام</legend>'
+                . '<p>این گزینه فقط پس از تأیید مالکیت فایل‌ها و جدول‌ها، وضعیت را به «غیرفعال» برمی‌گرداند تا تنظیم VPS بازیابی شود. هیچ فایل، تنظیم، سابقه، جدول یا نشانگر اجرایی پاک نمی‌شود؛ افزونه همچنان غیرفعال می‌ماند.</p>'
+                . '<label><input required type="checkbox" name="confirm_keep" value="yes"> می‌خواهم حذف ناتمام را لغو و افزونه و داده‌هایش را نگه دارم.</label>'
+                . '<button class="btn btn-primary" type="submit">لغو حذف و بازگردانی حالت غیرفعال</button></fieldset>';
+            mpm_hidden($csrf, 'restore-removing', $slug);
+            echo '</form>';
+        }
         if ($manifestError !== null) echo '<p role="alert">فهرست افزونه روی هاست تأیید نشد: ' . mpm_html($manifestError) . ' فایل‌ها را حذف نکن.</p>';
         if ($settingsError !== null) echo '<p role="alert">تنظیمات افزونه خوانده نشد: ' . mpm_html($settingsError) . ' هیچ تنظیمی را حذف یا بازنویسی نکن.</p>';
         if ($runtimeError !== null) echo '<p role="alert">نشانگر اجرای قبلی خوانده نشد: ' . mpm_html($runtimeError) . '</p>';
         if ($idleReportError !== null) echo '<p role="alert">وضعیت بی‌کاری دفتر کلاس تأیید نشد: ' . mpm_html($idleReportError) . '</p>';
         $compatible = mpm_native_release($row);
+        $recoveryPairAllowed = $manifest && $settingsReadable && $compatible && $row['state'] === 'disabled'
+            && is_string($runtime) && $runtime !== '' && $idleReport !== null && $idleReport['busy'] !== []
+            && array_filter($idleReport['busy'], static fn(array $item): bool => ($item['kind'] ?? '') !== 'active') === [];
         if ($idleReport !== null && $idleReport['busy'] !== []) {
             echo '<p role="alert">دفتر مالکِ کلاس هنوز ' . count($idleReport['busy']) . ' مورد کلاس/ضبط یا صف معتبر نشان می‌دهد. به‌روزرسانی و فعال‌سازی بسته است؛ از این صفحه نشانگرهای معتبر پاک نمی‌شوند.</p>';
         }
@@ -1728,6 +1822,20 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
                     . '<label><input type="checkbox" name="confirm_vps" value="yes" required> می‌خواهم اتصال رسانه و ضبط به همین VPS تغییر کند.</label>'
                     . '<button class="btn btn-primary" type="submit">ذخیرهٔ اتصال VPS</button></fieldset></form>';
             }
+        }
+        if ($recoveryPairAllowed && mpm_vps_pair_supported($row, $manifest)) {
+            echo '<form class="mb-3" method="post" enctype="multipart/form-data" action="' . $action . '"><fieldset>'
+                . '<legend>جفت‌سازی بازیابی برای VPS جدید</legend>'
+                . '<p>دفتر فقط اتاق‌های کلاسِ باقی‌مانده نشان می‌دهد و نشانگر اجرای قبلی هنوز وجود دارد. فایل خصوصی '
+                . '<bdi>Baci-VPS-pairing.json</bdi> اتصال رسانه را عوض می‌کند؛ هیچ نشانگر، کلاس، گزارش یا سابقهٔ ضبط پاک نمی‌شود. پس از جفت‌سازی، «تلاش دوباره برای بستن اتاق VPS» را بزن تا بسته‌شدن اتاق‌ها با اتصال جدید تأیید شود.</p>'
+                . '<label>فایل اتصال VPS جدید <input type="file" name="vps_pair" accept=".json,application/json" required></label>'
+                . '<label><input required type="checkbox" name="confirm_old_vps_idle" value="yes"> تأیید می‌کنم VPS قبلی هیچ جلسه یا ضبط فعالی ندارد و سرویس رسانهٔ قبلی متوقف/بی‌کار است.</label>'
+                . '<button class="btn btn-primary" type="submit">ذخیرهٔ اتصال جدید، بدون پاک‌کردن داده‌ها</button></fieldset>';
+            mpm_hidden($csrf, 'pair-vps-recovery', $slug);
+            echo '</form>';
+        }
+        if ($manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null
+            && $idleReport !== null && $idleReport['busy'] === [] && $idleReport['stale'] === []) {
             echo '<form class="mb-3" method="post" action="' . $action . '">';
             mpm_hidden($csrf, 'settings', $slug);
             $group = null;

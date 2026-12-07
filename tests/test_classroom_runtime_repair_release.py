@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / 'artifacts'
 SOURCE = ROOT / 'release/classroom-runtime-repair/school-plugins.php'
 BASE_PLUGIN = ARTIFACTS / 'school-classroom-plugin-v0.4.32-base-669d5ab6.zip'
-UPDATE = ARTIFACTS / 'baci-plugin-manager-update-v0.1.43.zip'
-FULL = ARTIFACTS / 'baci-plugin-manager-v0.1.43.zip'
-BUNDLE = ARTIFACTS / 'baci-classroom-site-repair-v0.1.43.zip'
-SUMS = ARTIFACTS / 'SHA256SUMS-classroom-runtime-repair-v0.1.43.txt'
+UPDATE = ARTIFACTS / 'baci-plugin-manager-update-v0.1.44.zip'
+FULL = ARTIFACTS / 'baci-plugin-manager-v0.1.44.zip'
+BUNDLE = ARTIFACTS / 'baci-classroom-site-repair-v0.1.44.zip'
+SUMS = ARTIFACTS / 'SHA256SUMS-classroom-runtime-repair-v0.1.44.txt'
 BASE_UPDATE = ARTIFACTS / 'reference/baci-plugin-manager-update-v0.1.39-669d5ab6.zip'
 BASE_FULL = ARTIFACTS / 'reference/baci-plugin-manager-v0.1.39-669d5ab6.zip'
 GATEWAY = 'plugins/school-plugins.php'
@@ -37,10 +37,10 @@ def sums(raw: bytes) -> dict[str, str]:
 class ClassroomRuntimeRepairReleaseTest(unittest.TestCase):
     def test_published_hashes_and_pinned_inputs(self):
         expected = {
-            UPDATE.name: 'e8ced6986a49618436fc5eff6beb4fdde3a920afd43b30a335a4928477f67d66',
-            FULL.name: 'c07581ce61dc1a91c60aff8cb23efd5e1ec45f71ffb0b6b64e91007ca90a4fd9',
+            UPDATE.name: 'f0545c046221d21401ec34bcdc4371e8f1f31c27bf078b4bddc83003163f1624',
+            FULL.name: 'a254f1e6a3100af98bf02b92071500239f45125e737fa3e9c6496441997a5893',
             BASE_PLUGIN.name: '28aa94b4cbe5c08da7f01cf957a2bd95a6be56452f090388120ec0b24363d2aa',
-            BUNDLE.name: 'f34189805f80ce416fa301ad0725da755aa0b9f469f967ee8e834dad88feb8fa',
+            BUNDLE.name: 'd969ddf601f51927edef45a46c78ef9f80ddc97c984c56c8f6f3919de46731f9',
         }
         self.assertEqual(sums(SUMS.read_bytes()), expected)
         for name, digest in expected.items():
@@ -50,9 +50,11 @@ class ClassroomRuntimeRepairReleaseTest(unittest.TestCase):
 
     def test_manager_archives_are_exact_039_overlays_except_for_reviewed_gateway(self):
         source = SOURCE.read_bytes()
-        self.assertIn(b"const MPM_VERSION = '0.1.43';", source)
+        self.assertIn(b"const MPM_VERSION = '0.1.44';", source)
         self.assertIn(b'function mpm_classroom_idle_report', source)
         self.assertIn(b'function mpm_reconcile_idle_runtime', source)
+        self.assertIn(b'function mpm_restore_pending_removal', source)
+        self.assertIn(b'function mpm_apply_vps_pair_recovery', source)
         self.assertIn(b'function mpm_stage_release', source)
         self.assertIn(b"return 'downgraded'", source)
         self.assertNotIn(b"version_compare($manifest['version'], $row['version'], '<=')", source)
@@ -95,7 +97,7 @@ class ClassroomRuntimeRepairReleaseTest(unittest.TestCase):
                              '25a2a6fa017b0da5b659794200619659a2047c4cc425fd48629c0529ece64db1')
 
     def test_bundle_contains_only_the_update_pair_guide_and_inner_checksums(self):
-        inner_names = ['baci-plugin-manager-update-v0.1.43.zip',
+        inner_names = ['baci-plugin-manager-update-v0.1.44.zip',
                        'school-classroom-plugin-v0.4.32.zip', 'START-HERE-fa.txt']
         with ZipFile(BUNDLE) as archive:
             self.assertCountEqual(archive.namelist(), [*inner_names, 'SHA256SUMS.txt'])

@@ -14,7 +14,7 @@ RELEASE = ROOT / 'release/classroom-runtime-repair'
 MANAGER_SOURCE = RELEASE / 'school-plugins.php'
 GUIDE = RELEASE / 'START-HERE-fa.txt'
 
-VERSION = '0.1.43'
+VERSION = '0.1.44'
 CLASSROOM_VERSION = '0.4.32'
 BASE_COMMIT = '669d5ab6cdc77f1019698edba0d084c860c6f3fc'
 BASE_MANAGER_UPDATE = ARTIFACTS / 'reference/baci-plugin-manager-update-v0.1.39-669d5ab6.zip'
