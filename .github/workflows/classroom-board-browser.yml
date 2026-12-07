@@ -12,8 +12,8 @@ on:
       - tests/fixtures/classroom-entry-request.php
       - tests/fixtures/classroom-browser.cjs
       - tests/fixtures/classroom-board-docs.cjs
-      - artifacts/SHA256SUMS-v0.4.32.txt
-      - artifacts/school-classroom-plugin-v0.4.32.zip
+      - artifacts/SHA256SUMS-v0.4.34.txt
+      - artifacts/school-classroom-plugin-v0.4.34.zip
 permissions:
   contents: read
 jobs:
@@ -51,7 +51,7 @@ jobs:
       - name: Verify the packaged classroom with a real teacher and pupil
         run: |
           set -euo pipefail
-          export MPM_TEST_CLASSROOM_ZIP="$GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.32.zip" MPM_TEST_PHP=php8.3
+          export MPM_TEST_CLASSROOM_ZIP="$GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.34.zip" MPM_TEST_PHP=php8.3
           log="$RUNNER_TEMP/board-chromium.log"
           report_failure() {
             local proof=""
@@ -62,7 +62,7 @@ jobs:
             echo "::error title=Chromium board::${proof:0:3700}"
           }
           trap report_failure ERR
-          (cd artifacts && sha256sum --strict -c SHA256SUMS-v0.4.32.txt)
+          (cd artifacts && sha256sum --strict -c SHA256SUMS-v0.4.34.txt)
           php8.3 tests/classroom-textbooks.php
           node --test --test-concurrency=1 tests/classroom-entry-browser.cjs tests/classroom-board-livekit-browser.cjs \
             tests/classroom-screen-browser.cjs tests/classroom-pdf-browser.cjs 2>&1 | tee "$log"
@@ -109,8 +109,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:MPM_TEST_CLASSROOM_ZIP = "$env:GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.32.zip"
-          foreach ($line in Get-Content artifacts/SHA256SUMS-v0.4.32.txt) {
+          $env:MPM_TEST_CLASSROOM_ZIP = "$env:GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.34.zip"
+          foreach ($line in Get-Content artifacts/SHA256SUMS-v0.4.34.txt) {
             $hash,$name = $line -split '  ',2
             if ((Get-FileHash "artifacts/$name" -Algorithm SHA256).Hash -ne $hash) { throw "Unreviewed $name" }
           }

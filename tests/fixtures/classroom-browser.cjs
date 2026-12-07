@@ -1,27 +1,21 @@
 // Shared standalone browser fixture helpers. No production site or media service is contacted.
 const {execFileSync} = require('node:child_process');
 const {createServer} = require('node:http');
-const {copyFileSync, mkdtempSync, readFileSync, rmSync} = require('node:fs');
+const {mkdtempSync, readFileSync, rmSync} = require('node:fs');
 const {join, extname} = require('node:path');
 const {tmpdir} = require('node:os');
 const {MPM_TEST_BACI:site, MPM_TEST_CHROMIUM:chromium, MPM_TEST_PLAYWRIGHT:playwright, MPM_TEST_PHP:php='php',
-    MPM_TEST_CLASSROOM_ZIP:archive=join(__dirname,'../../artifacts/school-classroom-plugin-v0.4.32.zip')} = process.env;
+    MPM_TEST_CLASSROOM_ZIP:archive=join(__dirname,'../../artifacts/school-classroom-plugin-v0.4.34.zip')} = process.env;
 const mime = {'.css':'text/css','.js':'text/javascript','.mjs':'text/javascript','.woff2':'font/woff2','.pdf':'application/pdf',
     '.wasm':'application/wasm','.ttf':'font/ttf'};
 function send(res, type, bytes, headers={}) {
     res.writeHead(200,{'Content-Type':type,'Content-Length':Buffer.byteLength(bytes),...headers}).end(bytes);
 }
-function packaged(t,{currentUi=false}={}) {
+function packaged(t) {
     const work = mkdtempSync(join(tmpdir(),'baci-classroom-browser-'));
     t.after(()=>rmSync(work,{recursive:true,force:true}));
     if (process.platform === 'win32') execFileSync('python',['-m','zipfile','-e',archive,work]);
     else execFileSync('unzip',['-q',archive,'-d',work]);
-    if (currentUi) {
-        const source=join(__dirname,'../../school-addon/upload/online-classroom');
-        for (const name of ['room-view.php','assets/classroom.js','assets/classroom-entry.js','assets/classroom.css']) {
-            copyFileSync(join(source,name),join(work,name));
-        }
-    }
     const render = (role='teacher', live=false) => execFileSync(php,[join(__dirname,'classroom-browser-room.php')],{env:{...process.env,
         MPM_TEST_CLASSROOM_ROOT:work, MPM_TEST_ROOM_ROLE:role, MPM_TEST_ROOM_LIVE:live?'yes':'no'}});
     const entryRequest = (request = {}) => JSON.parse(execFileSync(php,[join(__dirname,'classroom-entry-request.php')],{env:{...process.env,

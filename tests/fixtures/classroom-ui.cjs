@@ -30,12 +30,13 @@ class Element {
 function fixture(staff, autoSlot = 0, options = {}) {
     const {realTime, http, onPublish, onBoard, peers, classroomScript=script, classId=22} = options;
     const clock = () => realTime ? performance.now() : now;
-    const elements = Object.fromEntries(['classroom','status','status-dot','notice','people','live-panel','waiting','wait-message',
-        'join','other-browser','device-microphone','device-microphone-label','device-camera','device-camera-label','play-class-audio',
+    const elements = Object.fromEntries(['classroom','status','status-dot','notice','people','live-panel','waiting','wait-title','wait-message',
+        'join','other-browser','screen-action','screen-hint','screen-warning','device-microphone','device-microphone-label','device-camera','device-camera-label','play-class-audio',
         'audio-only','audio-only-label','request-progress','camera','screen-toggle','camera-strip','camera-preview','camera-preview-video','camera-preview-name','screen-panel','screen-video','screen-label','audio-tracks','chat-log','chat-form','chat-text','leave','microphone','enable-audio','people-count',
         'toggle-people','toggle-chat','people-panel','chat-panel','chat-empty','lesson-start','lesson-start-time','speaker-strip','speakers','recording-status',
         ...(staff ? ['slot','open','close','close-label','staff-start','toggle-access','room-permissions','access-menu','access-features','access-camera','camera-unavailable','pupil-screen-hint','permission-icons',
-            'quality-open','quality-dialog','quality-form','quality-message','quality-save','quality-cancel',
+            'quality-open','quality-dialog','quality-form','quality-message','quality-save','quality-cancel','board-screen-hint',
+            'record-board-display','record-practice-help','record-screen-display',
             'record-start','record-start-dialog','record-start-yes','record-start-cancel',
             'record-close-dialog','record-close-help','record-close-yes','record-close-no','record-close-cancel',
             ...['teacherCamera','studentCamera','teacherScreen','studentScreen'].map(k=>`quality-${k}`),

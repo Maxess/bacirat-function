@@ -279,7 +279,10 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     try {
         assert.equal(startedAt,undefined,'no server-side startup window or ticket starts before the SDK loads');
         const page=await sdkRequest;
-        await page.getByText('در حال بارگیری بخش صدا و ویدیو…',{exact:true}).waitFor({timeout:2000});
+        await page.waitForFunction(() => {
+            const message=document.querySelector('#wait-message')?.textContent;
+            return message==='کلاسی در حال برگزاری نیست' || message==='در حال اتصال به کلاس';
+        }, undefined, {timeout:2_000});
         assert.equal(await page.locator('#waiting').getAttribute('data-wait'),'yes');
     } finally { releaseSdk(); }
     const teacher=await coldTeacher;

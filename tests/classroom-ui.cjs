@@ -1,8 +1,23 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const {execFileSync} = require('node:child_process');
+const {join} = require('node:path');
 const {fixture,listener,Element} = require('./fixtures/classroom-ui.cjs');
 const mic = {canPublish:true,canPublishSources:[2]};
 const camera = {canPublish:true,canPublishSources:[1]};
+
+test('the shared UI fixture can render both roles from the archived board-load packages',async()=>{
+    for (const version of ['0.4.27','0.4.28']) {
+        const archive=join(__dirname,`../artifacts/school-classroom-plugin-v${version}.zip`);
+        const classroomScript=execFileSync('unzip',['-p',archive,'assets/classroom.js'],{encoding:'utf8'});
+        for (const staff of [false,true]) {
+            const page=fixture(staff,0,{classroomScript});
+            await page.time();
+            assert.ok(page.elements['wait-message'].textContent,`${version} staff=${staff} should render a waiting message`);
+            assert.ok(page.elements.status.textContent,`${version} staff=${staff} should render the room status`);
+        }
+    }
+});
 
 test('waiting room keeps its three short status lines and notices a new class promptly',async()=>{
     const f=fixture(false), messages=[]; await f.time();

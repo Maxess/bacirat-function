@@ -1,14 +1,17 @@
-// The current waiting-room source over the published plugin runtime, a test-only school, and real Chromium.
+// The exact packaged classroom page/assets, a test-only school, and real Chromium.
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const {createHash} = require('node:crypto');
 const {setTimeout:delay} = require('node:timers/promises');
 const {packaged, serveBrowser, send, skip} = require('./fixtures/classroom-browser.cjs');
 const hasAttachments = process.platform !== 'win32';
+async function waitForMessage(page, message, timeout=10_000) {
+    await page.waitForFunction(expected => document.querySelector('#wait-message')?.textContent === expected, message, {timeout});
+}
 const file = {route:'content',lesson:'a'.repeat(32),epoch:'e'.repeat(24),doc:'b'.repeat(32),sid:'PA_Student'};
 
 test('the compact waiting room replaces legacy light links while private lesson files stay scoped', {skip,timeout:65_000}, t=>{
-    const fixture=packaged(t,{currentUi:true});
+    const fixture=packaged(t);
     const page=fixture.entryRequest();
     assert.equal(page.status,200);
     assert.match(page.body,/id="waiting"/);
@@ -39,7 +42,7 @@ test('the compact waiting room replaces legacy light links while private lesson 
 });
 
 test('real Chromium reports readiness, keeps waiting compact, and falls back to a same-class browser link', {skip,timeout:60_000}, async t=>{
-    const fixture=packaged(t,{currentUi:true}), html=fixture.entryRequest().body, actions=[];
+    const fixture=packaged(t), html=fixture.entryRequest().body, actions=[];
     const {browser,origin}=await serveBrowser(t,async(req,res,url)=>{
         if (url.searchParams.get('route')==='api') {
             let raw=''; for await (const chunk of req) raw+=chunk;
@@ -61,7 +64,7 @@ test('real Chromium reports readiness, keeps waiting compact, and falls back to 
         };
     });
     await ready.goto(origin);
-    await ready.getByText('کلاسی در حال برگزاری نیست',{exact:true}).waitFor({timeout:10_000});
+    await waitForMessage(ready,'کلاسی در حال برگزاری نیست');
     await ready.waitForFunction(()=>document.querySelector('#device-microphone').dataset.state!=='checking',{},{timeout:10_000});
     assert.equal(await ready.locator('#device-microphone').getAttribute('data-state'),'ready');
     assert.equal(await ready.locator('#device-camera').getAttribute('data-state'),'ready');
@@ -85,7 +88,7 @@ test('real Chromium reports readiness, keeps waiting compact, and falls back to 
     const unsupported=await browser.newPage({permissions:['microphone','camera']});
     await unsupported.addInitScript(()=>Object.defineProperty(window,'RTCPeerConnection',{value:undefined}));
     await unsupported.goto(origin);
-    await unsupported.getByText('این مرورگر با کلاس سازگار نیست',{exact:true}).waitFor();
+    await waitForMessage(unsupported,'این مرورگر با کلاس سازگار نیست');
     assert.equal(await unsupported.locator('#other-browser').isVisible(),true);
     assert.equal(await unsupported.locator('#waiting').getAttribute('data-wait'),'no');
     assert.equal(await unsupported.locator('#live-panel').isHidden(),true);
@@ -94,7 +97,7 @@ test('real Chromium reports readiness, keeps waiting compact, and falls back to 
     const blockedScript=await browser.newPage({permissions:['microphone','camera']});
     await blockedScript.route(url=>url.searchParams.get('name')==='assets/classroom.js',route=>route.abort('failed'));
     await blockedScript.goto(origin);
-    await blockedScript.getByText('مرورگر نتوانست کلاس را آماده کند',{exact:true}).waitFor();
+    await waitForMessage(blockedScript,'مرورگر نتوانست کلاس را آماده کند');
     assert.equal(await blockedScript.locator('#waiting').getAttribute('data-wait'),'no');
     assert.equal(await blockedScript.locator('#other-browser').isVisible(),true);
     assert.equal(await blockedScript.locator('#device-microphone').getAttribute('data-state'),'error');
@@ -113,7 +116,7 @@ test('real Chromium reports readiness, keeps waiting compact, and falls back to 
 
 
 test('real websocket upgrade timeout, silent upgraded socket and explicit validation rejection stay distinct', {skip,timeout:55_000}, async t=>{
-    const fixture=packaged(t,{currentUi:true}), html=fixture.entryRequest().body;
+    const fixture=packaged(t), html=fixture.entryRequest().body;
     let mode='deny', issued=0, upgrades=0, validate=0;
     const {browser,origin}=await serveBrowser(t,async(req,res,url)=>{
         if (url.searchParams.get('route')==='api') {
@@ -150,7 +153,7 @@ test('real websocket upgrade timeout, silent upgraded socket and explicit valida
         const prior=issued;
         const page=await browser.newPage({permissions:['microphone','camera']});
         await page.goto(origin,{waitUntil:'domcontentloaded'});
-        if (fault==='deny') await page.getByText(message,{exact:true}).waitFor({timeout:19_000});
+        if (fault==='deny') await waitForMessage(page,message,19_000);
         else await page.locator('#join').waitFor({state:'visible',timeout:19_000});
         const text=await page.locator('#wait-message').textContent();
         assert.equal(text,message);
