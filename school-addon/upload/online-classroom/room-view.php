@@ -46,7 +46,6 @@ function cl_room_icon(string $name): string
 <section id="classroom" class="room-shell" data-api="<?= cl_html(cl_href(['route'=>'api'])) ?>" data-csrf="<?= cl_html(cl_context()['csrf']) ?>"
   data-sdk="<?= cl_html(cl_asset('livekit-client.umd.js')) ?>" data-audio="<?= ($_GET['audio'] ?? null) === '1' ? 'yes' : 'no' ?>"
   data-class="<?= $class['id'] ?>" data-bell-date="<?= cl_html($bellDate) ?>" data-moderator="<?= $staff ? 'yes' : 'no' ?>"
-  data-camera-check="<?= ($cfg['camera_share'] ?? false) === true ? 'yes' : 'no' ?>"
   data-page-delivery="1" data-content="<?= cl_html(cl_href(['route'=>'content','class'=>$class['id']])) ?>"
   data-pdf="<?= cl_html(cl_pdf_href('runtime/pdf.min.mjs')) ?>" data-pdf-worker="<?= cl_html(cl_pdf_href('runtime/pdf.worker.min.mjs')) ?>"
   data-pdf-data="<?= cl_html(cl_pdf_href()) ?>">

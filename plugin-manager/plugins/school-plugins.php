@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-const MPM_VERSION = '0.1.41';
+const MPM_VERSION = '0.1.45';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -53,8 +53,9 @@ const MPM_CATALOG = [
         '0.4.29' => '7446afd57e77c1fef8207a95e7922b18c438f5a84457efd5abab1576b583a728',
         '0.4.30' => '2b738ae95ad220c09bd7769ad0a4d3591798afd9a144ff6de54ad80f76e29c76',
         '0.4.31' => '25a2a6fa017b0da5b659794200619659a2047c4cc425fd48629c0529ece64db1',
-        '0.4.32' => 'ff60381e1db0c306c40a549c530275807f15994c2fe3d51314fe1dc09e51dc85',
+        '0.4.32' => '147d3d3ef5af698aad4df10d29861521b69a006ed65447ae9a3e78f714288ed1',
         '0.4.33' => '017987b19dd6148cd010dcbd7c7f0876035ab6eea6f0c20e7aa560fe02601150',
+        '0.4.34' => '40243d4eaf2d07baba1aee022a6b05502d0cba8eca95d9819bc32effa45b8cf6',
     ],
 ];
 
@@ -349,10 +350,17 @@ function mpm_manifest(string $raw, array $catalog = MPM_CATALOG): array
     $manifest = json_decode($raw, true);
     $slug = $manifest['id'] ?? null;
     $version = $manifest['version'] ?? null;
-    if (!is_string($slug) || !is_string($version) || !isset($catalog[$slug][$version])
-        || !hash_equals($catalog[$slug][$version], hash('sha256', $raw))) {
-        throw new MpmNotice('این ZIP در فهرست نسخه‌های تأییدشده نیست یا تغییر کرده است.');
+    $digest = hash('sha256', $raw);
+    $expected = is_string($slug) && is_string($version) ? ($catalog[$slug][$version] ?? null) : null;
+    $approved = is_string($expected) && hash_equals($expected, $digest);
+    // Two published 0.4.32 ZIPs exist: the requested 669d5ab release and a
+    // separately rebuilt package with fewer presentation files. Pin both exact
+    // manifest hashes so either disabled installation can be read safely.
+    if (!$approved && $slug === 'school-classroom' && $version === '0.4.32'
+        && $expected === (MPM_CATALOG['school-classroom']['0.4.32'] ?? null)) {
+        $approved = hash_equals('ff60381e1db0c306c40a549c530275807f15994c2fe3d51314fe1dc09e51dc85', $digest);
     }
+    if (!$approved) throw new MpmNotice('این ZIP در فهرست نسخه‌های تأییدشده نیست یا تغییر کرده است.');
     mpm_slug($slug);
     if (($manifest['format'] ?? null) !== 1 || !is_array($manifest['files'] ?? null) || count($manifest['files']) > MPM_MAX_FILES) {
         throw new MpmNotice('قالب بسته پشتیبانی نمی‌شود.');
@@ -424,68 +432,173 @@ function mpm_release_dir(string $dir, array $row): string
     if (is_link($release) || (file_exists($release) && !is_dir($release))) {
         throw new MpmNotice('مسیر نسخهٔ افزونه معتبر نیست.');
     }
-    return is_dir($release) ? $release : $base; // Installations from older managers have a flat layout.
+    if (is_dir($release)) return $release;
+
+    // Recover safely if PHP stopped during an atomic same-manifest repair.
+    $backups = glob($base . '/release-' . $sha . '.backup-*', GLOB_ONLYDIR) ?: [];
+    rsort($backups, SORT_STRING);
+    foreach ($backups as $backup) {
+        if (!preg_match('~^release-' . preg_quote($sha, '~') . '\.backup-[a-f0-9]{16}$~D', basename($backup))) continue;
+        if (is_link($backup) || !is_dir($backup) || realpath($backup) !== $backup) {
+            throw new MpmNotice('نسخهٔ پشتیبان موقت معتبر نیست؛ هیچ فایلی جابه‌جا نشد.');
+        }
+        return $backup;
+    }
+    return $base; // Installations from older managers have a flat layout.
 }
 
-function mpm_upgrade(PDO $db, string $dir, array $row, array $manifest, string $raw, array $files): void
+function mpm_package_directory_matches(string $path, string $raw, array $files): bool
 {
-    if (version_compare($manifest['version'], $row['version'], '<=')) {
-        throw new MpmNotice('برای به‌روزرسانی، ZIP نسخهٔ جدیدتر را انتخاب کن.');
+    if (!is_dir($path) || is_link($path) || realpath($path) !== $path) return false;
+    $installedManifest = @file_get_contents($path . '/plugin.json', false, null, 0, 16385);
+    if (!is_string($installedManifest) || !hash_equals($raw, $installedManifest)) return false;
+    foreach ($files as $name => $bytes) {
+        $file = $path . '/' . $name;
+        $actual = !is_link($file) && is_file($file) ? hash_file('sha256', $file) : false;
+        if (!is_string($actual) || !hash_equals(hash('sha256', $bytes), $actual)) return false;
     }
+    return true;
+}
+
+function mpm_release_matches_package(string $dir, array $row, string $raw, array $files): bool
+{
+    try { return mpm_package_directory_matches(mpm_release_dir($dir, $row), $raw, $files); }
+    catch (Throwable $error) { return false; }
+}
+
+/** Stage and verify before moving a release; keep a recoverable backup for same-version repairs. */
+function mpm_stage_release(string $dir, array $row, string $sha, string $raw, array $files): array
+{
+    $base = mpm_relocate($dir, $row);
+    $target = $base . '/release-' . $sha;
+    $stage = $base . '/.mpm-stage-' . $sha . '-' . bin2hex(random_bytes(8));
+    $backup = $base . '/release-' . $sha . '.backup-' . bin2hex(random_bytes(8));
+    if (is_link($target) || (file_exists($target) && !is_dir($target)) || file_exists($backup) || is_link($backup)) {
+        throw new MpmNotice('مسیر نسخهٔ مقصد معتبر نیست؛ هیچ فایلی جابه‌جا نشد.');
+    }
+    try {
+        mpm_write_package($stage, $raw, $files);
+        if (!mpm_package_directory_matches($stage, $raw, $files)) {
+            throw new MpmNotice('فایل‌های مرحلهٔ نصب با ZIP تأییدشده یکسان نیستند؛ نسخهٔ فعلی حفظ شد.');
+        }
+        if (is_dir($target) && !@rename($target, $backup)) {
+            throw new MpmNotice('ساخت نسخهٔ جدید ممکن نشد؛ فایل‌های فعلی حفظ شدند.');
+        }
+        if (!@rename($stage, $target)) {
+            if (is_dir($backup) && !file_exists($target)) @rename($backup, $target);
+            throw new MpmNotice('جایگزینی نسخهٔ افزونه ممکن نشد؛ نسخهٔ قبلی حفظ شد.');
+        }
+        return ['base'=>$base, 'target'=>$target, 'stage'=>$stage, 'backup'=>is_dir($backup) ? $backup : null];
+    } catch (Throwable $error) {
+        try { if (file_exists($stage) || is_link($stage)) mpm_remove_tree($stage); }
+        catch (Throwable $ignored) {}
+        if (is_dir($backup) && !file_exists($target)) @rename($backup, $target);
+        throw $error;
+    }
+}
+
+function mpm_restore_staged_release(array $swap): void
+{
+    if (file_exists($swap['target']) || is_link($swap['target'])) mpm_remove_tree($swap['target']);
+    if (is_string($swap['backup']) && is_dir($swap['backup'])) {
+        if (file_exists($swap['target']) || !@rename($swap['backup'], $swap['target'])) {
+            throw new MpmNotice('نسخهٔ پشتیبان باقی مانده است؛ پوشهٔ خصوصی مدیر را حذف نکن و برای بازیابی بررسی کن.');
+        }
+    }
+    if (file_exists($swap['stage']) || is_link($swap['stage'])) mpm_remove_tree($swap['stage']);
+}
+
+function mpm_cleanup_staged_release(array $swap): void
+{
+    if (is_string($swap['backup']) && (file_exists($swap['backup']) || is_link($swap['backup']))) {
+        try { mpm_remove_tree($swap['backup']); }
+        catch (Throwable $error) { error_log('mtagbot plugin manager: obsolete release backup could not be removed (' . get_class($error) . ')'); }
+    }
+    if (file_exists($swap['stage']) || is_link($swap['stage'])) {
+        try { mpm_remove_tree($swap['stage']); }
+        catch (Throwable $error) { error_log('mtagbot plugin manager: temporary release could not be removed (' . get_class($error) . ')'); }
+    }
+}
+
+function mpm_upgrade(PDO $db, string $dir, array $row, array $manifest, string $raw, array $files): string
+{
     if ($row['state'] !== 'disabled') {
-        throw new MpmNotice('افزونه هنوز فعال است؛ پیش از به‌روزرسانی باید غیرفعال شود.');
+        throw new MpmNotice('افزونه هنوز فعال است؛ پیش از نصب نسخهٔ دیگر باید غیرفعال شود.');
     }
     if (mpm_owned_row($db, $row)['runtime'] !== null) {
-        throw new MpmNotice('افزونه غیرفعال است، اما پاک‌سازی اجرای قبلی از VPS تأیید نشده است؛ این نشانگر به‌تنهایی ثابت نمی‌کند اتاقی باز است. برای حفاظت از جلسه، به‌روزرسانی انجام نشد.');
+        throw new MpmNotice('نشانگر اجرای قبلی هنوز تأیید نشده است؛ برای حفاظت از جلسه نصب انجام نشد. ابتدا وضعیت بی‌کاری VPS را در مدیر بررسی کن.');
     }
     if (mpm_native_release($row)) mpm_require_classroom_idle($db, $row);
     $previous = mpm_previous_manifest_for_upgrade($dir, $row, $manifest);
-    if ($manifest['format'] !== $previous['format'] || ($manifest['settings'] !== $previous['settings']
-        && !in_array($row['version'], $manifest['preserve_settings_from'] ?? [], true))) {
+    $direction = version_compare($manifest['version'], $row['version']);
+    if ($manifest['format'] !== $previous['format']) {
+        throw new MpmNotice('قالب دادهٔ بسته با نصب فعلی سازگار نیست؛ تنظیمات و داده‌ها تغییر نکردند.');
+    }
+    if ($direction > 0 && $manifest['settings'] !== $previous['settings']
+        && !in_array($previous['version'], $manifest['preserve_settings_from'] ?? [], true)) {
         throw new MpmNotice('ساختار تنظیمات نسخهٔ جدید با نصب فعلی سازگار نیست؛ تنظیمات تغییر نکرد.');
     }
+    // Older approved versions are allowed. Their encrypted settings and JSON ledger remain in place;
+    // mpm_save_settings() retains keys unknown to the older manifest for a later roll-forward.
     $sha = hash('sha256', $raw);
-    $staged = mpm_relocate($dir, $row) . '/release-' . $sha;
-    // A retry may find an interrupted write of this exact reviewed release; never replace active files.
-    mpm_remove_tree($staged);
+    if ($direction === 0 && hash_equals($row['manifest_sha'], $sha)
+        && mpm_release_matches_package($dir, $row, $raw, $files)) {
+        return 'unchanged';
+    }
+    $swap = mpm_stage_release($dir, $row, $sha, $raw, $files);
     try {
-        mpm_write_package($staged, $raw, $files);
         if (!empty($manifest['store'])) mpm_prepare_store($db, $row);
-    } catch (Throwable $error) {
-        mpm_remove_tree($staged);
-        throw $error;
-    }
-    // Switch only after data migration and verification. Owner and existing attendance remain the same.
-    $db->beginTransaction();
-    try {
-        if (mpm_native_release(['slug'=>$row['slug'],'version'=>$manifest['version']]) && !mpm_native_release($row)) {
-            $values = mpm_settings($db, $dir, $row);
-            if ($values !== []) {
-                // Old bot preferences (especially the private Rubika pairing) are never transferred into a real school bot.
-                $keep = array_intersect_key($values, array_flip(['signal_url','api_key','api_secret','max_participants']));
-                if ($keep !== $values) mpm_write_settings($db, $dir, $row, $keep);
+        // Switch only after the package is fully staged. The owner and existing attendance stay the same.
+        $db->beginTransaction();
+        try {
+            if (mpm_native_release(['slug'=>$row['slug'],'version'=>$manifest['version']]) && !mpm_native_release($row)) {
+                $values = mpm_settings($db, $dir, $row);
+                if ($values !== []) {
+                    // Old bot preferences (especially the private Rubika pairing) are never transferred into a real school bot.
+                    $keep = array_intersect_key($values, array_flip(['signal_url','api_key','api_secret','max_participants']));
+                    if ($keep !== $values) mpm_write_settings($db, $dir, $row, $keep);
+                }
+                $store = mpm_check_store($db, $row);
+                mpm_query($db, "DELETE FROM `$store` WHERE bucket IN ('notify-pending','outbox','rubika-pair','rubika-code','rubika-link','rubika-offset','meta') AND (bucket<>'meta' OR item='watch')");
             }
-            $store = mpm_check_store($db, $row);
-            mpm_query($db, "DELETE FROM `$store` WHERE bucket IN ('notify-pending','outbox','rubika-pair','rubika-code','rubika-link','rubika-offset','meta') AND (bucket<>'meta' OR item='watch')");
+            if ($direction === 0 && hash_equals($row['manifest_sha'], $sha)) {
+                $current = mpm_query($db, 'SELECT 1 FROM ' . MPM_REGISTRY . " WHERE slug=? AND owner=? AND manifest_sha=? AND state='disabled'",
+                    [$row['slug'], $row['owner'], $row['manifest_sha']])->fetchColumn();
+                if ($current === false) throw new MpmNotice('نسخهٔ نصب‌شده هم‌زمان تغییر کرد؛ صفحه را تازه کن.');
+            } else {
+                $update = mpm_query($db, 'UPDATE ' . MPM_REGISTRY . " SET version=?,manifest_sha=? WHERE slug=? AND owner=? AND manifest_sha=? AND state='disabled'",
+                    [$manifest['version'], $sha, $row['slug'], $row['owner'], $row['manifest_sha']]);
+                if ($update->rowCount() !== 1) throw new MpmNotice('ثبت نسخه انجام نشد؛ صفحه را تازه کن و دوباره بررسی کن.');
+            }
+            $db->commit();
+        } catch (Throwable $error) {
+            if ($db->inTransaction()) $db->rollBack();
+            throw $error;
         }
-        $update = mpm_query($db, 'UPDATE ' . MPM_REGISTRY . " SET version=?,manifest_sha=? WHERE slug=? AND owner=? AND manifest_sha=? AND state='disabled'",
-            [$manifest['version'], $sha, $row['slug'], $row['owner'], $row['manifest_sha']]);
-        if ($update->rowCount() !== 1) throw new MpmNotice('به‌روزرسانی ثبت نشد؛ دوباره صفحه را باز کن.');
-        $db->commit();
     } catch (Throwable $error) {
-        if ($db->inTransaction()) $db->rollBack();
+        try { mpm_restore_staged_release($swap); }
+        catch (Throwable $restoreError) {
+            throw new MpmNotice('عملیات نسخه کامل نشد؛ نسخهٔ پشتیبان در پوشهٔ خصوصی باقی است و داده‌ها دست‌نخورده‌اند.', 0, $restoreError);
+        }
         throw $error;
     }
-
+    mpm_cleanup_staged_release($swap);
+    if ($direction < 0) return 'downgraded';
+    if ($direction === 0) {
+        return hash_equals($row['manifest_sha'], $sha) ? 'repaired' : 'reinstalled';
+    }
+    return 'upgraded';
 }
 
-// True for an in-place upgrade; false for a new disabled installation.
-function mpm_install(PDO $db, string $dir, string $zip): bool
+// True for an in-place replacement; false for a new disabled installation.
+function mpm_install(PDO $db, string $dir, string $zip, ?array &$result = null): bool
 {
+    $result = null;
     [$manifest, $raw, $files] = mpm_read_package($zip);
     $slug = $manifest['id'];
     if ($installed = mpm_row($db, $slug)) {
-        mpm_upgrade($db, $dir, $installed, $manifest, $raw, $files);
+        $result = ['type'=>mpm_upgrade($db, $dir, $installed, $manifest, $raw, $files),
+            'from'=>$installed['version'], 'to'=>$manifest['version']];
         return true;
     }
     $root = mpm_host_root();
@@ -520,6 +633,7 @@ function mpm_install(PDO $db, string $dir, string $zip): bool
         }
         throw $error;
     }
+    $result = ['type'=>'installed', 'from'=>null, 'to'=>$manifest['version']];
     return false;
 }
 
@@ -543,8 +657,12 @@ function mpm_previous_manifest_for_upgrade(string $dir, array $row, array $incom
         // manifest explicitly promises to preserve its settings. Never infer trust
         // from the version label alone, and never bypass path/ownership checks.
         $expected = MPM_CATALOG[$row['slug']][$row['version']] ?? null;
-        if (!is_string($expected) || !hash_equals($expected, $row['manifest_sha'])
-            || ($incoming['format'] ?? null) !== 1
+        $alternatePublished = $row['slug'] === 'school-classroom' && $row['version'] === '0.4.32'
+            && hash_equals('ff60381e1db0c306c40a549c530275807f15994c2fe3d51314fe1dc09e51dc85', $row['manifest_sha']);
+        if ((!is_string($expected) || !hash_equals($expected, $row['manifest_sha'])) && !$alternatePublished) {
+            throw $localError;
+        }
+        if (($incoming['format'] ?? null) !== 1
             || !in_array($row['version'], $incoming['preserve_settings_from'] ?? [], true)) {
             throw $localError;
         }
@@ -671,7 +789,10 @@ function mpm_media_modes(PDO $db, mixed $input, array $previous): array
 function mpm_save_settings(PDO $db, string $dir, array $row, array $manifest, array $input): void
 {
     $previous = mpm_settings($db, $dir, $row);
-    $settings = [];
+    $knownKeys = [];
+    foreach ($manifest['settings'] as $field) $knownKeys[$field['key']] = true;
+    // A rollback may hide newer controls; keep their encrypted values so rolling forward later is lossless.
+    $settings = array_diff_key($previous, $knownKeys);
     foreach ($manifest['settings'] as $field) {
         $key = $field['key'];
         if (in_array($field['type'], ['bell-hours','friday-test'], true)) {
@@ -726,36 +847,154 @@ function mpm_write_settings(PDO $db, string $dir, array $row, array $settings): 
     mpm_query($db, "UPDATE `$table` SET settings=? WHERE id=1 AND owner=?", [base64_encode($iv . $tag . $cipher), $row['owner']]);
 }
 
+function mpm_store_json_row(PDO $db, string $table, string $bucket, string $item): array
+{
+    $raw = mpm_query($db, "SELECT payload FROM `$table` WHERE bucket=? AND item=?", [$bucket, $item])->fetchColumn();
+    if ($raw === false || !is_string($raw)) return ['exists'=>false, 'value'=>null, 'raw'=>null];
+    try { $value = json_decode($raw, true, 32, JSON_THROW_ON_ERROR); }
+    catch (Throwable $error) { $value = null; }
+    return ['exists'=>true, 'value'=>is_array($value) ? $value : null, 'raw'=>$raw];
+}
+
+/**
+ * Inspect the owned classroom ledger rather than treating every index row as live work.
+ * Missing/corrupt pointers are repairable only after an explicit VPS-idle confirmation;
+ * actual lessons and recording jobs remain hard blockers.
+ */
+function mpm_classroom_idle_report(PDO $db, array $row): array
+{
+    if (!mpm_native_release($row)) throw new MpmNotice('برای این نسخه دفتر کلاس سازگار در دسترس نیست.');
+    $table = mpm_check_store($db, $row);
+    $busy = [];
+    $stale = [];
+    $activeLessonIds = [];
+    $recordingIds = [];
+    $activeRows = mpm_query($db, "SELECT item,payload FROM `$table` WHERE bucket='active' ORDER BY item")->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($activeRows as $index) {
+        $item = (string)$index['item'];
+        try { $pointer = json_decode((string)$index['payload'], true, 32, JSON_THROW_ON_ERROR); }
+        catch (Throwable $error) { $pointer = null; }
+        $lessonId = is_array($pointer) && is_string($pointer['id'] ?? null) ? $pointer['id'] : '';
+        $lesson = $lessonId === '' ? ['exists'=>false, 'value'=>null, 'raw'=>null]
+            : mpm_store_json_row($db, $table, 'lesson', $lessonId);
+        if (!$lesson['exists'] || $lesson['value'] === null) {
+            $stale[] = ['bucket'=>'active','item'=>$item,'payload'=>(string)$index['payload']];
+        } elseif (($lesson['value']['phase'] ?? null) === 'finished' && ($lesson['value']['room'] ?? null) === null) {
+            // cl_finish_lesson only writes this phase after the remote room is retired.
+            $stale[] = ['bucket'=>'active','item'=>$item,'payload'=>(string)$index['payload']];
+        } else {
+            $activeLessonIds[$lessonId] = true;
+            $busy[] = ['kind'=>'active','item'=>$item];
+        }
+    }
+    // A lesson record without its active index is still a possible live remote room.
+    foreach (mpm_query($db, "SELECT item,payload FROM `$table` WHERE bucket='lesson' ORDER BY item")->fetchAll(PDO::FETCH_ASSOC) as $lessonRow) {
+        $lessonId = (string)$lessonRow['item'];
+        try { $lesson = json_decode((string)$lessonRow['payload'], true, 32, JSON_THROW_ON_ERROR); }
+        catch (Throwable $error) { $lesson = null; }
+        if (!is_array($lesson)) {
+            $busy[] = ['kind'=>'lesson-unreadable','item'=>$lessonId];
+            continue;
+        }
+        $finished = ($lesson['phase'] ?? null) === 'finished' && ($lesson['room'] ?? null) === null;
+        if (!$finished && !isset($activeLessonIds[$lessonId])) $busy[] = ['kind'=>'lesson-unindexed','item'=>$lessonId];
+    }
+
+    $pendingRows = mpm_query($db, "SELECT item,payload FROM `$table` WHERE bucket='record-pending' ORDER BY item")->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($pendingRows as $index) {
+        $item = (string)$index['item'];
+        $job = mpm_store_json_row($db, $table, 'recording', $item);
+        $terminal = ['delivered','discarded','failed'];
+        if (!$job['exists'] || $job['value'] === null || ($job['value']['id'] ?? null) !== $item
+            || in_array($job['value']['state'] ?? null, $terminal, true)) {
+            $stale[] = ['bucket'=>'record-pending','item'=>$item,'payload'=>(string)$index['payload']];
+        } else {
+            $recordingIds[$item] = true;
+            $busy[] = ['kind'=>'record-pending','item'=>$item];
+        }
+    }
+
+    $slot = mpm_store_json_row($db, $table, 'record-slot', 'current');
+    if ($slot['exists']) {
+        $jobId = is_array($slot['value']) && is_string($slot['value']['id'] ?? null) ? $slot['value']['id'] : '';
+        $job = $jobId === '' ? ['exists'=>false,'value'=>null,'raw'=>null]
+            : mpm_store_json_row($db, $table, 'recording', $jobId);
+        $terminal = ['delivered','discarded','failed'];
+        if (!$job['exists'] || $job['value'] === null || ($job['value']['id'] ?? null) !== $jobId
+            || in_array($job['value']['state'] ?? null, $terminal, true)) {
+            $stale[] = ['bucket'=>'record-slot','item'=>'current','payload'=>$slot['raw']];
+        } else {
+            $recordingIds[$jobId] = true;
+            $busy[] = ['kind'=>'record-slot','item'=>'current'];
+        }
+    }
+    // Detect live/queued job rows even if an interrupted write lost both queue indexes.
+    foreach (mpm_query($db, "SELECT item,payload FROM `$table` WHERE bucket='recording' ORDER BY item")->fetchAll(PDO::FETCH_ASSOC) as $jobRow) {
+        $jobId = (string)$jobRow['item'];
+        try { $job = json_decode((string)$jobRow['payload'], true, 32, JSON_THROW_ON_ERROR); }
+        catch (Throwable $error) { $job = null; }
+        if (!is_array($job) || ($job['id'] ?? null) !== $jobId
+            || !in_array($job['state'] ?? null, ['delivered','discarded','failed'], true)) {
+            if (!isset($recordingIds[$jobId])) $busy[] = ['kind'=>'recording-unindexed','item'=>$jobId];
+        }
+    }
+
+    $host = mpm_query($db, "SELECT bucket,item FROM `$table` WHERE bucket IN ('host-pending','host-outbox') ORDER BY bucket,item")->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($host as $item) $busy[] = ['kind'=>(string)$item['bucket'],'item'=>(string)$item['item']];
+    return ['busy'=>$busy, 'stale'=>$stale];
+}
+
 function mpm_require_classroom_idle(PDO $db, array $row): void
 {
     // The exclusive manager lock prevents any classroom route from opening a
     // lesson or changing the queues between this check and the write.
-    $table = mpm_check_store($db, $row);
-    if (mpm_query($db, "SELECT 1 FROM `$table` WHERE bucket IN ('active','record-pending') OR (bucket='record-slot' AND item='current') LIMIT 1")->fetchColumn() !== false) {
-        throw new MpmNotice('زنگ باز یا ضبط در صف است. صبر کن تا زنگ، ساخت، ارسال و ثبت رسید تمام شود.');
+    $report = mpm_classroom_idle_report($db, $row);
+    foreach ($report['busy'] as $item) {
+        if (in_array($item['kind'], ['host-pending','host-outbox'], true)) {
+            throw new MpmNotice('اعلان حضور هنوز در صف است. تا تخلیهٔ صف با Cron هاست صبر کن؛ غیرفعال‌سازی معمولی نزن.');
+        }
     }
-    if (mpm_query($db, "SELECT 1 FROM `$table` WHERE bucket IN ('host-pending','host-outbox') LIMIT 1")->fetchColumn() !== false) {
-        throw new MpmNotice('اعلان حضور هنوز در صف است. تا تخلیهٔ صف با Cron هاست صبر کن؛ غیرفعال‌سازی معمولی نزن.');
+    if ($report['busy'] !== []) {
+        throw new MpmNotice('کلاس یا کار ضبط معتبر هنوز در دفتر کلاس ثبت است. ارتقا انجام نشد؛ وضعیت کلاس و ضبط را بررسی کن.');
+    }
+    if ($report['stale'] !== []) {
+        throw new MpmNotice('نشانگر یتیم یا پایان‌یافته در صف پیدا شد، نه کلاس/ضبط معتبر. هیچ داده‌ای تغییر نکرد؛ اگر VPS واقعاً بی‌کار است از «بازیابی امن دفتر کلاس» در همین صفحه استفاده کن.');
     }
 }
 
 function mpm_reconcile_idle_runtime(PDO $db, array $row, bool $operatorConfirmedVpsIdle): bool
 {
-    if ($row['state'] !== 'disabled') throw new MpmNotice('بازیابی نشانگر فقط برای افزونه‌ای که از قبل غیرفعال است مجاز است.');
-    $owned = mpm_owned_row($db, $row);
-    if ($owned['runtime'] === null) return false;
-    if (!$operatorConfirmedVpsIdle) throw new MpmNotice('پیش از بازیابی، تأیید کن که روی VPS هیچ کلاس یا ضبطی فعال نیست.');
-    if (!is_string($owned['runtime']) || $owned['runtime'] === '') throw new MpmNotice('نشانگر اجرای افزونه معتبر نیست؛ هیچ تغییری انجام نشد.');
-
-    // Require both the owned lesson/recording store to be idle and an explicit
-    // super-admin confirmation before clearing this conservative lifecycle marker.
-    mpm_require_classroom_idle($db, $row);
-    $table = mpm_data_table($row['slug']);
-    $update = mpm_query($db, "UPDATE `$table` SET runtime=NULL WHERE id=1 AND owner=? AND runtime=?",
-        [$row['owner'], $owned['runtime']]);
-    if ($update->rowCount() !== 1) throw new MpmNotice('نشانگر هم‌زمان تغییر کرد؛ صفحه را تازه کن و وضعیت را دوباره بررسی کن.');
-    error_log('mtagbot plugin manager: runtime marker reconciled after idle-store and operator VPS confirmation');
-    return true;
+    if ($row['state'] !== 'disabled') throw new MpmNotice('بازیابی فقط برای افزونه‌ای که از قبل غیرفعال است مجاز است.');
+    if (!$operatorConfirmedVpsIdle) throw new MpmNotice('پیش از بازیابی، تأیید کن که روی VPS هیچ کلاس، ضبط یا ارسال فعالی نیست.');
+    $db->beginTransaction();
+    try {
+        $owned = mpm_owned_row($db, $row);
+        if ($owned['runtime'] !== null && (!is_string($owned['runtime']) || $owned['runtime'] === '')) {
+            throw new MpmNotice('نشانگر اجرای افزونه معتبر نیست؛ هیچ تغییری انجام نشد.');
+        }
+        $report = mpm_classroom_idle_report($db, $row);
+        if ($report['busy'] !== []) throw new MpmNotice('هنوز کلاس، ضبط یا صف اعلان معتبر در دفتر کلاس وجود دارد؛ هیچ نشانگر یا داده‌ای تغییر نکرد.');
+        $table = mpm_store_table($row);
+        $changed = false;
+        foreach ($report['stale'] as $pointer) {
+            $delete = mpm_query($db, "DELETE FROM `$table` WHERE bucket=? AND item=? AND payload=?",
+                [$pointer['bucket'], $pointer['item'], $pointer['payload']]);
+            if ($delete->rowCount() !== 1) throw new MpmNotice('دفتر کلاس هم‌زمان تغییر کرد؛ هیچ تغییری ثبت نشد، صفحه را تازه کن.');
+            $changed = true;
+        }
+        if ($owned['runtime'] !== null) {
+            $update = mpm_query($db, 'UPDATE ' . mpm_data_table($row['slug']) . ' SET runtime=NULL WHERE id=1 AND owner=? AND runtime=?',
+                [$row['owner'], $owned['runtime']]);
+            if ($update->rowCount() !== 1) throw new MpmNotice('نشانگر هم‌زمان تغییر کرد؛ هیچ تغییری ثبت نشد.');
+            $changed = true;
+        }
+        $db->commit();
+        if ($changed) error_log('mtagbot plugin manager: stale classroom pointers reconciled after idle-store and operator VPS confirmation');
+        return $changed;
+    } catch (Throwable $error) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $error;
+    }
 }
 
 function mpm_vps_pair_supported(array $row, array $manifest): bool
@@ -799,6 +1038,29 @@ function mpm_apply_vps_pair(PDO $db, string $dir, array $row, array $manifest, s
     $link = mpm_parse_vps_pair($raw, mpm_site_base($origin), $origin);
     $old = mpm_settings($db, $dir, $row);
     $new = array_replace($old, $link);  // Only the four connection values; not recording consent or delivery switches.
+    if ($new === $old) return false;
+    mpm_write_settings($db, $dir, $row, $new);
+    return true;
+}
+
+function mpm_apply_vps_pair_recovery(PDO $db, string $dir, array $row, array $manifest, string $origin, string $raw,
+    bool $operatorConfirmedOldVpsIdle): bool
+{
+    if (!mpm_vps_pair_supported($row, $manifest)) throw new MpmNotice('برای اتصال خودکار کلاس ۰٫۴٫۲۴ یا نسخهٔ سازگار لازم است.');
+    if ($row['state'] !== 'disabled') throw new MpmNotice('جفت‌سازی بازیابی فقط برای افزونهٔ غیرفعال ممکن است.');
+    if (!$operatorConfirmedOldVpsIdle) throw new MpmNotice('پیش از جفت‌سازی دوباره، تأیید کن سرویس VPS قبلی هیچ کلاس یا ضبط فعالی ندارد.');
+    $owned = mpm_owned_row($db, $row);
+    if (!is_string($owned['runtime']) || $owned['runtime'] === '') {
+        throw new MpmNotice('نشانگر اجرای قبلی معتبر نیست؛ اتصال تغییر نکرد.');
+    }
+    $report = mpm_classroom_idle_report($db, $row);
+    $otherWork = array_filter($report['busy'], static fn(array $item): bool => ($item['kind'] ?? '') !== 'active');
+    if ($report['busy'] === [] || $otherWork !== []) {
+        throw new MpmNotice('این مسیر فقط برای اتاق‌های کلاسِ باقی‌مانده است؛ صف ضبط، اعلان یا کار دیگر مانع جفت‌سازی شد. هیچ داده‌ای تغییر نکرد.');
+    }
+    $link = mpm_parse_vps_pair($raw, mpm_site_base($origin), $origin);
+    $old = mpm_settings($db, $dir, $row);
+    $new = array_replace($old, $link); // Preserve all school settings, lesson data, and the runtime marker.
     if ($new === $old) return false;
     mpm_write_settings($db, $dir, $row, $new);
     return true;
@@ -859,9 +1121,34 @@ function mpm_prepare_store(PDO $db, array $row): void
     mpm_query($db, "INSERT INTO `$table` (bucket,item,payload) VALUES ('!owner','1',?)", [$row['owner']]);
 }
 
-function mpm_uninstall(PDO $db, string $dir, array $row, ?array $site = null): string
+function mpm_restore_pending_removal(PDO $db, string $dir, array $row, bool $operatorConfirmedKeep): void
 {
-    mpm_state($db, $row, 'removing'); // Stop all routes even if clean-up fails and needs a retry.
+    if (!$operatorConfirmedKeep) throw new MpmNotice('برای بازگرداندن حذف ناتمام، تأیید نگه‌داشتن افزونه و داده‌ها لازم است.');
+    if ($row['state'] !== 'removing' || !mpm_native_release($row)) {
+        throw new MpmNotice('فقط حذف ناتمامِ افزونهٔ کلاسِ یکپارچه قابل بازگردانی به حالت غیرفعال است.');
+    }
+    $manifest = mpm_manifest_for($dir, $row);
+    $table = mpm_data_table($row['slug']);
+    if (!mpm_table_exists($db, $table)) throw new MpmNotice('جدول دادهٔ افزونه پیدا نشد؛ هیچ وضعیتی تغییر نکرد.');
+    mpm_assert_table_owner($db, $table, $row);
+    if (!empty($manifest['store'])) {
+        $store = mpm_store_table($row);
+        if (!mpm_table_exists($db, $store)) throw new MpmNotice('دفتر کلاس پیدا نشد؛ هیچ وضعیتی تغییر نکرد.');
+        mpm_check_store($db, $row);
+    }
+    // This only reopens the manager's disabled-state recovery UI; no files, settings,
+    // classroom records, or runtime markers are deleted or reset.
+    mpm_state($db, $row, 'disabled');
+}
+
+function mpm_uninstall(PDO $db, string $dir, array $row, ?array $site = null, ?callable $deactivate = null): string
+{
+    $previousState = $row['state'];
+    // Always stop public routes first. If remote cleanup fails (or PHP is interrupted),
+    // leave a native classroom in a recoverable, disabled state rather than a stuck "removing" state.
+    $targetState = $previousState === 'installing' ? 'removing' : 'disabled';
+    mpm_state($db, $row, $targetState);
+    $row['state'] = $targetState;
     $table = mpm_data_table($row['slug']);
     $exists = mpm_table_exists($db, $table);
     $path = mpm_path($dir, $row);
@@ -869,8 +1156,24 @@ function mpm_uninstall(PDO $db, string $dir, array $row, ?array $site = null): s
     $store = mpm_store_table($row);
     if (mpm_table_exists($db, $store)) mpm_check_store($db, $row, true);
     else $store = null;
-    $warning = $exists && $site && $row['state'] !== 'installing' ? mpm_deactivate($db, $site, $dir, $row) : '';
-    if ($warning !== '' && mpm_native_release($row)) throw new MpmNotice('حذف متوقف شد تا اطلاعات لازم برای بستن اتاق‌ها از بین نرود.' . $warning);
+    $warning = $exists && $site && $previousState !== 'installing'
+        ? ($deactivate ? $deactivate($db, $site, $dir, $row) : mpm_deactivate($db, $site, $dir, $row)) : '';
+    if ($warning === '' && $exists && $site && $previousState !== 'installing' && mpm_native_release($row)) {
+        try {
+            if (mpm_owned_row($db, $row)['runtime'] !== null) {
+                $warning = ' نشانگر اجرای قبلی هنوز باقی است؛ حذف انجام نشد.';
+            }
+        } catch (Throwable $error) {
+            error_log('mtagbot plugin manager: runtime cleanup state could not be verified (' . get_class($error) . ')');
+            $warning = ' وضعیت بستن اتاق‌ها و نشانگر اجرا تأیید نشد؛ حذف انجام نشد.';
+        }
+    }
+    if ($warning !== '' && mpm_native_release($row)) {
+        // Keep files, tables, settings, and the runtime marker for a safe retry/re-pair.
+        mpm_state($db, $row, 'disabled');
+        throw new MpmNotice('حذف انجام نشد؛ افزونه در حالت غیرفعال ماند تا تنظیم اتصال یا وضعیت VPS بررسی شود. فایل‌ها و جدول‌های افزونه حذف نشدند.' . $warning);
+    }
+    mpm_state($db, $row, 'removing');
     mpm_remove_tree($path);
     [$current] = mpm_paths($dir, $row);
     if ($path === $current) @rmdir(dirname($current)); // Only remove an empty plugin container.
@@ -1207,8 +1510,17 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             if (($upload['error'] ?? -1) !== UPLOAD_ERR_OK || !is_string($temp) || !is_uploaded_file($temp)) {
                 throw new MpmNotice('ZIP دریافت نشد؛ محدودیت آپلود PHP را بررسی کن.');
             }
-            if (mpm_install($db, $dir, $temp)) return 'به‌روزرسانی شد؛ تنظیمات رسانه و داده‌ها حفظ شدند. افزونه فعلاً غیرفعال است.';
-            return 'نصب شد و هنوز غیرفعال است. تنظیمات را ذخیره و سپس فعال کن.';
+            $result = null;
+            $replacing = mpm_install($db, $dir, $temp, $result);
+            if (!$replacing) return 'نسخهٔ ' . ($result['to'] ?? '') . ' نصب شد و غیرفعال ماند. تنظیمات و داده‌ها حفظ شدند.';
+            $version = $result['to'] ?? '';
+            return match ($result['type'] ?? '') {
+                'unchanged' => 'همین نسخهٔ ' . $version . ' از قبل نصب و سالم است؛ فایل‌ها و داده‌ها تغییر نکردند.',
+                'repaired' => 'فایل‌های نسخهٔ ' . $version . ' از بستهٔ تأییدشده بازسازی شدند؛ داده‌ها حفظ شدند و افزونه غیرفعال ماند.',
+                'downgraded' => 'عقب‌گرد به نسخهٔ قدیمی‌تر ' . $version . ' انجام شد؛ تنظیمات و داده‌ها حفظ شدند و افزونه غیرفعال ماند.',
+                'reinstalled' => 'بستهٔ هم‌نسخهٔ ' . $version . ' جایگزین شد؛ تنظیمات و داده‌ها حفظ شدند و افزونه غیرفعال ماند.',
+                default => 'به نسخهٔ ' . $version . ' به‌روزرسانی شد؛ تنظیمات و داده‌ها حفظ شدند و افزونه غیرفعال ماند.',
+            };
         }
         $slug = $_POST['slug'] ?? null;
         $row = is_string($slug) ? mpm_row($db, $slug) : null;
@@ -1218,12 +1530,17 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             $warning = mpm_uninstall($db, $dir, $row, $site);
             return 'افزونه، فایل‌ها، تنظیمات و جدول اختصاصی آن حذف شدند.' . $warning;
         }
-        if (in_array($row['state'], ['installing', 'removing'], true)) throw new MpmNotice('برای این افزونه فقط حذف کامل مجاز است.');
+        if ($action === 'restore-removing') {
+            if (($_POST['confirm_keep'] ?? '') !== 'yes') throw new MpmNotice('برای لغو حذف ناتمام و حفظ افزونه تأیید لازم است.');
+            mpm_restore_pending_removal($db, $dir, $row, true);
+            return 'حذف ناتمام لغو شد؛ افزونه غیرفعال ماند. تنظیمات، کلاس‌ها، گزارش‌ها و نشانگر VPS دست‌نخورده‌اند. اکنون می‌توانی اتصال VPS را بررسی یا بازیابی کنی.';
+        }
+        if (in_array($row['state'], ['installing', 'removing'], true)) throw new MpmNotice('برای این افزونه فقط حذف کامل یا بازگردانی امنِ حذف ناتمام مجاز است.');
         if ($action === 'reconcile-runtime') {
-            $cleared = mpm_reconcile_idle_runtime($db, $row, ($_POST['confirm_vps_idle'] ?? null) === 'yes');
-            return $cleared
-                ? 'بی‌کاری دفتر کلاس تأیید شد و شما هم نبود جلسهٔ فعال در VPS را تأیید کردی؛ فقط نشانگر اجرای باقی‌مانده پاک شد. هیچ تنظیم یا سابقه‌ای حذف نشد. اکنون ZIP رسمیِ نسخهٔ جدیدتر را بارگذاری کن.'
-                : 'نشانگر اجرای قبلی از قبل پاک است؛ هیچ تغییری انجام نشد.';
+            $changed = mpm_reconcile_idle_runtime($db, $row, ($_POST['confirm_vps_idle'] ?? null) === 'yes');
+            return $changed
+                ? 'بی‌کاری دفتر کلاس و VPS تأیید شد. فقط نشانگرهای یتیم و/یا نشانگر اجرای باقی‌مانده پاک شدند؛ تنظیمات، زنگ‌ها، گزارش‌ها و سابقهٔ ضبط حفظ شدند. اکنون ZIP رسمی نسخهٔ بعدی را بارگذاری کن.'
+                : 'نشانگر اجرای قبلی و اشاره‌گر صف یتیم وجود نداشت؛ هیچ تغییری انجام نشد.';
         }
         if ($action === 'disable' || $action === 'prepare-update') {
             if ($action === 'prepare-update') {
@@ -1234,6 +1551,19 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             return 'غیرفعال شد؛ داده‌ها و فایل‌ها حفظ شدند.' . mpm_deactivate($db, $site, $dir, $row);
         }
         $manifest = mpm_manifest_for($dir, $row);
+        if ($action === 'pair-vps-recovery') {
+            if (($_POST['confirm_old_vps_idle'] ?? null) !== 'yes') throw new MpmNotice('پیش از جفت‌سازی دوباره، بی‌کاری VPS قبلی را تأیید کن.');
+            $upload = $_FILES['vps_pair'] ?? [];
+            $temp = $upload['tmp_name'] ?? null;
+            if (($upload['error'] ?? -1) !== UPLOAD_ERR_OK || !is_string($temp) || !is_uploaded_file($temp)) {
+                throw new MpmNotice('فایل اتصال خصوصی دریافت نشد.');
+            }
+            $raw = @file_get_contents($temp, false, null, 0, MPM_VPS_PAIR_LIMIT + 1);
+            if (!is_string($raw)) throw new MpmNotice('فایل اتصال قابل خواندن نیست.');
+            $changed = mpm_apply_vps_pair_recovery($db, $dir, $row, $manifest, $site['origin'], $raw, true);
+            return ($changed ? 'اتصال خصوصی VPS جدید ذخیره شد. ' : 'همین اتصال از قبل ذخیره شده بود. ')
+                . 'افزونه غیرفعال است؛ نشانگر اجرا و سوابق کلاس تغییر نکردند. اکنون «تلاش دوباره برای بستن اتاق VPS» را بزن. تنظیمات مدرسه و سابقهٔ ضبط حفظ شدند.';
+        }
         if ($action === 'pair-vps') {
             if (($_POST['confirm_vps'] ?? null) !== 'yes') throw new MpmNotice('تغییر اتصال به VPS جدید را تأیید کن.');
             $upload = $_FILES['vps_pair'] ?? [];
@@ -1291,7 +1621,8 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
         if ($action === 'enable') {
             if ($row['state'] !== 'disabled') throw new MpmNotice('افزونه فعال است.');
             if (!mpm_native_release($row)) throw new MpmNotice('برای فعال‌سازی در این سایت ابتدا ZIP نسخهٔ یکپارچهٔ کلاس را نصب کن.');
-            if (mpm_owned_row($db, $row)['runtime'] !== null) throw new MpmNotice('اتاق قبلی هنوز بسته نشده است؛ ابتدا دوباره بستن اتاق را امتحان کن.');
+            if (mpm_owned_row($db, $row)['runtime'] !== null) throw new MpmNotice('اتاق قبلی هنوز بسته نشده است؛ ابتدا وضعیت VPS را بررسی کن.');
+            mpm_require_classroom_idle($db, $row);
             $values = mpm_settings($db, $dir, $row);
             if (empty($values['signal_url']) || empty($values['api_key']) || empty($values['api_secret'])) throw new MpmNotice('ابتدا تنظیمات رسانه را ذخیره کن.');
             foreach ($manifest['files'] as $name => $hash) mpm_verified_file($dir, $row, $manifest, $name);
@@ -1434,7 +1765,9 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
     }
     echo '<section class="card mb-3"><h2>نصب یا به‌روزرسانی از ZIP</h2><form method="post" action="' . $action . '" enctype="multipart/form-data">';
     mpm_hidden($csrf, 'install');
-    echo '<label>بستهٔ تأییدشده (حداکثر ۴ مگابایت) <input type="file" name="package" accept=".zip,application/zip" required></label><button class="btn btn-primary" type="submit">نصب یا به‌روزرسانی</button></form></section>';
+    echo '<label>بستهٔ تأییدشده (حداکثر ۴ مگابایت) <input type="file" name="package" accept=".zip,application/zip" required></label>'
+        . '<p class="text-muted">نسخهٔ برابر یا قدیمی‌تر هم نصب می‌شود. فقط ZIP تأییدشده پذیرفته می‌شود؛ افزونه باید غیرفعال باشد و کلاس/ضبط فعال یا نشانگر runtime مانع نصب است. داده‌های دفتر پاک نمی‌شوند.</p>'
+        . '<button class="btn btn-primary" type="submit">نصب یا به‌روزرسانی</button></form></section>';
     $dir = mpm_private_dir($site['private_dir']);
     $rows = mpm_query($db, 'SELECT * FROM ' . MPM_REGISTRY . ' ORDER BY slug')->fetchAll(PDO::FETCH_ASSOC);
     $labels = ['enabled' => 'فعال', 'disabled' => 'غیرفعال', 'installing' => 'نصب ناتمام', 'removing' => 'حذف در انتظار تکمیل'];
@@ -1449,6 +1782,8 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
         $manifestError = null;
         $settingsError = null;
         $runtimeError = null;
+        $idleReport = null;
+        $idleReportError = null;
         $pending = in_array($row['state'], ['installing', 'removing'], true);
         if (!$pending) {
             try { $manifest = mpm_manifest_for($dir, $row); }
@@ -1469,14 +1804,42 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
                 error_log('mtagbot plugin manager: runtime marker could not be read (' . get_class($error) . ')');
                 $runtimeError = 'وضعیت اجرای افزونه از پایگاه داده خوانده نشد.';
             }
+            if ($row['state'] === 'disabled' && mpm_native_release($row)) {
+                try { $idleReport = mpm_classroom_idle_report($db, $row); }
+                catch (MpmNotice $error) { $idleReportError = $error->getMessage(); }
+                catch (Throwable $error) {
+                    error_log('mtagbot plugin manager: classroom idle report failed (' . get_class($error) . ')');
+                    $idleReportError = 'دفتر کلاس برای بررسی امن خوانده نشد.';
+                }
+            }
         }
         $settingsReadable = $settingsError === null;
         echo '<section class="card mb-3"><h2>' . mpm_html($manifest['title'] ?? $slug) . '</h2><p>نسخهٔ ' . mpm_html($row['version']) . ' · ' . mpm_html($labels[$row['state']] ?? 'نامعتبر') . '</p>';
-        if ($manifestError !== null) echo '<p role="alert">فایل‌های نسخهٔ نصب‌شده تأیید نشدند: ' . mpm_html($manifestError) . '</p>';
-        if ($settingsError !== null) echo '<p role="alert">تنظیمات نسخهٔ نصب‌شده خوانده نشد: ' . mpm_html($settingsError) . ' هیچ تنظیمی را حذف یا بازنویسی نکن.</p>';
-        if ($runtimeError !== null) echo '<p role="alert">وضعیت اجرای قبلی خوانده نشد: ' . mpm_html($runtimeError) . '</p>';
+        if ($row['state'] === 'removing' && mpm_native_release($row)) {
+            echo '<form class="mb-3" method="post" action="' . $action . '"><fieldset>'
+                . '<legend>بازیابی حذف ناتمام</legend>'
+                . '<p>این گزینه فقط پس از تأیید مالکیت فایل‌ها و جدول‌ها، وضعیت را به «غیرفعال» برمی‌گرداند تا تنظیم VPS بازیابی شود. هیچ فایل، تنظیم، سابقه، جدول یا نشانگر اجرایی پاک نمی‌شود؛ افزونه همچنان غیرفعال می‌ماند.</p>'
+                . '<label><input required type="checkbox" name="confirm_keep" value="yes"> می‌خواهم حذف ناتمام را لغو و افزونه و داده‌هایش را نگه دارم.</label>'
+                . '<button class="btn btn-primary" type="submit">لغو حذف و بازگردانی حالت غیرفعال</button></fieldset>';
+            mpm_hidden($csrf, 'restore-removing', $slug);
+            echo '</form>';
+        }
+        if ($manifestError !== null) echo '<p role="alert">فهرست افزونه روی هاست تأیید نشد: ' . mpm_html($manifestError) . ' فایل‌ها را حذف نکن.</p>';
+        if ($settingsError !== null) echo '<p role="alert">تنظیمات افزونه خوانده نشد: ' . mpm_html($settingsError) . ' هیچ تنظیمی را حذف یا بازنویسی نکن.</p>';
+        if ($runtimeError !== null) echo '<p role="alert">نشانگر اجرای قبلی خوانده نشد: ' . mpm_html($runtimeError) . '</p>';
+        if ($idleReportError !== null) echo '<p role="alert">وضعیت بی‌کاری دفتر کلاس تأیید نشد: ' . mpm_html($idleReportError) . '</p>';
         $compatible = mpm_native_release($row);
-        if ($manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null) {
+        $recoveryPairAllowed = $manifest && $settingsReadable && $compatible && $row['state'] === 'disabled'
+            && is_string($runtime) && $runtime !== '' && $idleReport !== null && $idleReport['busy'] !== []
+            && array_filter($idleReport['busy'], static fn(array $item): bool => ($item['kind'] ?? '') !== 'active') === [];
+        if ($idleReport !== null && $idleReport['busy'] !== []) {
+            echo '<p role="alert">دفتر مالکِ کلاس هنوز ' . count($idleReport['busy']) . ' مورد کلاس/ضبط یا صف معتبر نشان می‌دهد. به‌روزرسانی و فعال‌سازی بسته است؛ از این صفحه نشانگرهای معتبر پاک نمی‌شوند.</p>';
+        }
+        if ($idleReport !== null && $idleReport['stale'] !== []) {
+            echo '<p>در دفتر کلاس ' . count($idleReport['stale']) . ' اشاره‌گر یتیم یا متعلق به کار پایان‌یافته پیدا شد؛ این با زنگ/ضبط معتبر یکی نیست. تنظیمات و سابقه حفظ شده‌اند.</p>';
+        }
+        if ($manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null
+            && $idleReport !== null && $idleReport['busy'] === [] && $idleReport['stale'] === []) {
             if (mpm_vps_pair_supported($row, $manifest)) {
                 echo '<form class="mb-3" method="post" enctype="multipart/form-data" action="' . $action . '">';
                 mpm_hidden($csrf, 'pair-vps', $slug);
@@ -1486,6 +1849,20 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
                     . '<label><input type="checkbox" name="confirm_vps" value="yes" required> می‌خواهم اتصال رسانه و ضبط به همین VPS تغییر کند.</label>'
                     . '<button class="btn btn-primary" type="submit">ذخیرهٔ اتصال VPS</button></fieldset></form>';
             }
+        }
+        if ($recoveryPairAllowed && mpm_vps_pair_supported($row, $manifest)) {
+            echo '<form class="mb-3" method="post" enctype="multipart/form-data" action="' . $action . '"><fieldset>'
+                . '<legend>جفت‌سازی بازیابی برای VPS جدید</legend>'
+                . '<p>دفتر فقط اتاق‌های کلاسِ باقی‌مانده نشان می‌دهد و نشانگر اجرای قبلی هنوز وجود دارد. فایل خصوصی '
+                . '<bdi>Baci-VPS-pairing.json</bdi> اتصال رسانه را عوض می‌کند؛ هیچ نشانگر، کلاس، گزارش یا سابقهٔ ضبط پاک نمی‌شود. پس از جفت‌سازی، «تلاش دوباره برای بستن اتاق VPS» را بزن تا بسته‌شدن اتاق‌ها با اتصال جدید تأیید شود.</p>'
+                . '<label>فایل اتصال VPS جدید <input type="file" name="vps_pair" accept=".json,application/json" required></label>'
+                . '<label><input required type="checkbox" name="confirm_old_vps_idle" value="yes"> تأیید می‌کنم VPS قبلی هیچ جلسه یا ضبط فعالی ندارد و سرویس رسانهٔ قبلی متوقف/بی‌کار است.</label>'
+                . '<button class="btn btn-primary" type="submit">ذخیرهٔ اتصال جدید، بدون پاک‌کردن داده‌ها</button></fieldset>';
+            mpm_hidden($csrf, 'pair-vps-recovery', $slug);
+            echo '</form>';
+        }
+        if ($manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null
+            && $idleReport !== null && $idleReport['busy'] === [] && $idleReport['stale'] === []) {
             echo '<form class="mb-3" method="post" action="' . $action . '">';
             mpm_hidden($csrf, 'settings', $slug);
             $group = null;
@@ -1552,38 +1929,42 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
                 . mpm_html($siteBase . '/plugins/school-plugins.php?plugin=school-classroom&route=events') . '</code></p>';
             echo '<p class="text-muted">اعلان‌ها فقط به حساب‌های خصوصیِ متصل در ربات فعال همین سایت می‌رسند. برای آزمایش روی نسخهٔ کپی‌شده، آن‌ها را خاموش نگه دار.</p>';
         }
+        $canReconcile = $idleReport !== null && $idleReport['busy'] === []
+            && ($idleReport['stale'] !== [] || $runtime !== null);
+        if ($canReconcile) {
+            echo '<form class="mb-3" method="post" action="' . $action . '"><fieldset>'
+                . '<legend>بازیابی امن دفتر کلاس</legend>'
+                . '<p>مدیر فقط اشاره‌گرهای فاقد کار معتبر/پایان‌یافته را با تطبیق مقدار فعلی پاک می‌کند و نشانگر اجرا را تنها با تأیید تو پاک می‌کند. هیچ تنظیم، گزارش، سابقهٔ ضبط یا دادهٔ کلاس حذف نمی‌شود. اگر ضبط یا جلسه‌ای ممکن است هنوز روی VPS در حال اجرا باشد، ادامه نده.</p>'
+                . '<label><input required type="checkbox" name="confirm_vps_idle" value="yes"> بررسی کرده‌ام: اکنون هیچ کلاس، ضبط یا ارسال فعالی روی VPS نیست.</label>'
+                . '<button class="btn btn-primary" type="submit">بررسی دوباره و بازیابی نشانگرهای یتیم</button></fieldset>';
+            mpm_hidden($csrf, 'reconcile-runtime', $slug);
+            echo '</form>';
+        }
         if ($manifest || $row['state'] === 'enabled') {
             $enabled = $row['state'] === 'enabled';
-            $retryRoom = !$enabled && $runtime !== null && $settingsReadable && $manifest !== null;
-            $canEnable = !$enabled && $compatible && $runtime === null && $settingsReadable && $manifest !== null;
+            $retryRoom = !$enabled && $runtime !== null && !$canReconcile;
+            $canEnable = !$enabled && $compatible && $runtime === null && $settingsReadable
+                && $idleReport !== null && $idleReport['busy'] === [] && $idleReport['stale'] === [];
             if ($enabled || $retryRoom || $canEnable) {
                 echo '<form class="mb-3" method="post" action="' . $action . '">';
                 mpm_hidden($csrf, ($enabled || $retryRoom) ? 'disable' : 'enable', $slug);
-                echo '<button class="btn btn-primary" type="submit">' . ($enabled ? 'غیرفعال‌سازی (حفظ داده)' : ($retryRoom ? 'تلاش دوباره برای تأیید پاک‌سازی VPS' : 'فعال‌سازی')) . '</button></form>';
+                echo '<button class="btn btn-primary" type="submit">' . ($enabled ? 'غیرفعال‌سازی (حفظ داده)' : ($retryRoom ? 'تلاش دوباره برای بستن اتاق VPS' : 'فعال‌سازی')) . '</button></form>';
             }
             if ($enabled && $compatible && $settingsReadable) {
                 echo '<form class="mb-3" method="post" action="' . $action . '">';
                 mpm_hidden($csrf, 'prepare-update', $slug);
                 echo '<button class="btn btn-primary" type="submit">آماده‌سازی ارتقا (حفظ داده و کنترل صف)</button></form>';
             }
-            if ($enabled && $manifest && isset($manifest['routes']['recording'])) {
+            if ($enabled && isset($manifest['routes']['recording'])) {
                 echo '<p><a target="_top" href="plugins/school-plugins.php?plugin=school-classroom&amp;view=recordings">گروه‌های پیام‌رسان و ضبط کلاس</a></p>'
                     . '<p>نشانی سرویس ضبط VPS: <code dir="ltr" style="overflow-wrap:anywhere">'
                     . mpm_html($siteBase . '/plugins/school-plugins.php?plugin=school-classroom&route=recording') . '</code></p>';
             }
-            if ($enabled && $compatible && $manifest) echo '<p><a target="_top" href="plugins/school-plugins.php?plugin=' . rawurlencode($slug) . '">بازکردن افزونه</a></p>';
+            if ($enabled && $compatible) echo '<p><a target="_top" href="plugins/school-plugins.php?plugin=' . rawurlencode($slug) . '">بازکردن افزونه</a></p>';
         }
-        if (!$pending && $row['state'] === 'disabled' && $runtime !== null
-            && ($manifestError !== null || $settingsError !== null)) {
-            echo '<form class="mb-3" method="post" action="' . $action . '"><fieldset>'
-                . '<legend>بازیابی امن نشانگر اجرای قبلی</legend>'
-                . '<p>افزونه از قبل غیرفعال است، اما نشانگر اجرای قبلی باقی مانده. به‌دلیل خوانده‌نشدن فایل یا تنظیمات، تلاش عادی برای پاک‌سازی در دسترس نیست. مدیر ابتدا بررسی می‌کند که دفتر کلاس و صف‌های ضبط/اعلان خالی باشند. این اقدام خودش به VPS فرمان بستن اتاق نمی‌فرستد؛ فقط اگر خودت نیز روی VPS تأیید کرده‌ای هیچ کلاس یا ضبطی فعال نیست، ادامه بده. اگر مطمئن نیستی، ادامه نده.</p>'
-                . '<label><input required type="checkbox" name="confirm_vps_idle" value="yes"> تأیید می‌کنم اکنون هیچ جلسهٔ کلاس یا ضبط فعالی روی VPS نداریم.</label>'
-                . '<button class="btn btn-primary" type="submit">بررسی بی‌کاری و پاک‌کردن نشانگر باقی‌مانده</button></fieldset>';
-            mpm_hidden($csrf, 'reconcile-runtime', $slug);
-            echo '</form>';
+        if (!$pending && ($manifest === null || !$settingsReadable)) {
+            echo '<p>فایل‌ها یا تنظیمات قابل خواندن نیستند. حذف کامل در دسترس است؛ چیزی را حذف نکن مگر اینکه قصد حذف دائمی کل افزونه و داده‌هایش را داشته باشی.</p>';
         }
-        if (!$manifest && !$pending && $manifestError === null) echo '<p>فهرست افزونه خوانده نشد؛ فایل‌ها و تنظیمات را حذف نکن.</p>';
         echo '<form class="mt-3" method="post" action="' . $action . '">';
         mpm_hidden($csrf, 'remove', $slug);
         echo '<label><input required type="checkbox" name="confirm_delete" value="yes"> حذف دائمی فایل‌ها و داده‌های همین افزونه را تأیید می‌کنم.</label><button class="btn btn-primary" type="submit">حذف کامل افزونه</button></form></section>';

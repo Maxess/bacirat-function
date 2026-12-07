@@ -131,7 +131,7 @@ try {
     }
 
     expect(!mpm_install($db, $dir, $package), 'new install is not an upgrade');
-    denied(fn()=>mpm_install($db, $dir, $package));
+    expect(mpm_install($db, $dir, $package), 'reinstalling the identical trusted package is an idempotent no-op');
     $row = mpm_row($db, $slug); $path = mpm_path($dir, $row);
     expect($path === $dir . '/plugins/school-classroom/' . $row['owner'] && $row['state'] === 'disabled' && is_file($path . '/index.php'), 'new install has a dedicated private folder');
     expect(scandir($root . '/plugins') === ['.', '..', 'school-plugins.php'] && !file_exists($root . '/school-plugins.php'), 'no plugin payload or root gateway in the document tree');
@@ -195,15 +195,18 @@ try {
     expect(mpm_release_dir($dir, $row) === $staging && mpm_manifest_for($dir, $row) === $newManifest, 'staged release verified after retry');
     expect($db->query("SELECT settings FROM `$table`")->fetchColumn() === $stored && mpm_settings($db, $dir, $row) === $previous, 'upgrade keeps settings ciphertext and contents byte-for-byte');
     expect($menus() === $managerMenus && $normal() === $before, 'upgrade does not edit host panels or school records');
-    denied(fn()=>mpm_install($db, $dir, $upgrade));
-    denied(fn()=>mpm_install($db, $dir, $package));
+    expect(mpm_install($db, $dir, $upgrade), 'reinstalling the exact upgraded release is idempotent');
+    expect(mpm_install($db, $dir, $package), 'the explicitly approved older package can be used for rollback');
+    $row = mpm_row($db, $slug);
+    expect($row['version'] === '0.2.0' && $row['state'] === 'disabled' && $row['owner'] === $oldRow['owner'],
+        'rollback changes only the trusted release pointer and preserves ownership');
     denied(fn()=>mpm_dispatch($db, $site, $slug, 'page'));
     http_response_code(200);
     denied(fn()=>submit($db, $site, 'enable')); // Older version needs the native upgrade.
     $store = mpm_store_table($row);
     $db->exec("CREATE TABLE `$store` (bucket VARCHAR(80),item VARCHAR(100),payload TEXT)");
     denied(fn()=>mpm_install($db, $dir, $scheduled));
-    expect(mpm_row($db, $slug)['version'] === '0.2.3' && mpm_table_exists($db, $store), 'in-place upgrade will not claim an unrelated table');
+    expect(mpm_row($db, $slug)['version'] === '0.2.0' && mpm_table_exists($db, $store), 'in-place upgrade will not claim an unrelated table after rollback');
     $db->exec("DROP TABLE `$store`");
     expect(mpm_install($db, $dir, $scheduled), 'reviewed scheduled upgrade');
     $row = mpm_row($db, $slug);
@@ -737,7 +740,7 @@ try {
     submit($db,$site,'prepare-update');
     expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.32.zip'), 'upgrade the .31 site');
     $row = mpm_row($db,$slug);
-    expect(MPM_VERSION === '0.1.41' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
+    expect(MPM_VERSION === '0.1.45' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
         && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup
@@ -751,36 +754,41 @@ try {
     file_put_contents($keyFile, 'unreadable');
     ob_start(); mpm_render_settings($db,$site,'fixture',''); $settingsErrorUi = ob_get_clean();
     expect(str_contains($settingsErrorUi,'کلید خصوصی تنظیمات مدیر افزونه‌ها در دسترس نیست')
-        && str_contains($settingsErrorUi,'بازیابی امن نشانگر اجرای قبلی')
+        && str_contains($settingsErrorUi,'بازیابی امن دفتر کلاس')
         && !str_contains($settingsErrorUi,'name="action" value="settings"'),
         'unreadable encryption key is diagnosed without rendering a destructive empty settings form');
     file_put_contents($manifestFile, '{}'); // Simulate the state shown when installed files cannot be verified.
     $blockedMessage = '';
     try { mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.33.zip'); }
     catch (MpmNotice $error) { $blockedMessage = $error->getMessage(); }
-    expect(str_contains($blockedMessage,'پاک‌سازی اجرای قبلی') && !str_contains($blockedMessage,'غیرفعال شود'),
+    expect(str_contains($blockedMessage,'نشانگر اجرای قبلی هنوز تأیید نشده است') && !str_contains($blockedMessage,'غیرفعال شود'),
         'an already-disabled plugin reports an unconfirmed cleanup marker instead of asking to disable again');
     ob_start(); mpm_render_settings($db,$site,'fixture',''); $recoveryUi = ob_get_clean();
-    expect(str_contains($recoveryUi,'فهرست افزونه روی هاست موجود یا معتبر نیست')
-        && str_contains($recoveryUi,'بازیابی امن نشانگر اجرای قبلی')
+    expect(str_contains($recoveryUi,'فهرست افزونه روی هاست تأیید نشد')
+        && str_contains($recoveryUi,'بازیابی امن دفتر کلاس')
         && str_contains($recoveryUi,'name="action" value="reconcile-runtime"')
         && str_contains($recoveryUi,'name="confirm_vps_idle" value="yes"'),
         'the manager identifies the unreadable release and offers only an explicit, guarded recovery path');
-    mpm_query($db, "INSERT INTO `$store` (bucket,item,payload) VALUES ('active','22','{}')");
+    $liveLessonId = 'test-live-lesson';
+    mpm_query($db, "INSERT INTO `$store` (bucket,item,payload) VALUES ('lesson',?,?)",
+        [$liveLessonId, json_encode(['id'=>$liveLessonId,'phase'=>'live','room'=>'test-room'])]);
+    mpm_query($db, "INSERT INTO `$store` (bucket,item,payload) VALUES ('active','22',?)",
+        [json_encode(['id'=>$liveLessonId])]);
     denied(fn()=>submit($db,$site,'reconcile-runtime',['confirm_vps_idle'=>'yes']));
     expect(mpm_owned_row($db,$row)['runtime'] === 'scheduled-v2', 'an active lesson blocks stale-marker recovery');
     mpm_query($db, "DELETE FROM `$store` WHERE bucket='active' AND item='22'");
     denied(fn()=>submit($db,$site,'reconcile-runtime'));
     expect(mpm_owned_row($db,$row)['runtime'] === 'scheduled-v2', 'stale-marker recovery requires an explicit VPS-idle confirmation');
+    mpm_query($db, "DELETE FROM `$store` WHERE bucket='lesson' AND item=?", [$liveLessonId]);
     $recoveryNotice = submit($db,$site,'reconcile-runtime',['confirm_vps_idle'=>'yes']);
-    expect(mpm_owned_row($db,$row)['runtime'] === null && str_contains($recoveryNotice,'هیچ تنظیم یا سابقه‌ای حذف نشد'),
+    expect(mpm_owned_row($db,$row)['runtime'] === null && str_contains($recoveryNotice,'تنظیمات، زنگ‌ها، گزارش‌ها و سابقهٔ ضبط حفظ شدند'),
         'explicit VPS-idle confirmation plus an empty owned store clears only the runtime marker');
     $row = mpm_row($db,$slug);
     $trustedManifestSha = $row['manifest_sha'];
     mpm_query($db, 'UPDATE ' . MPM_REGISTRY . ' SET manifest_sha=? WHERE slug=?', [str_repeat('0',64), $slug]);
     denied(fn()=>mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.33.zip'));
     mpm_query($db, 'UPDATE ' . MPM_REGISTRY . ' SET manifest_sha=? WHERE slug=?', [$trustedManifestSha, $slug]);
-    expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.33.zip'), 'the .41 manager repairs a corrupt local .32 manifest only from a trusted registry identity and compatible ZIP');
+    expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.33.zip'), 'the .45 manager repairs a corrupt local .32 manifest only from a trusted registry identity and compatible ZIP');
     file_put_contents($keyFile, $validKey);
     $row = mpm_row($db,$slug);
     expect($row['version'] === '0.4.33' && $row['state'] === 'disabled'
@@ -788,7 +796,17 @@ try {
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='recording' AND item=?",[$historicId])->fetchColumn() === $historicRecording,
-        'version-only republish preserves encrypted settings, private ownership, and all history');
+        'the .33 release preserves encrypted settings, private ownership, and all history');
+    submit($db,$site,'enable');
+    submit($db,$site,'prepare-update');
+    expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.34.zip'), 'the current manager accepts the exact pinned .34 waiting-room release');
+    $row = mpm_row($db,$slug);
+    expect($row['version'] === '0.4.34' && $row['state'] === 'disabled'
+        && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
+        && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
+        && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup
+        && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='recording' AND item=?",[$historicId])->fetchColumn() === $historicRecording,
+        'the .34 user-interface release preserves encrypted settings, private ownership, and all history');
     mpm_write_settings($db,$dir,$row,$savedAttendance);
     unset($GLOBALS['MPM_CLI_SITE_PATH']);
     if ($previousScript === null) unset($_SERVER['SCRIPT_NAME']); else $_SERVER['SCRIPT_NAME'] = $previousScript;
@@ -992,7 +1010,7 @@ try {
     // If a table at the expected name is no longer ours, block routes but do not touch it.
     mpm_query($db, "UPDATE `$table` SET owner='not-ours' WHERE id=1");
     denied(fn()=>submit($db, $site, 'remove', ['confirm_delete'=>'yes']));
-    expect(mpm_row($db, $slug)['state'] === 'removing' && mpm_table_exists($db, $table), 'unowned table stays intact; plugin inaccessible');
+    expect(mpm_row($db, $slug)['state'] === 'disabled' && mpm_table_exists($db, $table), 'unowned table stays intact and the manager leaves the plugin disabled for recovery');
     mpm_query($db, "UPDATE `$table` SET owner=? WHERE id=1", [$row['owner']]);
     file_put_contents($work . '/outside.txt', 'do not delete');
     if (function_exists('symlink')) @symlink($work . '/outside.txt', $path . '/outside-link');

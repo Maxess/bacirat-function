@@ -54,80 +54,98 @@
     const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
     const entryDeviceNames = {microphone:'میکروفون',camera:'دوربین'};
     const issueLabels = {
-        'BROWSER-RTC':'مرورگر با کلاس سازگار نیست',
+        'BROWSER-RTC':'این مرورگر با کلاس سازگار نیست',
         'SCHOOL-SESSION':'نشست مدرسه منقضی شده است',
-        'SCHOOL-ACCESS':'این کلاس برای این حساب در دسترس نیست',
-        'SCHOOL-SLOT':'این زنگ اکنون در دسترس نیست',
-        'RTC-AUTH':'ورود به سرور رسانه پذیرفته نشد',
-        'RTC-REFUSED':'ورود به سرور رسانه رد شد',
-        'DUPLICATE_IDENTITY':'این حساب از دستگاه دیگری وارد شده است',
-        'MEDIA-ASSETS':'اجزای اتصال کلاس بارگیری نشدند',
-        'SCHOOL-MEDIA':'در حال بازیابی ارتباط کلاس',
-        'ENTRY-CONFIRM':'در حال تأیید ورود به کلاس',
+        'SCHOOL-ACCESS':'دسترسی به کلاس تأیید نشد',
+        'SCHOOL-SLOT':'این کلاس اکنون در دسترس نیست',
+        'RTC-AUTH':'ورود به کلاس پذیرفته نشد',
+        'RTC-REFUSED':'ورود به کلاس پذیرفته نشد',
+        'DUPLICATE_IDENTITY':'این حساب در دستگاه دیگری باز است',
+        'MEDIA-ASSETS':'مرورگر نتوانست کلاس را باز کند',
     };
-    function setEntryDevice(device, state) {
+    const permissionDenied = error => ['NotAllowedError','PermissionDeniedError','SecurityError'].includes(error?.name);
+    function safeDeviceName(value) {
+        return typeof value === 'string' ? value.trim().replace(/\s+/g,' ').slice(0,100) : '';
+    }
+    function deviceTrack(stream, device) {
+        const getter = device === 'microphone' ? 'getAudioTracks' : 'getVideoTracks';
+        try { return typeof stream?.[getter] === 'function' ? stream[getter]().find(track => track && track.readyState !== 'ended') || null : null; }
+        catch (_) { return null; }
+    }
+    async function deviceName(device, track) {
+        const label = safeDeviceName(track?.label);
+        if (label) return label;
+        let id = '';
+        try { id = track?.getSettings?.().deviceId || ''; } catch (_) { /* The track label may still be available. */ }
+        if (typeof mediaDevices?.enumerateDevices === 'function') {
+            try {
+                const kind = device === 'microphone' ? 'audioinput' : 'videoinput';
+                const devices = await mediaDevices.enumerateDevices();
+                const match = devices.find(item => item.kind === kind && (!id || item.deviceId === id) && safeDeviceName(item.label));
+                if (match) return safeDeviceName(match.label);
+            } catch (_) { /* Some browsers hide labels or do not implement enumeration. */ }
+        }
+        return 'نامشخص';
+    }
+    function setEntryDevice(device, state, name = '', reason = '') {
         const node = el(`device-${device}`), label = el(`device-${device}-label`);
         if (!node || !label) return;
         node.setAttribute('data-state',state);
-        const status = state === 'ready' ? 'آماده' : state === 'disabled' ? 'برای این کلاس غیرفعال است'
+        const status = state === 'ready' ? 'آماده'
+            : state === 'error' && reason === 'permission' ? 'اجازهٔ دسترسی داده نشده'
             : state === 'error' ? 'در دسترس نیست' : 'در حال بررسی';
-        put(label,`${entryDeviceNames[device]}: ${status}`);
+        const namedDevice = name ? ` «${safeDeviceName(name)}»` : '';
+        put(label,`${entryDeviceNames[device]}${namedDevice}: ${status}`);
     }
     function stopCapture(stream) {
         try { for (const track of stream?.getTracks?.() || []) { try { track.stop(); } catch (_) {} } } catch (_) {}
-    }
-    function hasCapture(stream, device) {
-        const getter = device === 'microphone' ? 'getAudioTracks' : 'getVideoTracks';
-        try { return typeof stream?.[getter] === 'function' && stream[getter]().some(track => track && track.readyState !== 'ended'); }
-        catch (_) { return false; }
     }
     async function probeEntryDevice(device) {
         let stream;
         try {
             const constraints = device === 'microphone' ? {audio:true,video:false} : {audio:false,video:true};
             stream = await mediaDevices.getUserMedia(constraints);
-            return hasCapture(stream,device);
-        } catch (_) { return false; }
-        finally { stopCapture(stream); }
+            const track = deviceTrack(stream,device);
+            return {ready:!!track,name:await deviceName(device,track),reason:track ? '' : 'unavailable'};
+        } catch (error) {
+            return {ready:false,name:await deviceName(device,null),reason:permissionDenied(error) ? 'permission' : 'unavailable'};
+        } finally { stopCapture(stream); }
     }
     async function checkEntryDevices() {
         if (staff) return;
         const generation = ++entryDeviceCheck;
         const current = () => generation === entryDeviceCheck && !stopped;
         if (!canUseMediaDevices) {
-            setEntryDevice('microphone','error'); setEntryDevice('camera','error');
+            setEntryDevice('microphone','error','نامشخص','unavailable');
+            setEntryDevice('camera','error','نامشخص','unavailable');
             return;
         }
         setEntryDevice('microphone','checking');
         setEntryDevice('camera','checking');
-        if (root.dataset.cameraCheck !== 'yes') {
-            setEntryDevice('camera','disabled');
-            if (current()) setEntryDevice('microphone',await probeEntryDevice('microphone') ? 'ready' : 'error');
-            return;
-        }
-        let stream, microphoneReady = false, cameraReady = false, retryIndividually = false;
+        let stream, microphone = null, camera = null, retryIndividually = false;
         try {
-            // One combined permission prompt when possible; release both tracks immediately.
+            // Ask once when possible, identify each device, then release both tracks immediately.
             stream = await mediaDevices.getUserMedia({audio:true,video:true});
-            microphoneReady = hasCapture(stream,'microphone');
-            cameraReady = hasCapture(stream,'camera');
-        } catch (error) {
-            if (['NotAllowedError','PermissionDeniedError','SecurityError'].includes(error?.name)) {
-                if (current()) { setEntryDevice('microphone','error'); setEntryDevice('camera','error'); }
-                return;
-            }
+            const microphoneTrack = deviceTrack(stream,'microphone'), cameraTrack = deviceTrack(stream,'camera');
+            const [microphoneName,cameraName] = await Promise.all([
+                deviceName('microphone',microphoneTrack), deviceName('camera',cameraTrack),
+            ]);
+            microphone = {ready:!!microphoneTrack,name:microphoneName,reason:microphoneTrack ? '' : 'unavailable'};
+            camera = {ready:!!cameraTrack,name:cameraName,reason:cameraTrack ? '' : 'unavailable'};
+        } catch (_) {
+            // A combined request cannot say which device was denied or missing; check each separately.
             retryIndividually = true;
         } finally { stopCapture(stream); }
-        if (retryIndividually || !microphoneReady || !cameraReady) {
-            const [microphone,camera] = await Promise.all([
-                microphoneReady && !retryIndividually ? true : probeEntryDevice('microphone'),
-                cameraReady && !retryIndividually ? true : probeEntryDevice('camera'),
+        if (retryIndividually || !microphone?.ready || !camera?.ready) {
+            const [checkedMicrophone,checkedCamera] = await Promise.all([
+                microphone?.ready && !retryIndividually ? microphone : probeEntryDevice('microphone'),
+                camera?.ready && !retryIndividually ? camera : probeEntryDevice('camera'),
             ]);
-            microphoneReady = microphone; cameraReady = camera;
+            microphone = checkedMicrophone; camera = checkedCamera;
         }
         if (current()) {
-            setEntryDevice('microphone',microphoneReady ? 'ready' : 'error');
-            setEntryDevice('camera',cameraReady ? 'ready' : 'error');
+            setEntryDevice('microphone',microphone?.ready ? 'ready' : 'error',microphone?.name,microphone?.reason);
+            setEntryDevice('camera',camera?.ready ? 'ready' : 'error',camera?.name,camera?.reason);
         }
     }
     const panels = ['people', 'chat'];
@@ -888,22 +906,9 @@
         field.replaceChildren(option('', 'انتخاب زنگ امروز'), ...choices.map(({id, label}) => option(id, label)));
         field.value = choices.some(({id}) => String(id) === value) ? value : choices.length === 1 ? String(choices[0].id) : '';
     }
-    function bellMessage() {
-        const schedule = state.schedule;
-        if (!schedule) return 'در حال بررسی زنگ‌های امروز…';
-        if (schedule.choices.length === 1 && schedule.choices[0].id === fridaySlot) return 'برای آزمایش، «ورود به آزمایش جمعه» را بزن. این جلسه گزارش حضور یا اعلان ندارد.';
-        if (schedule.choices.some(choice => isRepeatSlot(choice.id))) return 'برای تکرار یک زنگ پایان‌یافته، «برگزاری مجدد» را انتخاب کن. گزارش این اجرا جدا خواهد بود.';
-        if (schedule.choices.some(choice => choice.manual)) return 'برای تک‌زنگ، درسِ این هفته را انتخاب کن و «شروع زنگ» را بزن.';
-        if (schedule.choices.length > 1) return 'زنگ موردنظر را از برنامهٔ امروز انتخاب کن.';
-        if (schedule.choices.length === 1) return 'زنگ مشخص است؛ برای ورود می‌توانی «شروع زنگ» را بزنی.';
-        if (schedule.next) return `زنگ بعدی: ${faDigits(schedule.next)} (به وقت تهران).`;
-        return schedule.timed ? 'برای این حساب اکنون زنگی در ساعت‌های ثبت‌شدهٔ امروز نیست.' : 'زنگ مجاز دیگری برای امروز در برنامهٔ این کلاس نیست.';
-    }
     function render() {
         const live = hasAccess();
         const phase = state.phase;
-        const recovering = !!active && !live;
-        const connectingNow = connecting || recovering || !!retiring || (wanted && !dormant && (!!opening || retryAt > since()));
         const serverIssue = state.ready === false || state.startFailure === 'media' ? failure('SCHOOL-MEDIA','ارتباط هاست مدرسه با سرور رسانه تأیید نشد.')
             : state.callbackMissing ? failure('SCHOOL-CALLBACK','اتصال دبیر دیده شد، اما رویداد امضاشدهٔ LiveKit نرسید. مدیر مدرسه دریافت وب‌هوک را بررسی کند.')
             : state.startFailure === 'presence' ? failure('ENTRY-CONFIRM','ورود اولیه در مهلت تعیین‌شده تأیید نشد.') : null;
@@ -922,13 +927,11 @@
         el('live-panel').hidden = !live;
         waiting.hidden = live;
         const entryInProgress = connecting || !!active || !!retiring || !!opening || phase === 'starting' || (phase === 'live' && !dormant);
-        const waitMessage = issue ? issueLabels[issue.code] || (dormant ? 'اتصال برقرار نشد' : issue.retry ? 'در حال اتصال به کلاس' : 'اتصال به کلاس برقرار نشد')
-            : state.ready === null || state.ready === false || entryInProgress ? 'در حال اتصال به کلاس'
-            : phase === 'paused' ? 'در انتظار ادامهٔ کلاس'
-            : phase === 'closing' ? 'کلاس در حال پایان است'
-            : phase === 'reserved' ? (staff ? 'اتاق این کلاس در اختیار جلسهٔ دیگری است' : 'در انتظار آزادشدن اتاق کلاس')
-            : phase === 'idle' ? staff ? bellMessage() : state.practiceAvailable ? 'آزمایش جمعه برای کلاس تو مجاز است. پس از تأیید اتصال دبیر، خودکار وارد می‌شوی.' : 'در انتظار شروع کلاس'
-            : 'در حال اتصال به کلاس';
+        const waitMessage = issueLabels[issue?.code]
+            || (phase === 'paused' && state.ready !== false && !siteIssue ? 'دبیر کلاس را در حالت انتظار قرار داده است'
+                : state.ready === null || state.ready === false || !!siteIssue || entryInProgress || !!issue?.retry ? 'در حال اتصال به کلاس'
+                : ['idle','closing','reserved'].includes(phase) ? 'کلاسی در حال برگزاری نیست'
+                : 'در حال اتصال به کلاس');
         waiting.dataset.wait = !live && !permanent && (state.ready === null || state.ready === false || entryInProgress || (!!issue?.retry && !dormant)) ? 'yes' : 'no';
         put(el('wait-message'),waitMessage);
         const browserLink = el('other-browser');
@@ -1477,11 +1480,14 @@
                 const now = performance.now();
                 const pending = awaitingConfirmation() || !!opening;
                 const lobbyWait = !staff && wanted && !active && !connecting && !dormant && !document.hidden;
+                const lobbyActive = lobbyWait && ['starting','live'].includes(state.phase);
                 const quick = (active || connecting || (wanted && state.phase === 'starting')) && (staff || !hasAccess());
-                const interval = pending ? 760 : lobbyWait && state.phase === 'starting' ? 850
-                    : lobbyWait && state.phase === 'live' ? 1900
-                    : quick ? 1900 : hasAccess() ? 3500 : (document.hidden || (!staff && !wanted)) ? 12000 : 4200;
-                const jitter = pending ? 190 : lobbyWait && ['starting','live'].includes(state.phase) ? 250 : quick ? 270 : 900;
+                // Shorten the idle lobby interval so a newly started bell is noticed sooner,
+                // while keeping a small spread to avoid synchronized requests from a whole class.
+                const interval = pending ? 760 : lobbyWait && state.phase === 'starting' ? 800
+                    : lobbyWait && state.phase === 'live' ? 1100
+                    : lobbyWait ? 2200 : quick ? 1900 : hasAccess() ? 3500 : (document.hidden || (!staff && !wanted)) ? 12000 : 4200;
+                const jitter = pending ? 190 : lobbyActive ? 180 : lobbyWait ? 250 : quick ? 270 : 900;
                 statusAt = wanted && !active && !connecting && retryAt > now ? Math.max(now+60,retryAt) : now + interval + Math.random()*jitter;
                 // First recovery is intentionally quick; repeated failures back off even
                 // if UI events or another tab becoming visible request status again.
@@ -1936,7 +1942,7 @@
     root.dataset.entryReady = 'yes';
     if (!staff) {
         checkEntryDevices();
-        statusAt = performance.now() + Math.random()*700; // Flatten the first waiting-room burst.
+        statusAt = performance.now() + Math.random()*250; // Small spread without a noticeable first-connect delay.
     }
     schedulePoll();
 })();

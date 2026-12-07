@@ -18,7 +18,7 @@
             var device = document.getElementById('device-' + devices[i][0]);
             var label = document.getElementById('device-' + devices[i][0] + '-label');
             if (device) device.setAttribute('data-state', 'error');
-            if (label) label.textContent = devices[i][1] + ': در دسترس نیست';
+            if (label) label.textContent = devices[i][1] + ' «نامشخص»: بررسی نشد';
         }
     });
 }());

@@ -113,7 +113,8 @@ function fixture(staff, autoSlot = 0, options = {}) {
     const rawAudio = () => ({readyState:'live',stop(){this.readyState='ended';}});
     const stream = raw => ({getVideoTracks:()=>[raw],getTracks:()=>[raw]});
     const entryStream = (audio=true,video=true) => {
-        const a=audio?rawAudio():null, v=video?rawVideo():null;
+        const a=audio?Object.assign(rawAudio(),{label:'Fixture microphone'}):null;
+        const v=video?Object.assign(rawVideo(),{label:'Fixture camera'}):null;
         deviceTracks.push(...[a,v].filter(Boolean));
         return {getAudioTracks:()=>a?[a]:[],getVideoTracks:()=>v?[v]:[],getTracks:()=>[a,v].filter(Boolean)};
     };

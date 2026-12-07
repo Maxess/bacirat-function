@@ -4,6 +4,23 @@ const {fixture,listener,Element} = require('./fixtures/classroom-ui.cjs');
 const mic = {canPublish:true,canPublishSources:[2]};
 const camera = {canPublish:true,canPublishSources:[1]};
 
+test('waiting room keeps its three short status lines and notices a new class promptly',async()=>{
+    const f=fixture(false), messages=[]; await f.time();
+    messages.push(f.elements['wait-message'].textContent);
+    assert.equal(messages.at(-1),'کلاسی در حال برگزاری نیست');
+    f.srv.phase='paused'; await f.status();
+    messages.push(f.elements['wait-message'].textContent);
+    assert.equal(messages.at(-1),'دبیر کلاس را در حالت انتظار قرار داده است');
+    f.srv.phase='live'; await f.status();
+    messages.push(f.elements['wait-message'].textContent);
+    assert.equal(messages.at(-1),'در حال اتصال به کلاس');
+    for (const message of messages) assert.doesNotMatch(message,/برگزاری مجدد|نمای سبک|حضور|RTC-|WebRTC|http/i);
+
+    const fast=fixture(false); await fast.time(); fast.srv.phase='live';
+    await fast.advance(2700);
+    assert.ok(fast.requests.some(r=>r.action==='ticket'), 'the shorter lobby poll finds a started class without waiting a full old interval');
+});
+
 test('student auto-enters; pupil durations remain only in the optional roster, not the room or lobby',async()=>{
     const f=fixture(false); await f.time();
     assert.equal(f.room,undefined); assert.equal(f.elements['live-panel'].hidden,true);
@@ -133,7 +150,7 @@ test('server clock selects the timed bell without a reload; waiting and the next
     f.srv.schedule={...f.srv.schedule,timed:true,choices:[],next:'زنگ ۱ · ریاضی · 08:30 تا 09:15'};
     await f.time(); await f.time();
     assert.ok(f.elements.open.disabled);
-    assert.match(f.elements['wait-message'].textContent,/۰۸:۳۰ تا ۰۹:۱۵/);
+    assert.equal(f.elements['wait-message'].textContent,'کلاسی در حال برگزاری نیست');
     assert.equal(f.requests.filter(r=>r.action==='open').length,0);
     f.srv.hidden=true;
     f.srv.schedule={...f.srv.schedule, choices:[{id:11,label:'زنگ ۱ · ریاضی · 08:30 تا 09:15'}],next:null};
@@ -171,7 +188,7 @@ test('a shared weekly bell requires a manual start even when only one teacher op
     await f.status(); await f.status();
     assert.deepEqual(f.requests.filter(r=>r.action==='open'),[]);
     assert.equal(f.elements.slot.value,'24');
-    assert.match(f.elements['wait-message'].textContent,/درسِ این هفته/);
+    assert.equal(f.elements['wait-message'].textContent,'کلاسی در حال برگزاری نیست');
     await f.elements.open.click();
     assert.equal(f.requests.find(r=>r.action==='open').slot,24);
 
@@ -287,7 +304,7 @@ test('an unconfirmed startup gets one fresh generation, then shows the actual ca
     await f.advance(4500);
     assert.deepEqual(f.requests.filter(r=>r.action==='open').map(r=>r.slot),['friday-test','friday-test']);
     assert.equal(f.elements['live-panel'].hidden,true);
-    assert.equal(f.elements['wait-message'].textContent,'در حال اتصال به کلاس');
+    assert.equal(f.elements['wait-message'].textContent,'دبیر کلاس را در حالت انتظار قرار داده است');
     assert.equal(f.elements.open.disabled,false);
 });
 
@@ -362,7 +379,7 @@ test('opted-in pupil waits for the teacher, sees a server-timed demo, and return
     f.srv.slot='friday-test'; f.srv.practiceAvailable=true;
     await f.time(); await f.time();
     assert.equal(f.elements['lesson-start'].hidden,true);
-    assert.match(f.elements['wait-message'].textContent,/آزمایش جمعه/);
+    assert.equal(f.elements['wait-message'].textContent,'کلاسی در حال برگزاری نیست');
     f.srv.phase='starting'; await f.time();
     assert.equal(f.requests.some(r=>r.action==='ticket'),false);
     f.srv.phase='live'; f.srv.startTime='08:31'; f.srv.seconds['student-1']=75;
@@ -1168,7 +1185,7 @@ test('a stuck media attempt has a deadline and keeps the waiting status concise'
     await f.advance(96000);
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,3);
     assert.equal(f.room.state,'disconnected');
-    assert.match(f.elements['wait-message'].textContent,/^(در حال اتصال به کلاس|اتصال برقرار نشد)$/);
+    assert.equal(f.elements['wait-message'].textContent,'در حال اتصال به کلاس');
     assert.doesNotMatch(f.elements['wait-message'].textContent,/RTC-|fixture|access_token/);
     await f.advance(75000);
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,4,'one slow retry and then no new transports');
@@ -1183,8 +1200,8 @@ test('the waiting page checks permitted devices without publishing tracks or exp
     assert.deepEqual(f.deviceChecks.map(({audio,video})=>[audio,video]),[[true,true]]);
     assert.deepEqual(f.elements['device-microphone'].dataset,{state:'ready'});
     assert.deepEqual(f.elements['device-camera'].dataset,{state:'ready'});
-    assert.match(f.elements['device-microphone-label'].textContent,/میکروفون: آماده/);
-    assert.match(f.elements['device-camera-label'].textContent,/دوربین: آماده/);
+    assert.equal(f.elements['device-microphone-label'].textContent,'میکروفون «Fixture microphone»: آماده');
+    assert.equal(f.elements['device-camera-label'].textContent,'دوربین «Fixture camera»: آماده');
     assert.ok(f.deviceTracks.length>=2 && f.deviceTracks.every(track=>track.readyState==='ended'), 'probe tracks are stopped immediately');
     assert.equal(f.cameraAttempts,0,'the readiness check does not create or publish a room camera');
     assert.equal(f.room,undefined);
@@ -1192,10 +1209,19 @@ test('the waiting page checks permitted devices without publishing tracks or exp
 
     const noCamera=fixture(false,0,{cameraCheck:false});
     await noCamera.time();
-    assert.deepEqual(noCamera.deviceChecks.map(({audio,video})=>[audio,video]),[[true,false]]);
-    assert.equal(noCamera.elements['device-camera'].dataset.state,'disabled');
-    assert.match(noCamera.elements['device-camera-label'].textContent,/برای این کلاس غیرفعال است/);
+    assert.deepEqual(noCamera.deviceChecks.map(({audio,video})=>[audio,video]),[[true,true]],
+        'both pupil devices are checked even when the classroom camera feature is off');
+    assert.equal(noCamera.elements['device-camera'].dataset.state,'ready');
     assert.equal(noCamera.elements['device-microphone'].dataset.state,'ready');
+
+    const blockedMic=fixture(false,0,{combinedDeviceError:'NotAllowedError',microphoneError:'NotAllowedError'});
+    await blockedMic.time();
+    assert.equal(blockedMic.elements['device-microphone'].dataset.state,'error');
+    assert.equal(blockedMic.elements['device-microphone-label'].textContent,'میکروفون «نامشخص»: اجازهٔ دسترسی داده نشده');
+    assert.equal(blockedMic.elements['device-camera'].dataset.state,'ready',
+        'a combined permission failure is identified per device instead of marking both unavailable');
+    assert.equal(blockedMic.elements['device-camera-label'].textContent,'دوربین «Fixture camera»: آماده');
+    assert.ok(blockedMic.deviceTracks.every(track=>track.readyState==='ended'));
 
     const missingDevices=fixture(false,0,{combinedDeviceError:'NotFoundError',cameraError:'NotFoundError'});
     await missingDevices.time();
@@ -1223,8 +1249,8 @@ test('the waiting page checks permitted devices without publishing tracks or exp
 
 test('explicit media or school denials use short messages and do not retry, even on a new online event', async()=>{
     for (const [error,status,message] of [
-        [null,302,'نشست مدرسه منقضی شده است'],[null,403,'این کلاس برای این حساب در دسترس نیست'],
-        [Object.assign(Error('do not disclose bearer example'),{name:'ConnectionError',status:403,reason:0,reasonName:'ServerUnreachable'}),null,'ورود به سرور رسانه پذیرفته نشد'],
+        [null,302,'نشست مدرسه منقضی شده است'],[null,403,'دسترسی به کلاس تأیید نشد'],
+        [Object.assign(Error('do not disclose bearer example'),{name:'ConnectionError',status:403,reason:0,reasonName:'ServerUnreachable'}),null,'ورود به کلاس پذیرفته نشد'],
     ]) {
         const f=fixture(false); f.srv.phase='live';
         if (status) f.srv.fault=req=>req.action === 'ticket' ? status : 0;
@@ -1241,7 +1267,7 @@ test('explicit media or school denials use short messages and do not retry, even
 test('blocked RTC capability prevents entry tickets and offers a supported-browser link',async()=>{
     const f=fixture(false); f.srv.phase='live'; f.srv.browserSupported=false;
     await f.advance(5000);
-    assert.equal(f.elements['wait-message'].textContent,'مرورگر با کلاس سازگار نیست');
+    assert.equal(f.elements['wait-message'].textContent,'این مرورگر با کلاس سازگار نیست');
     assert.equal(f.elements['other-browser'].hidden,false);
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,0);
     assert.equal(f.room,undefined);
@@ -1267,7 +1293,7 @@ test('a failed school-to-SFU sample suspends admission but a quick recovery keep
         const room=f.room;
         f.srv.ready=false; f.srv.phase='paused';
         await f.status();
-        assert.equal(f.elements['wait-message'].textContent,'در حال بازیابی ارتباط کلاس');
+        assert.equal(f.elements['wait-message'].textContent,'در حال اتصال به کلاس');
         assert.equal(f.elements['live-panel'].hidden,true);
         assert.equal(room.state,'connected');
         f.srv.ready=true; f.srv.phase='live';
@@ -1290,7 +1316,7 @@ test('a media connection that never gets authoritative admission stays in the wa
     let closeOld;
     f.srv.beforeDisconnect=()=>new Promise(resolve=>{closeOld=resolve;});
     await f.advance(37000);
-    assert.equal(f.elements['wait-message'].textContent,'در حال تأیید ورود به کلاس');
+    assert.equal(f.elements['wait-message'].textContent,'در حال اتصال به کلاس');
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
     f.srv.beforeDisconnect=null; closeOld(); f.srv.holdAdmission=false;
     await new Promise(resolve=>setImmediate(resolve));
@@ -1309,7 +1335,7 @@ test('a duplicate account does not get into a takeover loop and audio playback h
     assert.equal(f.elements['play-class-audio'].hidden,true);
     f.room.emit('Disconnected',2);
     f.networkEvent('online'); await f.advance(25000);
-    assert.equal(f.elements['wait-message'].textContent,'این حساب از دستگاه دیگری وارد شده است');
+    assert.equal(f.elements['wait-message'].textContent,'این حساب در دستگاه دیگری باز است');
     assert.doesNotMatch(f.elements['wait-message'].textContent,/fixture|token|https:\/\//);
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
     assert.equal(f.elements.join.hidden,false);

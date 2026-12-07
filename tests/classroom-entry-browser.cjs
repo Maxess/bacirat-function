@@ -1,4 +1,4 @@
-// The exact packaged page and assets, a test-only SQLite school, and real Chromium.
+// The current waiting-room source over the published plugin runtime, a test-only school, and real Chromium.
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const {createHash} = require('node:crypto');
@@ -8,7 +8,7 @@ const hasAttachments = process.platform !== 'win32';
 const file = {route:'content',lesson:'a'.repeat(32),epoch:'e'.repeat(24),doc:'b'.repeat(32),sid:'PA_Student'};
 
 test('the compact waiting room replaces legacy light links while private lesson files stay scoped', {skip,timeout:65_000}, t=>{
-    const fixture=packaged(t);
+    const fixture=packaged(t,{currentUi:true});
     const page=fixture.entryRequest();
     assert.equal(page.status,200);
     assert.match(page.body,/id="waiting"/);
@@ -39,7 +39,7 @@ test('the compact waiting room replaces legacy light links while private lesson 
 });
 
 test('real Chromium reports readiness, keeps waiting compact, and falls back to a same-class browser link', {skip,timeout:60_000}, async t=>{
-    const fixture=packaged(t), html=fixture.entryRequest().body, actions=[];
+    const fixture=packaged(t,{currentUi:true}), html=fixture.entryRequest().body, actions=[];
     const {browser,origin}=await serveBrowser(t,async(req,res,url)=>{
         if (url.searchParams.get('route')==='api') {
             let raw=''; for await (const chunk of req) raw+=chunk;
@@ -61,16 +61,19 @@ test('real Chromium reports readiness, keeps waiting compact, and falls back to 
         };
     });
     await ready.goto(origin);
-    await ready.getByText('در انتظار شروع کلاس',{exact:true}).waitFor({timeout:10_000});
+    await ready.getByText('کلاسی در حال برگزاری نیست',{exact:true}).waitFor({timeout:10_000});
     await ready.waitForFunction(()=>document.querySelector('#device-microphone').dataset.state!=='checking',{},{timeout:10_000});
     assert.equal(await ready.locator('#device-microphone').getAttribute('data-state'),'ready');
-    assert.equal(await ready.locator('#device-camera').getAttribute('data-state'),'disabled');
+    assert.equal(await ready.locator('#device-camera').getAttribute('data-state'),'ready');
+    assert.match(await ready.locator('#device-microphone-label').textContent(),/^میکروفون «.+»: آماده$/);
+    assert.match(await ready.locator('#device-camera-label').textContent(),/^دوربین «.+»: آماده$/);
     assert.equal(await ready.locator('#waiting').isVisible(),true);
     assert.equal(await ready.locator('#live-panel').isHidden(),true);
     assert.equal(await ready.locator('#entry-lite').count(),0);
     assert.equal(await ready.locator('.lite-link').count(),0);
     assert.equal(await ready.locator('#other-browser').isHidden(),true);
-    assert.deepEqual(await ready.evaluate(()=>window.__probeCalls),[{audio:true,video:false}]);
+    assert.deepEqual(await ready.evaluate(()=>window.__probeCalls),[{audio:true,video:true}],
+        'the waiting room checks both devices even when webcam publishing is disabled');
     assert.equal(await ready.evaluate(()=>window.__probeStreams.every(stream=>stream.getTracks().every(track=>track.readyState==='ended'))),true,
         'device probes release their tracks immediately');
     await ready.waitForTimeout(100);
@@ -82,7 +85,7 @@ test('real Chromium reports readiness, keeps waiting compact, and falls back to 
     const unsupported=await browser.newPage({permissions:['microphone','camera']});
     await unsupported.addInitScript(()=>Object.defineProperty(window,'RTCPeerConnection',{value:undefined}));
     await unsupported.goto(origin);
-    await unsupported.getByText('مرورگر با کلاس سازگار نیست',{exact:true}).waitFor();
+    await unsupported.getByText('این مرورگر با کلاس سازگار نیست',{exact:true}).waitFor();
     assert.equal(await unsupported.locator('#other-browser').isVisible(),true);
     assert.equal(await unsupported.locator('#waiting').getAttribute('data-wait'),'no');
     assert.equal(await unsupported.locator('#live-panel').isHidden(),true);
@@ -110,7 +113,7 @@ test('real Chromium reports readiness, keeps waiting compact, and falls back to 
 
 
 test('real websocket upgrade timeout, silent upgraded socket and explicit validation rejection stay distinct', {skip,timeout:55_000}, async t=>{
-    const fixture=packaged(t), html=fixture.entryRequest().body;
+    const fixture=packaged(t,{currentUi:true}), html=fixture.entryRequest().body;
     let mode='deny', issued=0, upgrades=0, validate=0;
     const {browser,origin}=await serveBrowser(t,async(req,res,url)=>{
         if (url.searchParams.get('route')==='api') {
@@ -139,7 +142,7 @@ test('real websocket upgrade timeout, silent upgraded socket and explicit valida
         socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     });
     for (const [fault,message] of [
-        ['deny','ورود به سرور رسانه پذیرفته نشد'],
+        ['deny','ورود به کلاس پذیرفته نشد'],
         ['no-response','در حال اتصال به کلاس'],
         ['open-timeout','در حال اتصال به کلاس'],
     ]) {
