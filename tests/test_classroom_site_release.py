@@ -552,9 +552,9 @@ class Site35CandidateTest(unittest.TestCase):
             self.assertCountEqual(new.namelist(), ['plugin.json', *current['files']])
             for name, digest in current['files'].items():
                 self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
+            # 0.4.35 is frozen too: it only has to differ from 0.4.34 in the sources it shipped.
             for name in ('media.php','recording.php'):
-                self.assertEqual(new.read(name), (ROOT / 'school-addon/upload/online-classroom' / name).read_bytes())
-                self.assertNotEqual(new.read(name), old.read(name))
+                self.assertNotEqual(new.read(name), old.read(name), name)
 
 
 
@@ -580,7 +580,9 @@ class Site36ReleaseTest(unittest.TestCase):
             self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
             self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
             gateway = updater.read(GATEWAY)
-            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            # 0.4.36 is a frozen artifact: compare it with the 0.1.47 manager inside its own package.
+            with ZipFile(directory / full) as frozen:
+                self.assertEqual(gateway, frozen.read(GATEWAY))
             self.assertIn(b"const MPM_VERSION = '0.1.47';", gateway)
         with ZipFile(directory / plugin) as new, \
              ZipFile(ARTIFACTS / 'candidates/site-0.4.35/school-classroom-plugin-v0.4.35.zip') as old:
@@ -603,12 +605,78 @@ class Site36ReleaseTest(unittest.TestCase):
             self.assertCountEqual(new.namelist(), ['plugin.json', *current['files']])
             for name, digest in current['files'].items():
                 self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
-            # Runtime behavior changed only in the shared calendar/lesson sources.
+            # 0.4.36 is a frozen artifact. Compare it with the matching ZIP in its own directory,
+            # not with the live source, which moves on with every later release.
             for name in ('school.php', 'lesson.php'):
-                self.assertEqual(new.read(name), (ROOT / 'school-addon/upload/online-classroom' / name).read_bytes())
-                self.assertNotEqual(new.read(name), old.read(name))
+                self.assertNotEqual(new.read(name), old.read(name), name)
             for name in ('core.php', 'activity.php', 'media.php', 'recording.php', 'assets/classroom.js'):
                 self.assertEqual(new.read(name), old.read(name), name)
+
+
+class Site37ReleaseTest(unittest.TestCase):
+    """The teacher-outage release. A dropped connection must not end a lesson."""
+
+    def test_outage_release_keeps_the_full_trust_chain(self):
+        directory = ARTIFACTS / 'candidates/site-0.4.37'
+        plugin = 'school-classroom-plugin-v0.4.37.zip'
+        update = 'baci-plugin-manager-update-v0.1.48.zip'
+        full = 'baci-plugin-manager-v0.1.48.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.37.zip'
+        expected = hashes((directory / 'SHA256SUMS-v0.4.37.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((directory / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(directory / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
+            self.assertEqual(outer.read('START-HERE-fa.txt'),
+                             (ROOT / 'docs/baci-classroom-site-v0.4.37.fa.txt').read_bytes())
+            for name, digest in hashes(outer.read('SHA256SUMS.txt')).items():
+                self.assertEqual(sha256(outer.read(name)).hexdigest(), digest)
+        with ZipFile(directory / update) as updater, ZipFile(directory / full) as complete, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.36/baci-plugin-manager-update-v0.1.47.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
+            gateway = updater.read(GATEWAY)
+            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            self.assertIn(b"const MPM_VERSION = '0.1.48';", gateway)
+        with ZipFile(directory / plugin) as new, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.36/school-classroom-plugin-v0.4.36.zip') as old:
+            raw = new.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(old.read('plugin.json'))
+            # The catalog pins the manifest digest, so a rebuilt plugin cannot be swapped silently.
+            self.assertIn(f"'0.4.37' => '{sha256(raw).hexdigest()}'".encode(), gateway)
+            self.assertEqual(current['version'], '0.4.37')
+            self.assertEqual(current['routes'], prior['routes'])
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.36'])
+            # This release adds behaviour, not settings: the form must not drift.
+            self.assertEqual([field['key'] for field in current['settings']],
+                             [field['key'] for field in prior['settings']])
+            self.assertCountEqual(new.namelist(), ['plugin.json', *current['files']])
+            for name, digest in current['files'].items():
+                self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
+
+    def test_the_outage_timeline_ships_in_the_plugin(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.37/school-classroom-plugin-v0.4.37.zip') as plugin:
+            lesson = plugin.read('lesson.php').decode()
+            # 5 / 15 / 20 minutes, measured from the moment the teacher drops.
+            for probe in ("CL_TEACHER_GRACE = 300", "CL_TEACHER_ABANDON = 900", "CL_TEACHER_BOARD_KEEP = 1200",
+                          "function cl_evict_pupils", "function cl_purge_finished", "function cl_purge_finished_for",
+                          "'waiting-teacher'", "outage_since"):
+                self.assertIn(probe, lesson, probe)
+            # A real drop must not pause the bell on the spot.
+            self.assertNotIn("cl_pause($lesson);\n            cl_retire_transport($s, $cfg, $lesson, $now, $rpc);\n        } else", lesson)
+            self.assertIn('outage_since', plugin.read('events.php').decode())
+            # The film continues through the outage and is told to resume, never restarted.
+            recording = plugin.read('recording.php').decode()
+            self.assertIn('function cl_rec_resume', recording)
+            self.assertIn("cmd['resume'] = true", recording)
+            # Staff keep every input regardless of the per-user restrictions.
+            self.assertIn("['mic', 'camera', 'screen']", plugin.read('media.php').decode())
+            self.assertIn('RemoveParticipant', plugin.read('core.php').decode())
+            # The board control starts pressed, matching the server default.
+            self.assertIn('aria-pressed="true"', plugin.read('room-view.php').decode())
+            self.assertIn('boardShown', plugin.read('assets/classroom.js').decode())
 
 
 if __name__ == '__main__':

@@ -740,7 +740,7 @@ try {
     submit($db,$site,'prepare-update');
     expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.32.zip'), 'upgrade the .31 site');
     $row = mpm_row($db,$slug);
-    expect(MPM_VERSION === '0.1.47' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
+    expect(MPM_VERSION === '0.1.48' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
         && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup
