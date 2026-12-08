@@ -23,10 +23,10 @@ foreach ([
     "INSERT INTO academic_years VALUES (1,'۱۴۰۵-۱۴۰۶',1,1)",
     "INSERT INTO settings VALUES ('current_academic_year','1405/1406'),('school_name','دبیرستان آزمون')",
     "INSERT INTO classes VALUES (10,'هفتم ۱','1405/1406')",
-    "INSERT INTO students VALUES (1,'اول','دانش','هفتم1','1405/1406','active')",
+    "INSERT INTO students VALUES (1,'اول','دانش','هفتم1','1405/1406','active'),(2,'دوم','دانش','هفتم1','1405/1406','active')",
     "INSERT INTO teachers VALUES (1,'دبیر آزمون',NULL,1,0)",
     "INSERT INTO admins VALUES (1,'مدیر','super_admin','[]',1)",
-    "INSERT INTO class_schedules VALUES (11,1,'هفتم1','1405/1406','چهارشنبه','زنگ ۱','ریاضی'),(12,1,'هفتم1','1405/1406','پنجشنبه','زنگ ۱','ریاضی')",
+    "INSERT INTO class_schedules VALUES (11,1,'هفتم1','1405/1406','چهارشنبه','زنگ ۱','ریاضی'),(12,1,'هفتم1','1405/1406','پنجشنبه','زنگ ۱','ریاضی'),(13,1,'هفتم1','1405/1406','چهارشنبه','زنگ ۴','ریاضی')",
 ] as $statement) $db->exec($statement);
 
 $s = new ClassroomStore($db, $table);
@@ -169,10 +169,52 @@ must($s->get('ink:' . $after['id'] . ':main', 'page-1') === null, 'the raw ink p
 $kept = $s->get('lesson', $after['id']);
 must(!isset($kept['board_keep_until']), 'the purge marker is removed so it is not repeated');
 must(cl_purge_finished($s, $kept, $abandon + CL_TEACHER_BOARD_KEEP + 1) === false, 'a second purge is a no-op');
+echo "== 6a) a teacher drop keeps the pupils in a live class ==\n";
+// A fresh bell on its own timeline: teacher plus two pupils, then the teacher vanishes from the
+// SFU the way a dropped ISP does. The pupils keep polling, as their page really does.
+$dropAt = $t0 + 3600; // same Wednesday morning, fourth period
+$dLesson = cl_open_lesson($s, $ctx, $cfg, $class, $teacher, ['slot'=>13], $dropAt, $rpc);
+$dRoom = $dLesson['room'];
+$dSids = ['teacher-1'=>'PA_'.str_repeat('T',20), 'student-1'=>'PA_'.str_repeat('U',20), 'student-2'=>'PA_'.str_repeat('V',20)];
+$dPupils = [['identity'=>'student-1','role'=>'student','id'=>1], ['identity'=>'student-2','role'=>'student','id'=>2]];
+$dCls = ['teacher-1'=>['sid'=>$dSids['teacher-1'],'identity'=>'teacher-1','state'=>'ACTIVE']];
+foreach ($dPupils as $p) $dCls[$p['identity']] = ['sid'=>$dSids[$p['identity']], 'identity'=>$p['identity'], 'state'=>'ACTIVE'];
+$sfus[$dRoom] = $dCls;
+$l = cl_active($s,10); cl_touch($s,$l,$teacher,$bind($l,$dSids['teacher-1']),$dropAt+1);
+foreach ($dPupils as $p) { $l = cl_active($s,10); cl_touch($s,$l,$p,$bind($l,$dSids[$p['identity']]),$dropAt+1); }
+// The media server's signed room_started is what admits the bell; without it the start times out.
+$draw = json_encode(['event'=>'room_started','room'=>['name'=>$dRoom]]);
+cl_event_apply($s, $cfg, cl_event_verify($cfg, $draw, $sign($draw, $dropAt + 300, $cfg['api_key']), $dropAt + 2), $dropAt + 2, $rpc);
+// Pulses go stale after CL_PULSE_TTL, so everyone keeps beating as their page does.
+foreach ($dPupils as $p) { $l = cl_active($s,10); cl_touch($s,$l,$p,$bind($l,$dSids[$p['identity']]),$dropAt+5); }
+$l = cl_active($s,10); cl_touch($s,$l,$teacher,$bind($l,$dSids['teacher-1']),$dropAt+5);
+cl_reconcile($s,$cfg,$class,cl_active($s,10),$dropAt+8,$rpc);
+must(cl_active($s,10)['phase'] === 'live', 'the drop bell starts live with all three present');
+
+unset($sfus[$dRoom]['teacher-1']);
+for ($i = 1; $i <= 8; $i++) {
+    $at = $dropAt + 8 + $i*7;
+    foreach ($dPupils as $p) { $l = cl_active($s,10); cl_touch($s,$l,$p,$bind($l,$dSids[$p['identity']]),$at); }
+    cl_reconcile($s,$cfg,$class,cl_active($s,10),$at,$rpc);
+    $now = cl_active($s,10);
+    must($now['phase'] !== 'paused', 'the pupils must not be thrown to the waiting page');
+    must($now['phase'] === 'live', "the class stays live for the pupils at t+{$i}7s");
+    must(isset($sfus[$dRoom]), 'the room stays so the pupils keep their video');
+    must((int)($now['outage_since'] ?? 0) >= $dropAt, 'the outage clock is running');
+}
+$age = cl_outage_age(cl_active($s,10), $dropAt + 64);
+must($age !== null && $age < CL_TEACHER_GRACE, 'the bell is still inside the grace');
+echo "\n  outage age: {$age}s   grace left: ", CL_TEACHER_GRACE - $age, "s\n";
+// Clear the way for the later stages: retire this bell's transport and its active pointer.
+$dEnd = cl_active($s,10);
+cl_pause($dEnd, 'closing');
+cl_retire_transport($s, $cfg, $dEnd, $dropAt + 65, $rpc);
+must(cl_active($s,10) === null, 'the drop bell is put to bed for the later stages');
+
 
 echo "== 6b) the leave button must not close the class either ==\n";
 $now = 1000;
-$teacher = ['identity'=>'teacher-1', 'role'=>'teacher', 'id'=>1];
+$teacher = ['identity'=>'teacher-1', 'role'=>'teacher', 'id'=>1, 'office'=>null];
 // A live bell with one pulsing supervisor.
 $room = 'test-' . str_repeat('a',20) . '-v4-c10-' . str_repeat('b',24);
 $input = ['lesson'=>'L1', 'epoch'=>substr($room,-24), 'sid'=>'PA_s'];

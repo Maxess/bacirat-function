@@ -668,10 +668,15 @@ must($after['phase']==='live' && $after['first_seen']['student-1']===$t+9,
 must($after['seconds']['student-1'] > 3, 'time is credited again once the room is live');
 $pulse(10,$teacher,'PA_NewTeacher',$t+40);
 $a3=$sample(10,$t+41,$first);
-// A long gap with no staff sample is a teacher outage, not an instant close: the room is retired
-// but the bell keeps waiting for the teacher, and no time is credited across the gap.
-must(in_array($a3['phase'], ['paused','waiting-teacher'], true) && $a3['seconds']['student-1']===6,
-    'unsampled gap not counted and the bell does not credit the missing minutes');
+// A long gap between samples must not close the bell. The teacher pulsed again just before this
+// sample, so the class is plainly still running; the earlier code called the stale sample clock a
+// closed class and emptied the room. No time is credited across the gap itself.
+must($a3['phase']==='live' && $a3['seconds']['student-1']===6,
+    'a sampling gap credits no time but never closes a class whose teacher is present');
+// Now let the teacher's pulse expire: the bell stays live for the pupils and the outage clock runs.
+$a4 = $sample(10, $t+60, $first);
+must($a4['phase']==='live' && isset($a4['outage_since']) && $a4['seconds']['student-1']===6,
+    'an expired teacher pulse starts the outage clock and leaves the class open');
 $cl=cl_active($s,10);
 cl_close_lesson($s,$cfg,$cl,$t+42,$rpc);
 must(cl_quality_levels($s,$qualityCfg,$first) === $inherit, 'closing a lesson does not reset the class quality');

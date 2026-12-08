@@ -705,7 +705,8 @@ class Site38ReleaseTest(unittest.TestCase):
             self.assertCountEqual(updater.namelist(), previous.namelist())
             self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
             gateway = updater.read(GATEWAY)
-            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            # Its own manager ZIP is the reference; the live source moves on with later releases.
+            self.assertEqual(gateway, complete.read(GATEWAY))
             self.assertIn(b"const MPM_VERSION = '0.1.49';", gateway)
         with ZipFile(directory / plugin) as new, \
              ZipFile(ARTIFACTS / 'candidates/site-0.4.37/school-classroom-plugin-v0.4.37.zip') as old:
@@ -741,6 +742,65 @@ class Site38ReleaseTest(unittest.TestCase):
             self.assertNotIn("if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now)) cl_pause($lesson);\n    $s->put($lesson['id'], $lesson);",
                              lesson)
             self.assertIn('A leave never tears the room down on the spot', plugin.read('api.php').decode())
+
+
+class Site39ReleaseTest(unittest.TestCase):
+    """The release that stopped a teacher drop from emptying the pupils' page."""
+
+    def test_trust_chain(self):
+        directory = ARTIFACTS / 'candidates/site-0.4.39'
+        plugin = 'school-classroom-plugin-v0.4.39.zip'
+        update = 'baci-plugin-manager-update-v0.1.50.zip'
+        full = 'baci-plugin-manager-v0.1.50.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.39.zip'
+        expected = hashes((directory / 'SHA256SUMS-v0.4.39.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((directory / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(directory / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
+            self.assertEqual(outer.read('START-HERE-fa.txt'),
+                             (ROOT / 'docs/baci-classroom-site-v0.4.39.fa.txt').read_bytes())
+            for name, digest in hashes(outer.read('SHA256SUMS.txt')).items():
+                self.assertEqual(sha256(outer.read(name)).hexdigest(), digest)
+        with ZipFile(directory / update) as updater, ZipFile(directory / full) as complete, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.38/baci-plugin-manager-update-v0.1.49.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            gateway = updater.read(GATEWAY)
+            # Its own manager ZIP is the reference; the live source moves on with later releases.
+            self.assertEqual(gateway, complete.read(GATEWAY))
+            self.assertIn(b"const MPM_VERSION = '0.1.50';", gateway)
+        with ZipFile(directory / plugin) as new, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.38/school-classroom-plugin-v0.4.38.zip') as old:
+            raw = new.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(old.read('plugin.json'))
+            self.assertIn(f"'0.4.39' => '{sha256(raw).hexdigest()}'".encode(), gateway)
+            self.assertEqual(current['version'], '0.4.39')
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.38'])
+            self.assertEqual([field['key'] for field in current['settings']],
+                             [field['key'] for field in prior['settings']])
+            for name, digest in current['files'].items():
+                self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
+
+    def test_a_stale_sample_cannot_close_a_live_class(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.39/school-classroom-plugin-v0.4.39.zip') as plugin:
+            lesson = plugin.read('lesson.php').decode()
+            # The sample clock only marks when attendance was last credited. A pupil tab in the
+            # background polls every twelve seconds - longer than the eleven-second sample TTL - so
+            # letting it decide liveness threw whole classes to the waiting page.
+            self.assertNotIn("$lesson['sample'] >= $now - CL_SAMPLE_TTL && $now < $lesson['deadline']", lesson)
+            self.assertIn("return $lesson['phase'] === 'live' && $now < $lesson['deadline']", lesson)
+            self.assertIn('The sample clock is deliberately not part of this test', lesson)
+            # Attendance still refuses to credit an unsampled gap.
+            self.assertIn("if ($lesson['phase'] === 'live' && $elapsed <= CL_SAMPLE_TTL", lesson)
+
+    def test_only_an_excess_room_retires_the_bell(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.39/school-classroom-plugin-v0.4.39.zip') as plugin:
+            lesson = plugin.read('lesson.php').decode()
+            self.assertIn('if (count($observed) > count($staff) + count($roster)) cl_pause($lesson);', lesson)
+            self.assertNotIn('if (count($observed) !== count($staff) + count($roster)) cl_pause($lesson);', lesson)
+            self.assertIn('only the excess case retires the bell', lesson)
 
 
 if __name__ == '__main__':

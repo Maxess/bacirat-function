@@ -121,7 +121,12 @@ function cl_lesson_live(array $lesson, int $now): bool
 {
     // A teacher outage inside the grace keeps the bell live: pupils stay, the board stays
     // readable and the film keeps running. Past the grace the bell is no longer live to them.
-    return $lesson['phase'] === 'live' && $lesson['sample'] >= $now - CL_SAMPLE_TTL && $now < $lesson['deadline']
+    // The sample clock is deliberately not part of this test. It only marks when attendance was
+    // last credited, and a pupil tab in the background polls every twelve seconds - longer than the
+    // sample TTL - so requiring a fresh sample threw whole classes to the waiting page whenever a
+    // tab slept or a teacher's link dropped and nobody happened to be sampling. A pulsing
+    // supervisor, or the outage grace, is what makes a bell live.
+    return $lesson['phase'] === 'live' && $now < $lesson['deadline']
         && $lesson['date'] === cl_day($now)->format('Y-m-d')
         && (cl_has_staff($lesson, $now) || cl_teacher_grace_open($lesson, $now));
 }
@@ -621,7 +626,11 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
     if ($starting) unset($lesson['start_probe']);
     // Only observed, active classmates count in pupil practice; never copy a school's roster into a demo.
     $roster = $test && ($lesson['test_students'] ?? false) !== true ? [] : cl_roster($s->db, $class, $students);
-    if (count($observed) !== count($staff) + count($roster)) cl_pause($lesson);
+    // A room holding more people than this bell can account for is a stale or foreign room, and the
+    // bell is paused. Fewer people is normal: the teacher's link dropped, a pupil closed the tab, or
+    // a device lost its media. Ending the class for everyone on a drop is exactly what must not
+    // happen, so only the excess case retires the bell.
+    if (count($observed) > count($staff) + count($roster)) cl_pause($lesson);
     else {
         $lesson['roster'] += $roster;
         $previous = $lesson['seen'];

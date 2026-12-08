@@ -1355,3 +1355,19 @@ test('a duplicate account does not get into a takeover loop and audio playback h
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
     assert.equal(f.elements.join.hidden,false);
 });
+
+test('a pupil page keeps the class when the server reports an outage, not a pause',async()=>{
+    const f=fixture(false); f.srv.phase='live'; f.srv.joinable=true;
+    await f.advance(2800);
+    assert.equal(f.elements['live-panel'].hidden,false);
+    const room=f.room;
+    // The teacher's link dies but the bell stays live and joinable: the server says so, and the
+    // page must obey it instead of inventing a wait. A busy tab is the awkward case - it polls
+    // lazily - so several slow ticks run here.
+    f.srv.outage={age:8,graceLeft:292,abandonLeft:892,boardLeft:1192};
+    for (let s=0;s<6;s++) { await f.advance(13000); f.srv.phase='live'; f.srv.joinable=true; }
+    assert.equal(f.elements['live-panel'].hidden,false,'the pupil keeps the class in front of them');
+    assert.equal(f.elements.waiting.dataset.wait,'no');
+    assert.equal(f.room,room,'the pupil is not reconnected or thrown to the waiting page');
+    assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
+});
