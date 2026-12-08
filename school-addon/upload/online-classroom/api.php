@@ -118,11 +118,9 @@ cl_json_reply(static function (): array {
             return cl_ticket($cfg, $lesson, $actor, $body, time());
         }
         if ($action === 'leave') {
-            if ($lesson) {
-                cl_leave_lesson($s, $lesson, $actor, $body, $now);
-                $updated = cl_active($s, $class['id']);
-                if ($updated && $updated['phase'] === 'paused' && $updated['room'] !== null) cl_retire_transport($s, $cfg, $updated, $now, $rpc);
-            }
+            // A leave never tears the room down on the spot. During a teacher outage the room, the
+            // board and the film must survive so the teacher can rejoin the same class.
+            if ($lesson) cl_leave_lesson($s, $lesson, $actor, $body, $now);
             return [];
         }
         if ($action === 'close') {

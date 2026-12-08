@@ -394,7 +394,12 @@ function cl_leave_lesson(ClassroomStore $s, array $lesson, array $actor, array $
     $id = $actor['identity'];
     if (!cl_match_transport($lesson, $input) || !cl_sid($input['sid'] ?? null) || ($lesson['pulses'][$id]['sid'] ?? null) !== $input['sid']) return;
     unset($lesson['pulses'][$id], $lesson['seen'][$id], $lesson['staff'][$id]);
-    if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now)) cl_pause($lesson);
+    // Leaving - by the button or by a dying connection - is not a decision to end the class.
+    // The bell keeps its room, its board and its film and waits for the teacher to come back;
+    // cl_reconcile applies the 5/15/20-minute timeline from here.
+    if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now)) {
+        $lesson['outage_since'] ??= $now;
+    }
     $s->put('lesson', $lesson['id'], $lesson);
 }
 

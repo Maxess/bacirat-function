@@ -170,6 +170,42 @@ $kept = $s->get('lesson', $after['id']);
 must(!isset($kept['board_keep_until']), 'the purge marker is removed so it is not repeated');
 must(cl_purge_finished($s, $kept, $abandon + CL_TEACHER_BOARD_KEEP + 1) === false, 'a second purge is a no-op');
 
+echo "== 6b) the leave button must not close the class either ==\n";
+$now = 1000;
+$teacher = ['identity'=>'teacher-1', 'role'=>'teacher', 'id'=>1];
+// A live bell with one pulsing supervisor.
+$room = 'test-' . str_repeat('a',20) . '-v4-c10-' . str_repeat('b',24);
+$input = ['lesson'=>'L1', 'epoch'=>substr($room,-24), 'sid'=>'PA_s'];
+$lesson = ['id'=>'L1','phase'=>'live','room'=>$room,'staff'=>['teacher-1'=>'PA_s'],
+    'pulses'=>['teacher-1'=>['sid'=>'PA_s','at'=>$now]],'seen'=>['teacher-1'=>'PA_s'],'transport_at'=>900];
+$s->put('lesson','L1',$lesson);
+
+must(cl_has_staff($lesson, $now), 'staff is present before the leave');
+
+echo "== the teacher leaves ==\n";
+cl_leave_lesson($s, $lesson, $teacher, $input, $now);
+
+$after = $s->get('lesson','L1');
+echo "  phase        : ", $after['phase'], "\n";
+echo "  room         : ", var_export($after['room'], true), "\n";
+echo "  outage_since : ", var_export($after['outage_since'] ?? null, true), "\n";
+echo "  staff left   : ", count($after['staff']), "\n";
+
+must($after['phase'] === 'live', 'THE CLASS MUST NOT CLOSE: leaving is not a decision to end it');
+must($after['room'] === $room, 'the room is kept so the teacher can return');
+must(($after['outage_since'] ?? null) === $now, 'the outage clock starts exactly at the leave');
+must($after['staff'] === [], 'the leaving teacher is no longer staff');
+
+echo "\n== a pupil leaving must not start an outage ==\n";
+$room2 = 'test-' . str_repeat('a',20) . '-v4-c10-' . str_repeat('c',24);
+$s->put('lesson','L2', ['id'=>'L2','phase'=>'live','room'=>$room2,'staff'=>['teacher-1'=>'PA_t'],
+    'pulses'=>['teacher-1'=>['sid'=>'PA_t','at'=>$now],'student-1'=>['sid'=>'PA_p','at'=>$now]],
+    'seen'=>['teacher-1'=>'PA_t','student-1'=>'PA_p'],'transport_at'=>900]);
+$pupil = ['identity'=>'student-1','role'=>'student','id'=>1];
+cl_leave_lesson($s, $s->get('lesson','L2'), $pupil, ['lesson'=>'L2','epoch'=>substr($room2,-24),'sid'=>'PA_p'], $now);
+$l2 = $s->get('lesson','L2');
+must($l2['phase'] === 'live' && !isset($l2['outage_since']), 'a pupil leaving while the teacher is present changes nothing');
+
 echo "== 7) an explicit close still closes everyone at once ==\n";
 // The next day's identical bell is a different lesson id, so it can be opened again.
 $t1 = $t0 + 86400;

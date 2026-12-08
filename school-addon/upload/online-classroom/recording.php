@@ -641,8 +641,9 @@ function cl_rec_worker(ClassroomStore $s, array $cfg, array $input, int $now, ca
                 return ['board'=>$view,'archive'=>cl_rec_layout($cfg, $job, $lesson, true)];
             }
             $doc = $input['doc'] ?? null;
-            // Copy a displayed attachment even if the presenter flips to a different file before the fetch.
-            if (!cl_rec_id($doc) || !isset($state['docs'][$doc]) || cl_book_official($state['docs'][$doc])) throw new ClassroomError(404, 'فایل تختهٔ این زنگ پیدا نشد.');
+            // Copy a displayed file even if the presenter flips to a different one before the fetch.
+            // The default book is a board source like any other: the film has to show it.
+            if (!cl_rec_id($doc) || !isset($state['docs'][$doc])) throw new ClassroomError(404, 'فایل تختهٔ این زنگ پیدا نشد.');
             return ['file'=>cl_board_file($lesson, $state, $doc)];
         }
         if ($action !== 'poll') throw new ClassroomError(400, 'عملیات سرویس ضبط معتبر نیست.');

@@ -115,10 +115,10 @@ function cl_board_writer(ClassroomStore $s, array $lesson, array $state, string 
 function cl_board_view(ClassroomStore $s, string $id, ?array $actor, array $input, array $state, ?array $lesson = null, ?int $at = null): array
 {
     $doc = $state['docs'][$state['doc'] ?? ''] ?? null;
-    // Existing Recorder keeps originals and has a 16 MiB limit. While a temporary
-    // book is shown, omit its board background AND its page ink from the archive.
-    // Other sources (including ordinary board attachments) continue unchanged.
-    $omit = $actor === null && cl_book_official($doc);
+    // The default book is part of the lesson and must appear in the film. It used to be stripped
+    // from the archive because of an old 16 MiB budget, which left the recording showing nothing
+    // but the empty-board message while the class was reading from the book.
+    $omit = false;
     $layer = $omit ? ['seq'=>0] : cl_layer($s, $id, $state);
     $clock = $layer['clock'] ?? $layer['seq']; // Older rows are one tick each.
     $wire = cl_board_wire($input);
@@ -129,6 +129,9 @@ function cl_board_view(ClassroomStore $s, string $id, ?array $actor, array $inpu
     $cursor = $position;
     $ops = [];
     $now = microtime(true);
+    // A compact reply omits doc/page/docs, and board.js can only merge such a delta on top of a
+    // board it has already seen. On a reset it needs that metadata, so a compact request keeps its
+    // bounded ink window but is answered with the board metadata included.
     $compact = ($input['compact'] ?? null) === true;
     if ($position < $clock) {
         foreach ($s->rows('ink:' . $id . ':' . $layer['key'], $compact ? 32 : 120, cl_seq($position)) as $end => $op) {
@@ -204,13 +207,30 @@ function cl_board_view(ClassroomStore $s, string $id, ?array $actor, array $inpu
     if ($compact && !$reset && !$checkpoint) {
         // A matching revision already implies the same page, document and file list.
         // Write permission is independent of that revision; send it even on an idle read.
-        return ['rev'=>$rev, 'cursor'=>$cursor, 'write'=>$write]
+        // head is part of the contract on a compact read too: the recorder polls compactly and
+        // cannot keep a contiguous history without it.
+        return ['rev'=>$rev, 'head'=>$clock, 'cursor'=>$cursor, 'write'=>$write]
             + ($write ? ['owner'=>cl_ink_prefix($id, $actor['identity'])] : [])
             + ($cursor < $clock ? ['more'=>true] : []) + ($ops ? ['ops'=>$ops] : [])
             + ($moving ? ['moving'=>true] : []) + ($aim ? ['laser'=>$aim] : []) + $shared;
     }
-    return ['doc'=>$doc, 'page'=>$omit ? 1 : $state['page'], 'rev'=>$rev, 'cursor'=>$cursor, 'more'=>$cursor < $clock,
-        'reset'=>$reset, 'write'=>$write, 'owner'=>$write ? cl_ink_prefix($id, $actor['identity']) : null,
+    if ($compact && !$checkpoint) {
+        // A reset on a compact poll: the bounded window stays, but the board metadata must be
+        // present or board.js discards the whole answer and the film keeps its empty board.
+        return ['rev'=>$rev, 'head'=>$clock, 'cursor'=>$cursor, 'write'=>$write, 'reset'=>true,
+            'doc'=>$doc, 'page'=>$omit ? 1 : $state['page'], 'docs'=>$actor && cl_is_staff($actor)
+                ? array_values(array_map('cl_board_doc_summary',$state['docs'])) : []]
+            + ($write ? ['owner'=>cl_ink_prefix($id, $actor['identity'])] : [])
+            + ($cursor < $clock ? ['more'=>true] : []) + ($ops ? ['ops'=>$ops] : [])
+            + ($moving ? ['moving'=>true] : []) + ($aim ? ['laser'=>$aim] : []) + $shared;
+    }
+    // Every reader gets head as well as cursor. A read-only reader (the recorder) has no `wire`
+    // grant, but it must still be able to tell a gap from a clean poll: without head, board.js
+    // treats each response as an unrecoverable gap and wipes the canvas, so the film would show
+    // "the board is ready" forever even while the class is drawing.
+    return ['doc'=>$doc, 'page'=>$omit ? 1 : $state['page'], 'rev'=>$rev, 'head'=>$clock, 'cursor'=>$cursor,
+        'more'=>$cursor < $clock, 'reset'=>$reset, 'write'=>$write,
+        'owner'=>$write ? cl_ink_prefix($id, $actor['identity']) : null,
         'ops'=>$ops, 'moving'=>$moving, 'laser'=>$aim,
         'docs'=>$actor && cl_is_staff($actor) ? array_values(array_map('cl_board_doc_summary',$state['docs'])) : []] + $shared;
 }
