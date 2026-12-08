@@ -638,7 +638,9 @@ class Site37ReleaseTest(unittest.TestCase):
             self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
             self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
             gateway = updater.read(GATEWAY)
-            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            # 0.4.37 is a frozen artifact: compare it with the 0.1.48 manager inside its own package.
+            with ZipFile(directory / full) as frozen:
+                self.assertEqual(gateway, frozen.read(GATEWAY))
             self.assertIn(b"const MPM_VERSION = '0.1.48';", gateway)
         with ZipFile(directory / plugin) as new, \
              ZipFile(ARTIFACTS / 'candidates/site-0.4.36/school-classroom-plugin-v0.4.36.zip') as old:
@@ -677,6 +679,68 @@ class Site37ReleaseTest(unittest.TestCase):
             # The board control starts pressed, matching the server default.
             self.assertIn('aria-pressed="true"', plugin.read('room-view.php').decode())
             self.assertIn('boardShown', plugin.read('assets/classroom.js').decode())
+
+
+class Site38ReleaseTest(unittest.TestCase):
+    """The release that put the board, the book and the leave path right."""
+
+    def test_trust_chain(self):
+        directory = ARTIFACTS / 'candidates/site-0.4.38'
+        plugin = 'school-classroom-plugin-v0.4.38.zip'
+        update = 'baci-plugin-manager-update-v0.1.49.zip'
+        full = 'baci-plugin-manager-v0.1.49.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.38.zip'
+        expected = hashes((directory / 'SHA256SUMS-v0.4.38.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((directory / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(directory / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
+            self.assertEqual(outer.read('START-HERE-fa.txt'),
+                             (ROOT / 'docs/baci-classroom-site-v0.4.38.fa.txt').read_bytes())
+            for name, digest in hashes(outer.read('SHA256SUMS.txt')).items():
+                self.assertEqual(sha256(outer.read(name)).hexdigest(), digest)
+        with ZipFile(directory / update) as updater, ZipFile(directory / full) as complete, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.37/baci-plugin-manager-update-v0.1.48.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            gateway = updater.read(GATEWAY)
+            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            self.assertIn(b"const MPM_VERSION = '0.1.49';", gateway)
+        with ZipFile(directory / plugin) as new, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.37/school-classroom-plugin-v0.4.37.zip') as old:
+            raw = new.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(old.read('plugin.json'))
+            self.assertIn(f"'0.4.38' => '{sha256(raw).hexdigest()}'".encode(), gateway)
+            self.assertEqual(current['version'], '0.4.38')
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.37'])
+            self.assertEqual([field['key'] for field in current['settings']],
+                             [field['key'] for field in prior['settings']])
+            for name, digest in current['files'].items():
+                self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
+
+    def test_the_board_and_book_reach_the_recorder(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.38/school-classroom-plugin-v0.4.38.zip') as plugin:
+            activity = plugin.read('activity.php').decode()
+            # The recorder polls compactly. Without head on that reply board.js resets its canvas
+            # and the film keeps the empty-board message, which is what shipped in 0.4.37.
+            self.assertIn("return ['rev'=>$rev, 'head'=>$clock, 'cursor'=>$cursor, 'write'=>$write]", activity)
+            self.assertIn("'head'=>$clock, 'cursor'=>$cursor", activity)
+            # A compact reset still needs the document metadata, or the answer is discarded.
+            self.assertIn('A reset on a compact poll', activity)
+            # The default book must not be stripped from the archive, and the recorder may fetch it.
+            self.assertIn('$omit = false;', activity)
+            self.assertIn('The default book is a board source like any other',
+                          plugin.read('recording.php').decode())
+
+    def test_a_leave_does_not_close_the_class(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.38/school-classroom-plugin-v0.4.38.zip') as plugin:
+            lesson = plugin.read('lesson.php').decode()
+            self.assertIn('not a decision to end the class', lesson)
+            # The old behaviour paused the bell and then deleted the room on the same request.
+            self.assertNotIn("if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now)) cl_pause($lesson);\n    $s->put($lesson['id'], $lesson);",
+                             lesson)
+            self.assertIn('A leave never tears the room down on the spot', plugin.read('api.php').decode())
 
 
 if __name__ == '__main__':
