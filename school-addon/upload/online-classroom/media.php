@@ -68,6 +68,11 @@ function cl_media_permission(array $participant, string $identity): array
 /** Null identity reads the room default, not the policy of a particular participant. */
 function cl_access_enabled(array $lesson, string $feature, ?string $identity = null): bool
 {
+    // Class-wide pupil restrictions never revoke an admitted supervisor's own media.
+    // Membership is established by the verified SFU presence reconciliation, not the name alone.
+    if (in_array($feature, ['mic', 'camera'], true) && $identity !== null
+        && cl_media_identity($identity) && !cl_media_identity($identity, true)
+        && isset($lesson['staff'][$identity]) && ($lesson['seen'][$identity] ?? null) === $lesson['staff'][$identity]) return true;
     $rule = $lesson['access'][$feature] ?? [];
     if ($identity !== null && isset($rule['members'][$identity])) return $rule['members'][$identity] === true;
     return ($rule['all'] ?? false) === true;

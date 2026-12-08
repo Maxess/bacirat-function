@@ -229,6 +229,24 @@ foreach (['standard'=>[['CAMERA','MICROPHONE'],['CAMERA','MICROPHONE','SCREEN_SH
     must(array_values($granted) === $expected, 'mode limits real publish grants without changing microphones or allowed screen');
     if ($mode === 'audio') must(cl_screen_state($modeCfg,$testRoom) === null, 'no active screen in audio rooms');
 }
+$restricted = array_replace($active, ['access'=>['mic'=>['all'=>false], 'camera'=>['all'=>false]]]);
+must(cl_access_enabled($restricted,'mic','teacher-1') && cl_access_enabled($restricted,'camera','teacher-1'),
+    'class restrictions do not revoke an admitted teacher’s microphone or camera');
+must(!cl_access_enabled($restricted,'mic','student-1') && !cl_access_enabled($restricted,'camera','student-1'),
+    'class restrictions still apply to pupils');
+must(!cl_access_enabled($restricted,'mic','teacher-2'), 'unverified staff do not inherit the media exception');
+$restricted['camera_codec'] = 'vp8';
+$restrictedPeers = [];
+foreach ($teacherWire + $studentWire as $identity=>$sid) $restrictedPeers[$identity] = [
+    'identity'=>$identity,'sid'=>$sid,'permission'=>['canSubscribe'=>true,'canPublish'=>false], 'tracks'=>[]];
+$changes = [];
+must(cl_sync_media($modeCfg,$restricted,$restrictedPeers,static function ($method,$room,$payload) use (&$changes,$restrictedPeers) {
+    $id = $payload['identity'];
+    $changes[$id] = $payload['permission']['canPublishSources'];
+    return array_replace($restrictedPeers[$id], ['permission'=>$payload['permission']]);
+}, at:$t+9), 'restricted class grants are confirmed by the SFU');
+must(($changes['teacher-1'] ?? null) === ['CAMERA','MICROPHONE'] && !isset($changes['student-1']),
+    'SFU grants teacher media while leaving a restricted pupil listener-only');
 $qualityCfg = $cfg + ['room_video_quality'=>true, 'camera_high_size'=>'360x360','camera_high_fps'=>'20',
     'screen_medium_size'=>'854x480','screen_medium_fps'=>'5','screen_high_size'=>'480x480','screen_high_fps'=>'21'];
 $defaultLevels = array_fill_keys(array_keys(CL_QUALITY_FIELDS), 'default');

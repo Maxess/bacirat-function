@@ -287,9 +287,12 @@ function cl_rec_layout(array $cfg, array $job, array $lesson, bool $worker = fal
     $owner = cl_screen_state($cfg, $lesson);
     $screen = $prefs['screen'] ?? null;
     $camera = $prefs['camera'] ?? null;
-    return ['board'=>($prefs['board'] ?? false) === true, 'screen'=>$screen && $screen['owner'] === $owner ? $screen['track'] : null]
-        + (($job['camera_layout'] ?? false) === true
-            ? ['camera'=>$camera && cl_rec_camera_eligible($cfg, $lesson, $camera) ? $camera : null] : [])
+    $screen = $screen && $screen['owner'] === $owner ? $screen['track'] : null;
+    $camera = ($job['camera_layout'] ?? false) === true && $camera && cl_rec_camera_eligible($cfg, $lesson, $camera) ? $camera : null;
+    // Default to the board, and never leave the main frame without a source.
+    $board = ($prefs['board'] ?? true) === true || ($screen === null && $camera === null);
+    return ['board'=>$board, 'screen'=>$screen]
+        + (($job['camera_layout'] ?? false) === true ? ['camera'=>$camera] : [])
         + ($worker ? ['screenOwner'=>$owner] : []);
 }
 
