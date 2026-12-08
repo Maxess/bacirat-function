@@ -275,6 +275,13 @@ cl_board_read($s,$live,$admin,['lesson'=>$id,'epoch'=>cl_epoch($live),'sid'=>'PA
 $recorded = $worker('board',$id,$t+7,['room'=>$live['room'],'board'=>1,'ink'=>0,'compact'=>true])['board'];
 ok($recorded['view'] === $adminView && $recorded['cursor'] === 0 && !isset($recorded['navigate']),
     'the same recorder protocol receives the manager’s crop without recording view changes as ink');
+// Capture the actual persisted classroom ink over the same wire protocol used by the deferred recorder.
+$stroke = ['tool'=>'pen','id'=>str_repeat('a',32),'size'=>4,'color'=>'#0055aa','points'=>[[420,200],[9000,9800]]];
+cl_board_action($s,$live,['board'=>1,'strokes'=>[$stroke]],'board-ink');
+$inkFrame = $worker('board',$id,$t+7,['room'=>$live['room'],'board'=>0,'ink'=>0,'compact'=>true,'wire'=>1])['board'];
+ok($inkFrame['reset'] && $inkFrame['head'] > 0 && count($inkFrame['ops']) === 1
+    && $inkFrame['ops'][0]['points'] === $stroke['points'] && !isset($inkFrame['ops'][0]['author']),
+    'deferred recorder receives persisted board ink with ordered positions and no author');
 $staleRoom = $live['room'];
 $paused = array_replace($live, ['phase'=>'paused','room'=>null]);
 $s->put('lesson',$id,$paused);
