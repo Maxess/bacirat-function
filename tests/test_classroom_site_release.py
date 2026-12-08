@@ -488,7 +488,6 @@ class Site34ReleaseTest(unittest.TestCase):
             self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
             self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
             gateway = updater.read(GATEWAY)
-            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
             self.assertIn(b"const MPM_VERSION = '0.1.45';", gateway)
             self.assertIn(b"'0.4.33' => '017987b19dd6148cd010dcbd7c7f0876035ab6eea6f0c20e7aa560fe02601150'", gateway)
 
@@ -510,6 +509,49 @@ class Site34ReleaseTest(unittest.TestCase):
             })
             for name, checksum in current['files'].items():
                 self.assertEqual(sha256(new.read(name)).hexdigest(), checksum, name)
+
+
+class Site35CandidateTest(unittest.TestCase):
+    def test_candidate_integrity_and_compatibility(self):
+        directory = ARTIFACTS / 'candidates/site-0.4.35'
+        plugin = 'school-classroom-plugin-v0.4.35.zip'
+        update = 'baci-plugin-manager-update-v0.1.46.zip'
+        full = 'baci-plugin-manager-v0.1.46.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.35.zip'
+        expected = hashes((directory / 'SHA256SUMS-v0.4.35.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((directory / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(directory / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
+            self.assertEqual(outer.read('START-HERE-fa.txt'), (ROOT / 'docs/baci-classroom-site-v0.4.35.fa.txt').read_bytes())
+            self.assertIn('ناقص'.encode(), outer.read('START-HERE-fa.txt'))
+            for name, digest in hashes(outer.read('SHA256SUMS.txt')).items():
+                self.assertEqual(sha256(outer.read(name)).hexdigest(), digest)
+            self.assertEqual(outer.read(plugin), (directory / plugin).read_bytes())
+            self.assertEqual(outer.read(update), (directory / update).read_bytes())
+        with ZipFile(directory / update) as updater, ZipFile(directory / full) as complete, \
+             ZipFile(ARTIFACTS / 'baci-plugin-manager-update-v0.1.45.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
+            gateway = updater.read(GATEWAY)
+            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            self.assertIn(b"const MPM_VERSION = '0.1.46';", gateway)
+        with ZipFile(directory / plugin) as new, ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.34.zip') as old:
+            raw = new.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(old.read('plugin.json'))
+            self.assertIn(f"'0.4.35' => '{sha256(raw).hexdigest()}'".encode(), gateway)
+            self.assertEqual(current['version'], '0.4.35')
+            self.assertEqual(current['settings'], prior['settings'])
+            self.assertEqual(current['routes'], prior['routes'])
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.34'])
+            self.assertCountEqual(new.namelist(), ['plugin.json', *current['files']])
+            for name, digest in current['files'].items():
+                self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
+            for name in ('media.php','recording.php'):
+                self.assertEqual(new.read(name), (ROOT / 'school-addon/upload/online-classroom' / name).read_bytes())
+                self.assertNotEqual(new.read(name), old.read(name))
 
 
 

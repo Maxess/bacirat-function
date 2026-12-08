@@ -1,0 +1,4 @@
+d5180cb62964b509e7c9e50520a0425e1b8b282812abcc58e12772d78e95d5a9  baci-classroom-site-upgrade-v0.4.35.zip
+4ca77cc2c59bf7f1d2e14f5b901af3a8598fe9d6fe2d3d73a7415bbd137520a6  baci-plugin-manager-update-v0.1.46.zip
+044e4a1c0e2cab26890c278af850e967fbe9b3b22db04910cf1e76467a38802a  baci-plugin-manager-v0.1.46.zip
+28f67441b9523a44d4e654a1c1b1a33b6a5f3dd8dd5bdf0f80d0d957c6d7c131  school-classroom-plugin-v0.4.35.zip
