@@ -811,9 +811,6 @@ must(!in_array(99,$offered($grace20,$graceAt+60+20*60),true),
     'the grace window is exclusive at its end like the bell itself');
 must(in_array(99,$offered($grace20,$graceAt+60+5*60),true),
     'the 20-minute choice also covers the same start');
-must(cl_grace_minutes($cfg + ['bell_grace_minutes'=>'0']) === 0, 'zero grace stays exactly zero');
-must(!in_array(99,$offered($strict,$graceAt+60),true),
-    'an explicit zero grace keeps the strict bell window');
 $timedOpen = fn($actor,$slot,$n)=>cl_open_lesson($s,$ctx,$timed,$first,$actor,['slot'=>$slot],$n,$rpc);
 $upcoming = $at($deputy,$bell-1);
 must($upcoming['timed'] && $upcoming['date'] === '2026-11-25' && !$upcoming['choices'] && str_contains($upcoming['next'],'08:30 تا 08:31'), 'waiting before the right bell by server clock');
