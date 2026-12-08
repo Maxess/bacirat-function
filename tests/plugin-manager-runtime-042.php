@@ -131,7 +131,13 @@ try {
     }
 
     expect(!mpm_install($db, $dir, $package), 'new install is not an upgrade');
-    denied(fn()=>mpm_install($db, $dir, $package));
+    // Since 0.1.43 (d27a6b7) re-installing the byte-identical healthy release is an
+    // idempotent 'unchanged' upgrade, not a refusal. Files and data must stay untouched.
+    $firstRow = mpm_row($db, $slug);
+    expect(mpm_install($db, $dir, $package), 'byte-identical reinstall is reported as an in-place upgrade');
+    $again = mpm_row($db, $slug);
+    expect($again['manifest_sha'] === $firstRow['manifest_sha'] && $again['owner'] === $firstRow['owner']
+        && $again['version'] === $firstRow['version'], 'idempotent reinstall keeps the same release and owner');
     $row = mpm_row($db, $slug); $path = mpm_path($dir, $row);
     expect($path === $dir . '/plugins/school-classroom/' . $row['owner'] && $row['state'] === 'disabled' && is_file($path . '/index.php'), 'new install has a dedicated private folder');
     expect(scandir($root . '/plugins') === ['.', '..', 'school-plugins.php'] && !file_exists($root . '/school-plugins.php'), 'no plugin payload or root gateway in the document tree');
@@ -195,8 +201,14 @@ try {
     expect(mpm_release_dir($dir, $row) === $staging && mpm_manifest_for($dir, $row) === $newManifest, 'staged release verified after retry');
     expect($db->query("SELECT settings FROM `$table`")->fetchColumn() === $stored && mpm_settings($db, $dir, $row) === $previous, 'upgrade keeps settings ciphertext and contents byte-for-byte');
     expect($menus() === $managerMenus && $normal() === $before, 'upgrade does not edit host panels or school records');
-    denied(fn()=>mpm_install($db, $dir, $upgrade));
-    denied(fn()=>mpm_install($db, $dir, $package));
+    // Same-manifest and older healthy packages are in-place upgrades (unchanged/downgraded
+    // since 0.1.43); only dispatching a still-disabled plugin must fail.
+    expect(mpm_install($db, $dir, $upgrade) && mpm_row($db, $slug)['version'] === $newManifest['version'],
+        'byte-identical upgrade is an unchanged in-place result with the same release');
+    expect(mpm_install($db, $dir, $package) && mpm_row($db, $slug)['version'] === '0.2.0',
+        'an approved older package is installed as a guarded downgrade');
+    expect(mpm_install($db, $dir, $upgrade) && mpm_row($db, $slug)['version'] === $newManifest['version'],
+        'roll forward to the reviewed newer release after the downgrade');
     denied(fn()=>mpm_dispatch($db, $site, $slug, 'page'));
     http_response_code(200);
     denied(fn()=>submit($db, $site, 'enable')); // Older version needs the native upgrade.
@@ -737,7 +749,7 @@ try {
     submit($db,$site,'prepare-update');
     expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.32-base-669d5ab6.zip'), 'upgrade the .31 site');
     $row = mpm_row($db,$slug);
-    expect(MPM_VERSION === '0.1.42' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
+    expect(MPM_VERSION === '0.1.44' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
         && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup
@@ -1033,7 +1045,9 @@ try {
     // If a table at the expected name is no longer ours, block routes but do not touch it.
     mpm_query($db, "UPDATE `$table` SET owner='not-ours' WHERE id=1");
     denied(fn()=>submit($db, $site, 'remove', ['confirm_delete'=>'yes']));
-    expect(mpm_row($db, $slug)['state'] === 'removing' && mpm_table_exists($db, $table), 'unowned table stays intact; plugin inaccessible');
+    // Since 0.1.44 (f135e19) a failed removal leaves a recoverable 'disabled' state instead of
+    // a stuck 'removing' one; the unowned table must still stay intact and routes must stay closed.
+    expect(mpm_row($db, $slug)['state'] === 'disabled' && mpm_table_exists($db, $table), 'unowned table stays intact; plugin inaccessible');
     mpm_query($db, "UPDATE `$table` SET owner=? WHERE id=1", [$row['owner']]);
     file_put_contents($work . '/outside.txt', 'do not delete');
     if (function_exists('symlink')) @symlink($work . '/outside.txt', $path . '/outside-link');

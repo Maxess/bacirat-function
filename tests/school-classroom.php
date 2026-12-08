@@ -130,11 +130,15 @@ $permissions['teacher-1'] = array_replace($both, ['canPublishSources'=>[], 'canP
 $tracks['teacher-1'] = [1,2,3,4];
 check($refresh($get()) && $permissions['teacher-1'] === $listener && !$tracks['teacher-1'],'wildcard SDK state never passes permission checks');
 // A real same-SID pulse opts only the active presenter into lossy board data.
+// A class-wide media revocation remains in effect for pupils; admitted staff keep their own
+// microphone/camera exactly as fca9d30 and classroom-lessons.php require, so the expectations
+// below are staff media without data, pupil listener-only.
 $dataLesson = array_replace($get(), ['phase'=>'live','staff'=>['teacher-1'=>'PA_Staff','admin-1'=>'PA_Admin'],'teacher'=>1]);
 foreach (['teacher-1','admin-1','student-1'] as $who) $dataLesson['pulses'][$who]['board_wire'] = true;
-check($refresh($dataLesson) && $permissions['teacher-1'] === array_replace($listener,['canPublishData'=>true])
-    && !$permissions['admin-1']['canPublishData'] && !$permissions['student-1']['canPublishData'],
-    'only the confirmed presenter may publish data, independently of audio/video grants');
+check($refresh($dataLesson) && $permissions['teacher-1'] === array_replace($both,['canPublishData'=>true])
+    && $permissions['admin-1'] === array_replace($both,['canPublishData'=>false]) && $permissions['student-1']['canPublishData'] === false
+    && !$permissions['student-1']['canPublish'],
+    'only the confirmed presenter may publish data; restricted pupils stay listeners while admitted staff keep media');
 $handoff = $dataLesson;
 unset($handoff['staff']['teacher-1']);
 check($refresh($handoff) && !$permissions['teacher-1']['canPublishData'] && $permissions['admin-1']['canPublishData'],
@@ -161,7 +165,8 @@ $tracks['teacher-1'] = ['MICROPHONE','CAMERA'];
 $owned = $screen($teacher,'PA_Staff',true);
 check($owned['screen'] === ['identity'=>'teacher-1','sid'=>'PA_Staff'] && $permissions['teacher-1'] === $limit(['CAMERA','MICROPHONE','SCREEN_SHARE']),
     'pilot grants exactly one extra video source to a confirmed moderator');
-check($tracks['teacher-1'] === ['MICROPHONE','CAMERA'] && $permissions['admin-1'] === $listener, 'no automatic screen or general publish grant');
+check($tracks['teacher-1'] === ['MICROPHONE','CAMERA'] && $permissions['admin-1'] === $both,
+    'no automatic screen share; the admitted admin keeps only its own microphone/camera grants');
 blocked(fn()=>$screen($admin,'PA_Admin',true),409);
 $tracks['teacher-1'][] = 'SCREEN_SHARE';
 $current = $get();
@@ -174,14 +179,14 @@ $broken['teacher-1'] = 'ignored';
 blocked(fn()=>$screen($teacher,'PA_Staff',false),502);
 check(cl_screen_state($pilot,$get()) === null && $get()['media_pending'], 'intent to revoke persists on SFU error');
 blocked(fn()=>$screen($admin,'PA_Admin',true),502);
-check($permissions['admin-1'] === $listener, 'never grant a second stream until old source is confirmed removed');
+check($permissions['admin-1'] === $both, 'never grant a second stream until the old source is confirmed removed; own staff media stays');
 unset($broken['teacher-1']);
 $screen($admin,'PA_Admin',true);
-check($permissions['teacher-1'] === $both && $tracks['teacher-1'] === ['MICROPHONE','CAMERA'] && $permissions['admin-1'] === $limit(['SCREEN_SHARE']),
+check($permissions['teacher-1'] === $both && $tracks['teacher-1'] === ['MICROPHONE','CAMERA'] && $permissions['admin-1'] === $limit(['CAMERA','MICROPHONE','SCREEN_SHARE']),
     'sharing moves without stopping previous independent media');
 $current=$get();
 cl_refresh_screen($current,$pilot,['admin-1'=>$peer('admin-1')],$now+CL_SCREEN_LEASE+1);
-check(cl_screen_state($pilot,$current) === null && $refresh($current) && $permissions['admin-1'] === $listener,'unused presentation expires and its permit is removed');
+check(cl_screen_state($pilot,$current) === null && $refresh($current) && $permissions['admin-1'] === $both,'unused presentation expires and only its own source is removed');
 
 $s->put('lesson',$lesson['id'],$current);
 $screenBody = ['sid'=>'PA_Staff','identity'=>'student-1','targetSid'=>'PA_Pupil','enabled'=>true];

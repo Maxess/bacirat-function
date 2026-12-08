@@ -791,7 +791,29 @@ $bell = strtotime('2026-11-25T05:00:00Z'); // Wednesday 08:30 Asia/Tehran.
 $end = $bell + 60;
 $hours = [1=>['start'=>'08:30','end'=>'08:31'], 2=>['start'=>'08:31','end'=>'09:15'], 4=>['start'=>'10:20','end'=>'11:05']];
 $timed = $cfg + ['bell_hours'=>$hours];
+// The configured 5/15/20-minute grace widens only the start gate; 0 keeps the strict window.
+must(cl_grace_minutes($cfg) === 5 && cl_grace_minutes(['bell_grace_minutes'=>'15']) === 15
+    && cl_grace_minutes(['bell_grace_minutes'=>'20']) === 20 && cl_grace_minutes(['bell_grace_minutes'=>0]) === 0
+    && cl_grace_minutes(['bell_grace_minutes'=>'7']) === 5 && cl_grace_minutes(['bell_grace_minutes'=>'x']) === 5,
+    'grace minutes accept only the reviewed 0/5/15/20 choices and fall back to 5');
+$grace20 = array_replace($timed, ['bell_grace_minutes'=>'20']);
 $at = fn($actor,$n)=>cl_staff_schedule($s,$timed,$first,$actor,$n);
+$graceAt = $bell + 7*86400; // Next week's identical Wednesday bell keeps its own occurrence.
+$offered = fn(array $policy,int $when): array => array_column(cl_staff_schedule($s,$policy,$first,$deputy,$when)['choices'],'id');
+must(in_array(99,$offered($grace20,$graceAt+60+19*60),true),
+    'a bell still opens after its timetable end inside the chosen grace');
+$strict = array_replace($timed, ['bell_grace_minutes'=>'0']);
+must(!in_array(99,$offered($strict,$graceAt+60),true),
+    'an explicit zero grace closes the bell at its end, unlike the five-minute default');
+must(in_array(99,$offered($timed,$graceAt+60),true),
+    'the documented five-minute default covers the first minutes after the bell');
+must(!in_array(99,$offered($grace20,$graceAt+60+20*60),true),
+    'the grace window is exclusive at its end like the bell itself');
+must(in_array(99,$offered($grace20,$graceAt+60+5*60),true),
+    'the 20-minute choice also covers the same start');
+must(cl_grace_minutes($cfg + ['bell_grace_minutes'=>'0']) === 0, 'zero grace stays exactly zero');
+must(!in_array(99,$offered($strict,$graceAt+60),true),
+    'an explicit zero grace keeps the strict bell window');
 $timedOpen = fn($actor,$slot,$n)=>cl_open_lesson($s,$ctx,$timed,$first,$actor,['slot'=>$slot],$n,$rpc);
 $upcoming = $at($deputy,$bell-1);
 must($upcoming['timed'] && $upcoming['date'] === '2026-11-25' && !$upcoming['choices'] && str_contains($upcoming['next'],'08:30 تا 08:31'), 'waiting before the right bell by server clock');
@@ -834,7 +856,12 @@ $event('participant_left',$secondRoom,$secondBell['deadline'],'teacher-2','PA_Ot
 must(!cl_active($s,10) && !isset($sfus[$secondRoom]) && cl_report_detail($s,$other,$secondBell['id']), 'a signed event also finalizes an expired bell without a browser request');
 $fourth = strtotime('2026-11-25T06:50:00Z');
 must(array_column($at($teacher,$fourth)['choices'],'id') === [74], 'fourth bell maps to the normalized school period number');
-must(!$at($teacher,$fourth+2700)['choices'], 'bell end is exclusive, even if it was never opened');
+must(in_array(74,array_column($at($teacher,$fourth+2700)['choices'],'id'),true),
+    'the default grace keeps the fourth bell startable exactly at its end');
+must(!in_array(74,array_column($at($teacher,$fourth+2700+300)['choices'],'id'),true),
+    'the fourth bell closes at the end of its grace window');
+must(array_column(cl_staff_schedule($s,array_replace($timed,['bell_grace_minutes'=>'0']),$first,$teacher,$fourth+2700)['choices'],'id') === [],
+    'with an explicit zero grace nothing is offered after the bell end');
 // A repeat lives beside, not on top of, the finished ordinary bell. Outside the original hours is intentional.
 $firstReport = cl_report_detail($s,$teacher,$firstBell['id']);
 $repeatCfg = $timed + ['repeat_bells'=>true];

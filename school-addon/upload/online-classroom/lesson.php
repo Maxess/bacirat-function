@@ -202,9 +202,10 @@ function cl_staff_schedule(ClassroomStore $s, array $cfg, array $class, array $a
             }
             continue;
         }
-        $window = cl_bell_window($hours, $slot['period'], $now);
-        if ($hours && (!$window || $now >= $window['end'])) continue;
-        $when = $window ? ' · ' . $window['label'] : '';
+        $window = cl_bell_open_check($hours, $slot['period'], $now, cl_grace_minutes($cfg));
+        // Inside the grace window the class is still offered as a normal start, not skipped.
+        if ($hours && (!$window || $now >= $window['open_end'])) continue;
+        $when = $window ? ' · ' . $window['label'] . ($now >= $window['end'] ? cl_bell_grace_label(cl_grace_minutes($cfg)) : '') : '';
         $label .= $when;
         if ($window && $now < $window['start']) {
             if ($window['start'] < $soonest) {
@@ -277,10 +278,17 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
             if ($s->get('lesson', $id)) throw new ClassroomError(409, 'این زنگ امروز پایان یافته است.');
             $hours = $cfg['bell_hours'] ?? [];
             if ($hours) {
-                $window = cl_bell_window($hours, $slot['period'], $now);
+                $grace = cl_grace_minutes($cfg);
+                $window = cl_bell_open_check($hours, $slot['period'], $now, $grace);
                 if (!$window) throw new ClassroomError(409, 'برای این زنگ در تنظیمات کلاس مجازی ساعتی ثبت نشده است.');
-                if ($now < $window['start'] || $now >= $window['end']) {
-                    throw new ClassroomError(409, 'این زنگ فقط از ' . $window['label'] . ' به وقت تهران قابل شروع است.');
+                if ($now < $window['start'] || $now >= $window['open_end']) {
+                    throw new ClassroomError(409, 'این زنگ فقط از ' . $window['label'] . ' به وقت تهران قابل شروع است'
+                        . ($grace > 0 ? ' (حداکثر ' . $grace . ' دقیقه پس از پایان ساعت زنگ)' : '') . '.');
+                }
+                if ($now >= $window['end']) {
+                    // A late start inside the grace keeps the bell open only to the grace end,
+                    // never into the next Tehran day; an on-time start keeps the original cutoff.
+                    $window['end'] = min($window['open_end'], cl_tehran_midnight($now));
                 }
             }
         }

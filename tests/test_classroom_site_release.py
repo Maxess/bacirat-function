@@ -536,7 +536,10 @@ class Site35CandidateTest(unittest.TestCase):
             self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
             self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
             gateway = updater.read(GATEWAY)
-            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            # The 0.4.35 candidate is a frozen artifact: compare it with the 0.1.46 manager
+            # ZIP it shipped from, not with the live source (which moves on with each release).
+            with ZipFile(ARTIFACTS / 'candidates/site-0.4.35/baci-plugin-manager-v0.1.46.zip') as frozen:
+                self.assertEqual(gateway, frozen.read(GATEWAY))
             self.assertIn(b"const MPM_VERSION = '0.1.46';", gateway)
         with ZipFile(directory / plugin) as new, ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.34.zip') as old:
             raw = new.read('plugin.json')
@@ -553,6 +556,59 @@ class Site35CandidateTest(unittest.TestCase):
                 self.assertEqual(new.read(name), (ROOT / 'school-addon/upload/online-classroom' / name).read_bytes())
                 self.assertNotEqual(new.read(name), old.read(name))
 
+
+
+class Site36ReleaseTest(unittest.TestCase):
+    def test_grace_minutes_release_keeps_the_full_trust_chain(self):
+        directory = ARTIFACTS / 'candidates/site-0.4.36'
+        plugin = 'school-classroom-plugin-v0.4.36.zip'
+        update = 'baci-plugin-manager-update-v0.1.47.zip'
+        full = 'baci-plugin-manager-v0.1.47.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.36.zip'
+        expected = hashes((directory / 'SHA256SUMS-v0.4.36.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((directory / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(directory / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
+            self.assertEqual(outer.read('START-HERE-fa.txt'), (ROOT / 'docs/baci-classroom-site-v0.4.36.fa.txt').read_bytes())
+            for name, digest in hashes(outer.read('SHA256SUMS.txt')).items():
+                self.assertEqual(sha256(outer.read(name)).hexdigest(), digest)
+        with ZipFile(directory / update) as updater, ZipFile(directory / full) as complete, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.35/baci-plugin-manager-update-v0.1.46.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            self.assertTrue(all(updater.read(n) == complete.read(n) for n in updater.namelist()))
+            gateway = updater.read(GATEWAY)
+            self.assertEqual(gateway, (ROOT / 'plugin-manager' / GATEWAY).read_bytes())
+            self.assertIn(b"const MPM_VERSION = '0.1.47';", gateway)
+        with ZipFile(directory / plugin) as new, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.35/school-classroom-plugin-v0.4.35.zip') as old:
+            raw = new.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(old.read('plugin.json'))
+            self.assertIn(f"'0.4.36' => '{sha256(raw).hexdigest()}'".encode(), gateway)
+            self.assertEqual(current['version'], '0.4.36')
+            self.assertEqual(current['routes'], prior['routes'])
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.35'])
+            # Adding a reviewed setting is a compatible change: nothing is renamed or removed,
+            # and the new control appears exactly once with a documented default.
+            prior_keys = [field['key'] for field in prior['settings']]
+            current_keys = [field['key'] for field in current['settings']]
+            self.assertEqual([key for key in current_keys if key not in prior_keys], ['bell_grace_minutes'])
+            self.assertEqual(current_keys[:prior_keys.index('bell_hours') + 1], prior_keys[:prior_keys.index('bell_hours') + 1])
+            grace = current['settings'][current_keys.index('bell_grace_minutes')]
+            self.assertEqual(grace['type'], 'select')
+            self.assertEqual(grace['default'], '5')
+            self.assertEqual(grace['options'], ['0', '5', '15', '20'])
+            self.assertCountEqual(new.namelist(), ['plugin.json', *current['files']])
+            for name, digest in current['files'].items():
+                self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
+            # Runtime behavior changed only in the shared calendar/lesson sources.
+            for name in ('school.php', 'lesson.php'):
+                self.assertEqual(new.read(name), (ROOT / 'school-addon/upload/online-classroom' / name).read_bytes())
+                self.assertNotEqual(new.read(name), old.read(name))
+            for name in ('core.php', 'activity.php', 'media.php', 'recording.php', 'assets/classroom.js'):
+                self.assertEqual(new.read(name), old.read(name), name)
 
 
 if __name__ == '__main__':

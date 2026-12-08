@@ -740,7 +740,7 @@ try {
     submit($db,$site,'prepare-update');
     expect(mpm_install($db,$dir,__DIR__ . '/../artifacts/school-classroom-plugin-v0.4.32.zip'), 'upgrade the .31 site');
     $row = mpm_row($db,$slug);
-    expect(MPM_VERSION === '0.1.45' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
+    expect(MPM_VERSION === '0.1.47' && $row['version'] === '0.4.32' && $row['state'] === 'disabled'
         && mpm_owned_row($db,$row)['settings'] === $paired && mpm_check_store($db,$row) === $store && $row['owner'] === $oldRow['owner']
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='lesson' AND item=?",[$oldId])->fetchColumn() === $finishedBefore
         && mpm_query($db,"SELECT payload FROM `$store` WHERE bucket='record-links' AND item=?",['1404/1405:22'])->fetchColumn() === $linkedGroup
@@ -1033,6 +1033,44 @@ try {
         expect(!mpm_table_exists($db, $table) && !mpm_row($db, $slug) && !file_exists(mpm_path($dir, $attempt)), 'aborted install recoverable despite partially applied DDL');
         foreach (['classes', 'students', 'admins', 'settings', 'academic_years', MPM_REGISTRY, MPM_SITE] as $fixtureTable) $db->exec("DROP TABLE `$fixtureTable`");
     }
+    // The 0.4.36 grace control is saved by the same form as the bell hours. Neither the
+    // bell-hours form nor the general settings form may wipe the other one's values, and
+    // only 0/5/15/20 are accepted. Install the previous release first so the upgrade path
+    // that real schools take is the one under test.
+    // A previously removed plugin is a new disabled installation, not an upgrade.
+    expect(!mpm_install($db, $dir, __DIR__ . '/../artifacts/candidates/site-0.4.35/school-classroom-plugin-v0.4.35.zip'),
+        'fresh 0.4.35 install after complete removal');
+    $row = mpm_row($db, $slug);
+    expect($row['version'] === '0.4.35', 'previous release is the baseline for the upgrade');
+    mpm_write_settings($db, $dir, $row, ['api_key'=>'keep-key', 'signal_url'=>'wss://media.example.ir',
+        'bell_hours'=>[1=>['start'=>'08:30','end'=>'09:15']]]);
+    $kept = mpm_settings($db, $dir, $row);
+    $upgrade = null;
+    expect(mpm_install($db, $dir, __DIR__ . '/../artifacts/candidates/site-0.4.36/school-classroom-plugin-v0.4.36.zip', $upgrade)
+        && ($upgrade['type'] ?? null) === 'upgraded', '0.4.35 upgrades to the 0.4.36 grace release');
+    $row = mpm_row($db, $slug);
+    expect($row['version'] === '0.4.36' && mpm_settings($db, $dir, $row) === $kept,
+        'existing settings, keys and bell hours survive the upgrade byte-for-byte');
+    // An empty or unknown select is normalized by the renderer to the 5 minute default; the
+    // stored row itself is never allowed to hold an out-of-list value.
+    expect(mpm_grace_choice('') === '5' && mpm_grace_choice('7') === '5' && mpm_grace_choice('20') === '20',
+        'the grace helper normalizes empty and unknown values to the documented default');
+    submit($db, $site, 'bell-hours', ['bell_hours'=>$hours, 'bell_grace_minutes'=>'20']);
+    expect(mpm_settings($db, $dir, $row)['bell_grace_minutes'] === '20', 'grace minutes saved beside the bell hours');
+    denied(fn()=>submit($db, $site, 'bell-hours', ['bell_hours'=>$hours, 'bell_grace_minutes'=>'7']));
+    expect(mpm_settings($db, $dir, $row)['bell_grace_minutes'] === '20', 'only 0/5/15/20 grace choices are accepted');
+    submit($db, $site, 'bell-hours', ['bell_hours'=>$hours]);
+    expect(mpm_settings($db, $dir, $row)['bell_grace_minutes'] === '20',
+        'a bell-hours form without the select keeps the stored grace');
+    submit($db, $site, 'settings', ['settings'=>$mediaInput + ['api_secret'=>str_repeat('m',64),
+        'recording_delay_minutes'=>'180', 'attendance_min_minutes'=>'0', 'recording_secret'=>str_repeat('r',48)]]);
+    expect(mpm_settings($db, $dir, $row)['bell_grace_minutes'] === '20',
+        'the general settings form keeps the stored grace');
+    submit($db, $site, 'bell-hours', ['bell_hours'=>$hours, 'bell_grace_minutes'=>'5']);
+    expect(mpm_settings($db, $dir, $row)['bell_grace_minutes'] === '5', 'the default can be restored explicitly');
+    ob_start(); mpm_render_settings($db,$site,'fixture','', 'school-classroom-settings.php?embedded=1'); $graceUi=ob_get_clean();
+    expect(str_contains($graceUi, 'name="bell_grace_minutes"') && str_contains($graceUi, 'value="20"')
+        && str_contains($graceUi, 'value="5" selected'), 'the select is rendered inside the bell-hours form with the saved value');
     echo strtoupper($db->getAttribute(PDO::ATTR_DRIVER_NAME)) . " PASS native gateway, private files, guarded migration, bell-hours/Friday settings, active menu state and scoped purge\n";
 } finally {
     mpm_remove_tree($work);

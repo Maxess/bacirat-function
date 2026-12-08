@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-const MPM_VERSION = '0.1.46';
+const MPM_VERSION = '0.1.47';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -57,6 +57,7 @@ const MPM_CATALOG = [
         '0.4.33' => '017987b19dd6148cd010dcbd7c7f0876035ab6eea6f0c20e7aa560fe02601150',
         '0.4.34' => '40243d4eaf2d07baba1aee022a6b05502d0cba8eca95d9819bc32effa45b8cf6',
         '0.4.35' => 'ff63a18b5cc5411ee5a974a410573fb3defb1b8fb3a67bf161a36820b354de7a',
+        '0.4.36' => 'd0fba23a6bad8daabde7bda258bc20b8a0da294bb7d17ffa87722b56c68b86ac',
     ],
 ];
 
@@ -1584,8 +1585,22 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             $values = mpm_settings($db, $dir, $row);
             if ($hours === []) unset($values['bell_hours']);
             else $values['bell_hours'] = $hours;
+            // The grace select lives in the same form, so one save keeps both keys and the
+            // ordinary settings form (which never posts bell_hours) preserves them too.
+            if (mpm_has_setting($manifest, 'bell_grace_minutes', 'select')) {
+                if (array_key_exists('bell_grace_minutes', $_POST)) {
+                    $grace = $_POST['bell_grace_minutes'];
+                    if (!is_string($grace) || !in_array($grace, array_map('strval', array_keys(MPM_GRACE_OPTIONS)), true)) {
+                        throw new MpmNotice('مهلت پس از ساعت زنگ فقط ۰، ۵، ۱۵ یا ۲۰ دقیقه است.');
+                    }
+                    $values['bell_grace_minutes'] = $grace;
+                }
+            }
             mpm_write_settings($db, $dir, $row, $values);
-            return $hours === [] ? 'ساعت‌بندی خاموش شد؛ انتخاب زنگ از برنامهٔ امروز انجام می‌شود.' : 'ساعت زنگ‌ها ذخیره شد؛ زنگی که قبلاً باز شده ساعت پایان قبلی را حفظ می‌کند.';
+            $grace = $values['bell_grace_minutes'] ?? MPM_GRACE_DEFAULT;
+            return $hours === []
+                ? 'ساعت‌بندی خاموش شد؛ انتخاب زنگ از برنامهٔ امروز انجام می‌شود. مهلت پس از ساعت زنگ روی ' . $grace . ' دقیقه ماند.'
+                : 'ساعت زنگ‌ها ذخیره شد؛ زنگی که قبلاً باز شده ساعت پایان قبلی را حفظ می‌کند. مهلت پس از پایان زنگ ' . $grace . ' دقیقه است.';
         }
         if ($action === 'friday-test' && mpm_native_release($row) && mpm_has_setting($manifest, 'friday_test', 'friday-test')) {
             $values = mpm_settings($db, $dir, $row);
@@ -1704,7 +1719,17 @@ function mpm_settings_fragment(array $view, string $formAction = 'other-settings
     catch (Throwable $error) { echo '<p role="alert">تنظیمات افزونه‌ها کامل بارگیری نشد.</p>'; }
 }
 
-function mpm_render_bell_hours(string $csrf, string $slug, array $hours, string $action): void
+const MPM_GRACE_OPTIONS = ['0'=>'بدون مهلت (فقط تا پایان ساعت زنگ)',
+    '5'=>'۵ دقیقه (پیش‌فرض)','15'=>'۱۵ دقیقه','20'=>'۲۰ دقیقه'];
+// PHP turns numeric-string array keys into ints; normalize before any comparison.
+const MPM_GRACE_DEFAULT = '5';
+
+function mpm_grace_choice(mixed $value): string
+{
+    return is_string($value) && array_key_exists($value, MPM_GRACE_OPTIONS) ? $value : MPM_GRACE_DEFAULT;
+}
+
+function mpm_render_bell_hours(string $csrf, string $slug, array $hours, string $action, string $grace = MPM_GRACE_DEFAULT): void
 {
     echo '<form class="mb-3" method="post" action="' . $action . '">';
     mpm_hidden($csrf, 'bell-hours', $slug);
@@ -1719,7 +1744,15 @@ function mpm_render_bell_hours(string $csrf, string $slug, array $hours, string 
         }
         echo '</tr>';
     }
-    echo '</tbody></table></div><p class="text-muted">تغییر ساعت‌ها نیاز به غیرفعال‌کردن افزونه ندارد و زنگ باز را قطع نمی‌کند.</p>'
+    echo '</tbody></table></div>'
+        . '<p class="mb-2"><label>مهلت ورود/برگزاری مجدد پس از پایان ساعت زنگ: <select name="bell_grace_minutes">';
+    foreach (MPM_GRACE_OPTIONS as $value=>$title) {
+        $value = (string)$value;
+        echo '<option value="' . mpm_html($value) . '"' . ($value === mpm_grace_choice($grace) ? ' selected' : '') . '>' . mpm_html($title) . '</option>';
+    }
+    echo '</select></label></p>'
+        . '<p class="text-muted">اگر دبیر پس از ساعت پایانیِ زنگ در این مهلت کلاس را شروع کند، زنگ فقط تا پایان همین مهلت باز می‌ماند و به روز بعد سرایت نمی‌کند. این مهلت برای زنگ‌های در حال اجرا تغییری نمی‌دهد.</p>'
+        . '<p class="text-muted">تغییر ساعت‌ها نیاز به غیرفعال‌کردن افزونه ندارد و زنگ باز را قطع نمی‌کند.</p>'
         . '<button class="btn btn-primary" type="submit">ذخیرهٔ ساعت زنگ‌ها</button></fieldset></form>';
 }
 
@@ -1919,7 +1952,13 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
             if ($group !== null) echo '</fieldset>';
             echo '<button class="btn btn-primary" type="submit">ذخیرهٔ تنظیمات</button></form>';
         }
-        if ($manifest && $settingsReadable && $compatible && mpm_has_setting($manifest, 'bell_hours', 'bell-hours')) mpm_render_bell_hours($csrf, $slug, $values['bell_hours'] ?? [], $action);
+        if ($manifest && $settingsReadable && $compatible && mpm_has_setting($manifest, 'bell_hours', 'bell-hours')) {
+            $graceField = null;
+            foreach ($manifest['settings'] as $field) if ($field['key'] === 'bell_grace_minutes' && $field['type'] === 'select') $graceField = $field;
+            $grace = $graceField !== null
+                ? mpm_grace_choice($values['bell_grace_minutes'] ?? ($graceField['default'] ?? MPM_GRACE_DEFAULT)) : MPM_GRACE_DEFAULT;
+            mpm_render_bell_hours($csrf, $slug, $values['bell_hours'] ?? [], $action, $grace);
+        }
         if ($manifest && $settingsReadable && $compatible && mpm_has_setting($manifest, 'friday_test', 'friday-test')) {
             mpm_render_friday_test($csrf, $slug, $values['friday_test'] ?? [], $row['state'] === 'enabled',
                 version_compare($row['version'], MPM_CLASSROOM_PUPIL_TRIAL, '>='), $action);

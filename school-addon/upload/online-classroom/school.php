@@ -222,6 +222,18 @@ function cl_period_key(string $label): string
 }
 
 /** The weekly timetable maps the numbered bell to a class; its hours come from the plugin. */
+// Fixed reviewable choices; anything else falls back to the documented default.
+const CL_GRACE_OPTIONS = [0, 5, 15, 20];
+const CL_GRACE_DEFAULT = 5;
+
+function cl_grace_minutes(array $cfg): int
+{
+    $value = $cfg['bell_grace_minutes'] ?? CL_GRACE_DEFAULT;
+    // No ext-ctype dependency: school hosts are not guaranteed to ship every extension.
+    $minutes = is_int($value) || (is_string($value) && preg_match('/^[0-9]{1,3}$/D', $value)) ? (int)$value : -1;
+    return in_array($minutes, CL_GRACE_OPTIONS, true) ? $minutes : CL_GRACE_DEFAULT;
+}
+
 function cl_bell_window(array $hours, string $period, int $now): ?array
 {
     $pair = $hours[cl_period_key($period)] ?? null;
@@ -229,6 +241,22 @@ function cl_bell_window(array $hours, string $period, int $now): ?array
     $day = cl_day($now);
     $stamp = static fn(string $time): int => $day->setTime((int)substr($time, 0, 2), (int)substr($time, 3, 2))->getTimestamp();
     return ['start'=>$stamp($pair['start']), 'end'=>$stamp($pair['end']), 'label'=>$pair['start'] . ' تا ' . $pair['end']];
+}
+
+/** The verdict for opening a live (or repeat) bell, including the configured grace minutes. */
+function cl_bell_open_check(array $hours, string $period, int $now, int $grace): ?array
+{
+    $window = cl_bell_window($hours, $period, $now);
+    if ($window === null) return null;
+    // A live start may run past the timetable end only by the grace the school chose.
+    // Deadline-based expiries stay untouched; this only widens the start gate.
+    $window['open_end'] = $window['end'] + max(0, $grace) * 60;
+    return $window;
+}
+
+function cl_bell_grace_label(int $grace): string
+{
+    return $grace > 0 ? ' (یا تا ' . $grace . ' دقیقه پس از پایان)' : '';
 }
 
 function cl_slots_for_date(PDO $db, array $class, int $now): array
