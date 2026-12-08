@@ -14,6 +14,11 @@ const CL_PULSE_TTL = 12;
 const CL_START_SECONDS = 32;
 const CL_MAX_LESSON_SECONDS = 7200;
 const CL_REPEAT_PREFIX = 'repeat-';
+// A brief teacher outage (metered, mobile CGNAT) must not drop the whole class. The bell stays
+// open for pupils, the board and its ink stay readable, and recording keeps running.
+const CL_TEACHER_GRACE = 300;      // 5 min: pupils are put out and the film is cut here, only here.
+const CL_TEACHER_ABANDON = 900;    // 15 min: the bell ends and the film is handed to the bot.
+const CL_TEACHER_BOARD_KEEP = 1200; // 20 min: board, book and class scratch data are purged.
 
 function cl_board_wire(array $input): bool
 {
@@ -86,11 +91,39 @@ function cl_has_staff(array $lesson, int $now): bool
         && $lesson['pulses'][$who]['at'] >= $now - CL_PULSE_TTL, ARRAY_FILTER_USE_BOTH);
 }
 
+/** True while a verified supervisor is still connected; the outage clock is stamped on the way out. */
+function cl_teacher_outage(array $lesson, int $now): ?int
+{
+    return isset($lesson['outage_since']) && is_int($lesson['outage_since']) ? $lesson['outage_since'] : null;
+}
+
+/** Seconds the room has been without its teacher, or null when someone is present. */
+function cl_outage_age(array $lesson, int $now): ?int
+{
+    $since = cl_teacher_outage($lesson, $now);
+    return $since === null ? null : max(0, $now - $since);
+}
+
+/** The bell is still open for pupils while the outage is shorter than the grace. */
+function cl_teacher_grace_open(array $lesson, int $now): bool
+{
+    $age = cl_outage_age($lesson, $now);
+    return $age === null || $age < CL_TEACHER_GRACE;
+}
+
+/** Pupils may only be admitted while a supervisor is present or still inside the grace. */
+function cl_pupils_allowed(array $lesson, int $now): bool
+{
+    return cl_has_staff($lesson, $now) || cl_teacher_grace_open($lesson, $now);
+}
+
 function cl_lesson_live(array $lesson, int $now): bool
 {
+    // A teacher outage inside the grace keeps the bell live: pupils stay, the board stays
+    // readable and the film keeps running. Past the grace the bell is no longer live to them.
     return $lesson['phase'] === 'live' && $lesson['sample'] >= $now - CL_SAMPLE_TTL && $now < $lesson['deadline']
         && $lesson['date'] === cl_day($now)->format('Y-m-d')
-        && cl_has_staff($lesson, $now);
+        && (cl_has_staff($lesson, $now) || cl_teacher_grace_open($lesson, $now));
 }
 
 function cl_sid(mixed $sid): bool
@@ -148,16 +181,27 @@ function cl_check_live(array $cfg, ?array $lesson, array $actor, array $input, i
 function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, int $now): array
 {
     $sid = $input['sid'] ?? null;
-    if (cl_match_transport($lesson, $input) && cl_sid($sid) && in_array($lesson['phase'], ['starting','live'], true)) {
+    // A returning teacher must be able to pulse while the bell is waiting for them, otherwise the
+    // resume path could never clear the outage clock.
+    if (cl_match_transport($lesson, $input) && cl_sid($sid) && in_array($lesson['phase'], ['starting','live','waiting-teacher'], true)) {
         $id = $actor['identity'];
         $existing = $lesson['pulses'][$id] ?? null;
         if (!$existing || $existing['at'] < $now || $existing['sid'] !== $sid) {
             if ($existing && ($existing['at'] < $now - CL_PULSE_TTL || $existing['sid'] !== $sid)) {
                 unset($lesson['pulses'][$id], $lesson['staff'][$id], $lesson['seen'][$id]);
             }
-            if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now)) cl_pause($lesson);
-            else $lesson['pulses'][$id] = ['sid'=>$sid, 'at'=>$now] + (cl_board_wire($input)
-                ? ['board_wire'=>true] + (cl_is_staff($actor) && ($input['boardNotice'] ?? null) === true ? ['board_notice'=>true] : []) : []);
+            // Stamp the start of a teacher outage instead of closing the bell at once. Pupils keep
+            // the room and the board for the grace window; the decision is made in cl_reconcile.
+            // A supervisor's own pulse is never swallowed: that pulse is exactly how they come back.
+            if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now) && !cl_is_staff($actor)) {
+                $lesson['outage_since'] ??= $now;
+            } else {
+                $lesson['pulses'][$id] = ['sid'=>$sid, 'at'=>$now] + (cl_board_wire($input)
+                    ? ['board_wire'=>true] + (cl_is_staff($actor) && ($input['boardNotice'] ?? null) === true ? ['board_notice'=>true] : []) : []);
+                // A returning supervisor clears every outage marker; the bell continues, no cut, no new film.
+                if (cl_has_staff($lesson, $now)) unset($lesson['outage_since'], $lesson['outage_students_out'],
+                    $lesson['outage_evicted'], $lesson['outage_film_cut'], $lesson['outage_notice']);
+            }
             $s->put('lesson', $lesson['id'], $lesson);
         }
     }
@@ -265,7 +309,9 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
         throw new ClassroomError(409, 'جلسهٔ دیگری برای این کلاس باز یا در حال بسته‌شدن است.');
     }
     if ($lesson && $lesson['room'] !== null) {
-        if (in_array($lesson['phase'], ['starting','live'], true)) return $lesson;
+        // Re-opening a bell that is waiting for its teacher returns the very same record: the room,
+        // the board and the film are all still there, so the teacher drops back into the class.
+        if (in_array($lesson['phase'], ['starting','live','waiting-teacher'], true)) return $lesson;
         throw new ClassroomError(409, 'در حال بستن اتصال قبلی کلاس؛ چند لحظه صبر کن.');
     }
     if (!$lesson) {
@@ -396,10 +442,34 @@ function cl_observe(array $lesson, array $observed, array $staff, int $at, int $
     foreach ($observed as $who=>$sid) if (($lesson['pulses'][$who]['sid'] ?? null) === $sid) $seen[$who] = $sid;
     $presentStaff = array_intersect_key($seen, $staff);
     if (!$presentStaff) {
-        if ($lesson['phase'] === 'live' || $at >= $lesson['transport_at'] + CL_START_SECONDS) cl_pause($lesson);
+        $since = $lesson['outage_since'] ?? null;
+        $quick = $at >= $lesson['transport_at'] + CL_START_SECONDS;
+        // The outage clock only starts once the bell was genuinely live; a bell that never got a
+        // teacher is still governed by the original startup cutoff.
+        if ($lesson['phase'] === 'live') {
+            $lesson['outage_since'] ??= $at;
+            $lesson['sample'] = $at;
+            $age = $at - $lesson['outage_since'];
+            if ($age >= CL_TEACHER_GRACE) {
+                // Grace over: put the pupils out exactly once. The bell itself, the board, the
+                // book and the film stay until the abandon deadline, so a returning teacher resumes.
+                if (($lesson['outage_students_out'] ?? false) !== true) $lesson['outage_students_out'] = true;
+                $lesson['phase'] = 'waiting-teacher';
+            }
+            return $lesson;
+        }
+        if ($lesson['phase'] === 'waiting-teacher') {
+            $lesson['sample'] = $at;
+            return $lesson;
+        }
+        if ($quick) cl_pause($lesson);
         $lesson['sample'] = $at;
         return $lesson;
     }
+    // A verified supervisor is back: resume the same bell, same film, nothing is cut.
+    unset($lesson['outage_since'], $lesson['outage_students_out'], $lesson['outage_evicted'],
+        $lesson['outage_film_cut'], $lesson['outage_notice']);
+    if ($lesson['phase'] === 'waiting-teacher') $lesson['phase'] = 'live';
     $elapsed = $at - $lesson['sample'];
     if ($lesson['phase'] === 'live' && $elapsed <= CL_SAMPLE_TTL && array_intersect_assoc($presentStaff, $lesson['staff'])) {
         $lesson['active_seconds'] += $elapsed;
@@ -479,6 +549,15 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
         cl_pause($lesson, 'closing');
     }
     $priorPhase = $lesson['phase'];
+    // Stage 2 of the outage timeline: past the abandon deadline the bell ends by itself, which
+    // closes the film and hands it to the bot. Before it, a waiting bell is left untouched so a
+    // returning teacher finds the same room, the same board and the same recording.
+    $outage = cl_outage_age($lesson, $now);
+    if ($outage !== null && $outage >= CL_TEACHER_ABANDON && in_array($lesson['phase'], ['waiting-teacher','live'], true)) {
+        $lesson['phase'] = 'closing';
+        $lesson['outage_notice'] = 'abandoned';
+        $closingNow = true;
+    }
     if ($lesson['phase'] === 'live' && !cl_lesson_live($lesson, $now)) cl_pause($lesson);
     $startTimedOut = $lesson['phase'] === 'starting' && !cl_starting($lesson, $now);
     if ($startTimedOut) {
@@ -542,6 +621,12 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
         $lesson['roster'] += $roster;
         $previous = $lesson['seen'];
         $lesson = cl_observe($lesson, $observed, $staff, $now, $now);
+    // The grace just expired: put the pupils out of the LiveKit room once. The room, the board
+    // and the recording stay alive so a returning teacher resumes where the class stopped.
+    if (($lesson['phase'] ?? null) === 'waiting-teacher' && ($lesson['outage_students_out'] ?? false) === true
+        && ($lesson['outage_evicted'] ?? false) !== true) {
+        if (cl_evict_pupils($lesson, $now, $rpc)) $lesson['outage_evicted'] = true;
+    }
         if ($lesson['phase'] === 'live') {
             if ($previous !== $lesson['seen'] || ($lesson['profiles_at'] ?? 0) + 60 <= $now) {
                 $lesson['profiles'] = cl_class_profiles($s->db, $class, $lesson['seen']);
@@ -742,8 +827,13 @@ function cl_finish_lesson(ClassroomStore $s, array $cfg, array $lesson, int $now
             $s->put('reports:teacher-' . $lesson['teacher'], $key, $entry);
             $providers = array_values(array_filter(['bale','rubika','telegram'], static fn($p) => ($cfg['notify_school_' . $p] ?? false) === true));
             if ($providers && $lesson['active_seconds'] > 0) $s->put('host-pending', $id, ['providers'=>$providers]);
+            // A finished bell keeps its board and book readable for a while: the teacher who was
+            // disconnected can still open the class and see what was written. The purge itself is
+            // driven by cl_purge_finished() on the next sample (see below).
+            $s->put('lesson', $id, $lesson + ['board_keep_until'=>$now + CL_TEACHER_BOARD_KEEP]);
         }
-        cl_clear_activity($s, $id);
+        // Only a bell that never started has nothing to keep. A real finished bell is purged later.
+        if (cl_is_friday_test($lesson) || $lesson['started'] === null) cl_clear_activity($s, $id);
     });
     cl_clear_files($lesson['id']);
 }
@@ -752,4 +842,42 @@ function cl_close_lesson(ClassroomStore $s, array $cfg, array $lesson, int $now,
 {
     cl_pause($lesson, 'closing');
     cl_retire_transport($s, $cfg, $lesson, $now, $rpc);
+}
+
+/** Put every pupil out of the room once, keeping the room open for a returning teacher. */
+function cl_evict_pupils(array $lesson, int $now, callable $rpc): bool
+{
+    if (($lesson['room'] ?? null) === null) return true;
+    try { $observed = cl_room_presence($lesson, $now, $rpc, $peers); }
+    catch (ClassroomError $error) { return false; }
+    $ok = true;
+    foreach ($observed as $identity=>$sid) {
+        if (!cl_media_identity($identity, true)) continue;
+        try { $rpc('RemoveParticipant', $lesson['room'], ['room'=>$lesson['room'], 'identity'=>$identity]); }
+        catch (ClassroomError $error) { if ($error->status !== 409) $ok = false; }
+    }
+    return $ok;
+}
+
+/** Purge the finished bells of one class whose keep window elapsed (called on the idle path). */
+function cl_purge_finished_for(ClassroomStore $s, int $classId, int $now): int
+{
+    $purged = 0;
+    foreach ($s->scan('lesson') as $row) {
+        if (($row['class_id'] ?? null) !== $classId || ($row['phase'] ?? null) !== 'finished') continue;
+        if (cl_purge_finished($s, $row, $now)) $purged++;
+    }
+    return $purged;
+}
+
+/** Final cleanup of a finished bell: its board, book, ink and scratch files are released. */
+function cl_purge_finished(ClassroomStore $s, array $lesson, int $now): bool
+{
+    $until = $lesson['board_keep_until'] ?? null;
+    if ($lesson['phase'] !== 'finished' || !is_int($until) || $now < $until) return false;
+    cl_clear_activity($s, $lesson['id']);
+    cl_clear_files($lesson['id']);
+    unset($lesson['board_keep_until']);
+    $s->put('lesson', $lesson['id'], $lesson);
+    return true;
 }

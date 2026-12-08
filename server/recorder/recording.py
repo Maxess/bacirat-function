@@ -257,6 +257,8 @@ class Runner(SpoolJob):
         path = self.root / job
         if self.capture and not available:
             raise CaptureError('spool limit reached')
+        # Keep the running capture when the server hands back the same room, whether that is a
+        # lease renewal or the teacher returning after an outage. Only a genuinely new room stops it.
         if self.capture and (op != 'record' or self.capture.room != reply.get('room')):
             await self.stop()
         if op == 'purge':
@@ -286,7 +288,9 @@ class Runner(SpoolJob):
                 if not isinstance(room, str) or not re.fullmatch(r'test-[a-f0-9]{20}-v[34]-c[1-9][0-9]{0,9}-[a-f0-9]{24}', room) or not isinstance(token, str):
                     raise ProtocolError()
                 self.capture = Capture(self.browser, self.renderer, self.school, room, job, self.room_dir(reply['expires']), self.ffmpeg)
-                if await self.capture.start(token, lease, reply.get('title'), reply.get('teacher'), reply.get('archive')):
+                # A teacher coming back into the same room continues the same film: the server says so
+                # explicitly, so the recorder never opens a second generation and never cuts.
+                if await self.capture.start(token, lease, reply.get('title'), reply.get('teacher'), reply.get('archive'), resume=reply.get('resume') is True):
                     self.connect_failures = 0
                 else:
                     await self.stop()

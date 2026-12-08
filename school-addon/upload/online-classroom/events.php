@@ -53,6 +53,15 @@ function cl_event_apply(ClassroomStore $s, array $cfg, array $event, int $now, c
             return false;
         }
         if ($event['event'] === 'room_finished') {
+            // The SFU itself reports the room gone. During a teacher outage this is expected (the
+            // room outlives them only until idle timeout), so the bell keeps its board and film
+            // window instead of being wiped on the spot.
+            if (isset($lesson['outage_since']) && cl_outage_age($lesson, $now) < CL_TEACHER_ABANDON) {
+                $lesson['room'] = null;
+                $lesson['pulses'] = $lesson['seen'] = $lesson['staff'] = [];
+                $s->put('lesson', $lesson['id'], $lesson);
+                return false;
+            }
             cl_pause($lesson);
             cl_retire_transport($s, $cfg, $lesson, $now, $rpc, true);
             return false;
@@ -67,8 +76,11 @@ function cl_event_apply(ClassroomStore $s, array $cfg, array $event, int $now, c
         if (($lesson['pulses'][$who]['sid'] ?? null) !== $sid) return false;
         unset($lesson['pulses'][$who], $lesson['seen'][$who], $lesson['staff'][$who]);
         if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now)) {
-            cl_pause($lesson);
-            cl_retire_transport($s, $cfg, $lesson, $now, $rpc);
+            // A teacher's link dropping is not a decision to end the class. Start the outage
+            // clock and let cl_reconcile apply the 5/15/20-minute timeline. The room, the board
+            // and the film all stay until then.
+            $lesson['outage_since'] = $now;
+            $s->put('lesson', $lesson['id'], $lesson);
         } else $s->put('lesson', $lesson['id'], $lesson);
         return false;
     });

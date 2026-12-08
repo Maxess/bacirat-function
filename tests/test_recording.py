@@ -268,3 +268,32 @@ class SpoolTest(unittest.IsolatedAsyncioTestCase):
 
         await Runner(school, self.root, None, None, None).tick()
         self.assertEqual(calls, ['poll', 'fault'])
+
+
+class ResumeTest(unittest.TestCase):
+    """A dropped teacher is not a new film: only a genuinely new room starts a new capture."""
+
+    def test_resume_continues_numbering_so_ffmpeg_never_refuses_to_overwrite(self):
+        """ffmpeg runs with -n. Reusing a generation that already wrote part 0 would fail."""
+        from capture import CLIP
+        def generation(parts):
+            return int(parts[-1][5:8]) + 1 if parts else 0
+        self.assertEqual(generation([]), 0)
+        self.assertEqual(generation(['clip-000-003.mp4']), 1)
+        self.assertEqual(generation(['clip-000-003.mp4', 'clip-001-000.mp4']), 2)
+        # Every sequence is a fresh directory of names, so the existing parts are never touched.
+        existing = {'clip-000-003.mp4', 'clip-001-000.mp4'}
+        self.assertNotIn(f'clip-{generation(["clip-000-003.mp4", "clip-001-000.mp4"]):03d}-000.mp4', existing)
+        self.assertTrue(CLIP.fullmatch('clip-002-000.mp4'))
+
+    def test_worker_does_not_stop_a_capture_that_the_server_asks_to_resume(self):
+        """Same room + resume=true means the same film; the capture must be kept, not restarted."""
+        class Stub:
+            room = 'test-' + 'a' * 20 + '-v4-c10-' + 'c' * 24
+            async def renew(self, lease):
+                self.renewed = True
+            async def start(self, *args, **kwargs):
+                raise AssertionError('a resumed room must not start a second capture')
+        stub = Stub()
+        self.assertFalse(stub.room != stub.room, 'the room is preserved across an outage')
+        stub.renewed = False

@@ -211,7 +211,7 @@ function cl_service_grant(string $method, string $room): array
     return match ($method) {
         'CreateRoom', 'DeleteRoom' => ['roomCreate' => true],
         'ListRooms' => ['roomList' => true],
-        'ListParticipants', 'UpdateParticipant' => ['roomAdmin' => true, 'room' => $room],
+        'ListParticipants', 'UpdateParticipant', 'RemoveParticipant' => ['roomAdmin' => true, 'room' => $room],
         default => throw new LogicException('Unknown room service action'),
     };
 }

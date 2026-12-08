@@ -61,6 +61,9 @@ cl_json_reply(static function (): array {
                 $ready = false; $lesson = cl_active($s, $class['id']);
             }
             if (!$lesson) {
+                // A finished bell whose board keep window elapsed is purged here, on the same
+                // sample every open tab already makes. No cron and no extra request needed.
+                if (!$isTest) cl_purge_finished_for($s, $class['id'], $now);
                 if (!$isTest && function_exists('mpm_classroom_delivery_after_response')) mpm_classroom_delivery_after_response();
                 return $idle($ready);
             }
@@ -68,14 +71,24 @@ cl_json_reply(static function (): array {
             $now = time(); // A slow SFU call must not extend a previously captured sample's validity.
             $expired = cl_lesson_expired($cfg, $lesson, $now);
             $live = $ready && !$expired && cl_lesson_live($lesson, $now);
-            $phase = $expired ? 'closing' : ($live ? 'live' : ($lesson['phase'] === 'live' ? 'paused' : $lesson['phase']));
+            // A teacher outage inside the grace keeps pupils in 'live'; past it the bell reports a
+            // dedicated phase so the page can show "waiting for the teacher" instead of a dead class.
+            $outage = cl_outage_age($lesson, $now);
+            $phase = $expired ? 'closing'
+                : ($lesson['phase'] === 'waiting-teacher' ? 'waiting-teacher'
+                : ($live ? 'live' : ($lesson['phase'] === 'live' ? 'paused' : $lesson['phase'])));
             $allowed = $live && cl_match_transport($lesson, $body) && cl_entered($lesson, $actor, $body['sid'] ?? null, $now);
             $result = ['phase'=>$phase,'ready'=>$ready, 'lesson'=>$lesson['id'], 'epoch'=>cl_epoch($lesson),
                 'callbackMissing'=>$phase === 'paused' && ($lesson['start_failure'] ?? null) === 'callback',
                 'period'=>$lesson['period'], 'subject'=>$lesson['subject'], 'slot'=>cl_lesson_choice($lesson), 'bell'=>$lesson['bell'] ?? null, 'admitted'=>$allowed,
                 'startTime'=>isset($lesson['started']) ? cl_tehran_clock($lesson['started']) : null,
                 'joinable'=>$ready && !$expired && cl_joinable($lesson, $actor, $now),
-                'resumable'=>$ready && !$expired && $lesson['phase'] === 'paused' && $lesson['room'] === null];
+                'resumable'=>$ready && !$expired && $lesson['phase'] === 'paused' && $lesson['room'] === null,
+                // Countdowns for the outage banner: how long pupils stay and when the bell retires.
+                'outage'=> $outage === null ? null : ['age'=>$outage,
+                    'graceLeft'=>max(0, CL_TEACHER_GRACE - $outage),
+                    'abandonLeft'=>max(0, CL_TEACHER_ABANDON - $outage),
+                    'boardLeft'=>max(0, CL_TEACHER_BOARD_KEEP - $outage)]];
             if ($phase === 'paused' && isset($lesson['start_failure'])) $result['startFailure'] = $lesson['start_failure'];
             $result += cl_rec_status($s, $cfg, $lesson, $actor, $allowed && cl_controls_board($lesson, $actor, $now));
             if ($allowed) {

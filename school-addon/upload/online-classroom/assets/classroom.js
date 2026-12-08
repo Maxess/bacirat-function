@@ -737,7 +737,10 @@
         const publication = playableScreen();
         const prefs = state.recording?.archive;
         const allowed = hasAccess() && state.board?.navigate === true && !!prefs;
-        for (const [button,selected,visible] of [[recordBoard,prefs?.board === true,allowed],
+        // The board is the default archive source, so its control is on unless the server says
+        // the film is already fed by a teacher screen or webcam and the operator turned it off.
+        const boardShown = prefs?.board !== false || !(prefs?.screen || prefs?.camera);
+        for (const [button,selected,visible] of [[recordBoard,boardShown,allowed],
             [recordScreen,!!publication && prefs?.screen === publication.track,allowed && !!publication]]) {
             if (!button) continue;
             button.hidden = !visible;

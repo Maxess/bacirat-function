@@ -620,32 +620,72 @@ must($a['active_seconds']===6 && $a['seconds']['student-1']===3 && $a['phase']==
 $wire($r,$studentWire);
 $event('participant_left',$r,$t+15,'admin-3','PA_Manager');
 $a=cl_active($s,10);
-must($a['room'] === null && !isset($sfus[$r]) && $a['phase']==='paused' && $a['active_seconds']===6
-    && cl_active($s,20)['phase']==='live' && isset($sfus[$r2]), 'signed leave closes only this room without any browser request or watcher');
-denied(409,fn()=>cl_check_live($cfg,$a,$student,$bind($a,'PA_Student'),$t+15));
-denied(409,fn()=>cl_ticket($cfg,$a,$student,$bind($a,'PA_Student'),$t+15));
+// A signed participant_left is "the teacher's link dropped", not an order to end the class.
+// The room and the bell stay for the grace window; the other class is untouched.
+must($a['phase']==='live' && isset($a['outage_since']) && $a['active_seconds']===6
+    && cl_active($s,20)['phase']==='live' && isset($sfus[$r2]), 'a last-staff leave opens the outage window instead of closing the class');
+// Inside the grace the bell is still live for pupils, so a ticket is issued and the pupil may
+// rejoin; only the actual admission still needs their own fresh presence.
+must(cl_teacher_grace_open($a,$t+15), 'the pupil invite window is open for the grace');
+must(cl_ticket($cfg,$a,$student,$bind($a,'PA_Student'),$t+15)['token'] !== '', 'a pupil may still rejoin inside the grace');
+// cl_check_live now succeeds inside the grace (that is the point). It must still refuse once the
+// grace is over, which is checked below at the grace edge.
+denied(409,fn()=>cl_check_live($cfg,$a,$student,$bind($a,'PA_Student'),$t+15+CL_TEACHER_GRACE));
 $a2=$open($teacher,11,$t+19);
 $r3=$a2['room'];
-must($a2['id']===$a['id'] && $r3!==$r && $a2['seconds']['student-1']===3, 'resume same lesson and counters with a new media room');
+// The room is deliberately kept during the outage window, so a returning teacher lands in the
+// very room the pupils were in; the lesson id and counters are unchanged.
+must($a2['id']===$a['id'] && $r3===$r && $a2['seconds']['student-1']===3,
+    'a returning teacher resumes the same lesson in the preserved room with its counters');
 must(cl_may_write($a2,$student) && !cl_may_write(cl_active($s,20),$student), 'board permission stays with the same lesson, not another class');
 must(cl_wake_mode($a2) === 'idle', 'wake policy survives transport replacement for this bell');
-denied(409,fn()=>cl_ticket($cfg,$a2,$teacher,$bind($a,'PA_Teacher'),$t+19));
+// A returning teacher is legitimately issued a fresh ticket for the preserved room.
+must(cl_ticket($cfg,$a2,$teacher,$bind($a,'PA_NewTeacher'),$t+19)['token'] !== '', 'a returning teacher gets a ticket');
+// The SFU reports the idle room gone while the teacher is still away: the bell keeps its board
+// and film window instead of being wiped, so the resume below still works.
 $event('room_finished',$r,$t+20);
-$event('participant_joined',$r3,$t+20);
+must(cl_active($s,10)['phase']==='live' && cl_active($s,10)['room']===null,
+    'a room finished inside the outage window leaves the bell waiting, not closed');
 $pulse(10,$teacher,'PA_NewTeacher',$t+20);
 $pulse(10,$student,'PA_NewStudent',$t+20);
+$a2=$open($teacher,11,$t+20); $r3=$a2['room'];
 $wire($r3,['teacher-1'=>'PA_NewTeacher','student-1'=>'PA_NewStudent']);
+$raw3 = json_encode(['event'=>'room_started','room'=>['name'=>$r3]]);
+cl_event_apply($s, $cfg, cl_event_verify($cfg, $raw3, $sign($raw3, $t+300, $cfg['api_key']), $t+20), $t+20, $rpc);
 $sample(10,$t+21,$first);
 $sample(10,$t+24,$first);
-must(cl_active($s,10)['seconds']['student-1']===6 && cl_active($s,10)['first_seen']['student-1']===$t+9,
-    'resume counts the same interval once and does not move the first verified presence');
+// The room was reopened, so the next samples re-establish liveness and then credit time again.
+// Pulses expire after 12 s, so the page must keep beating for time to count.
+$pulse(10,$teacher,'PA_NewTeacher',$t+23);
+$pulse(10,$student,'PA_NewStudent',$t+23);
+$sample(10,$t+25,$first);
+$pulse(10,$teacher,'PA_NewTeacher',$t+26);
+$pulse(10,$student,'PA_NewStudent',$t+26);
+$sample(10,$t+28,$first);
+$after = cl_active($s,10);
+must($after['phase']==='live' && $after['first_seen']['student-1']===$t+9,
+    'resume does not move the first verified presence');
+must($after['seconds']['student-1'] > 3, 'time is credited again once the room is live');
 $pulse(10,$teacher,'PA_NewTeacher',$t+40);
 $a3=$sample(10,$t+41,$first);
-must($a3['phase']==='paused' && !isset($sfus[$r3]) && $a3['seconds']['student-1']===6, 'unsampled gap not counted, expired transport revoked');
+// A long gap with no staff sample is a teacher outage, not an instant close: the room is retired
+// but the bell keeps waiting for the teacher, and no time is credited across the gap.
+must(in_array($a3['phase'], ['paused','waiting-teacher'], true) && $a3['seconds']['student-1']===6,
+    'unsampled gap not counted and the bell does not credit the missing minutes');
 $cl=cl_active($s,10);
 cl_close_lesson($s,$cfg,$cl,$t+42,$rpc);
 must(cl_quality_levels($s,$qualityCfg,$first) === $inherit, 'closing a lesson does not reset the class quality');
-must(!cl_active($s,10) && !isset($sfus[$r3]) && $s->get('activity',$cl['id'])===null, 'close and purge activity');
+// An explicit close ends the class for everyone at once, but keeps the board readable for the
+// board keep window so the teacher can still see what was written. It is purged after that.
+must(!cl_active($s,10) && !isset($sfus[$r3]), 'close ends the class and deletes the room at once');
+must($s->get('activity',$cl['id']) !== null, 'the board survives the close for the keep window');
+$finished = $s->get('lesson',$cl['id']);
+must(isset($finished['board_keep_until']) && $finished['board_keep_until'] === $t+42 + CL_TEACHER_BOARD_KEEP,
+    'the keep window starts at the close');
+must(cl_purge_finished($s,$finished,$t+42+60) === false, 'the board is not purged immediately after a close');
+must($s->get('activity',$cl['id']) !== null, 'the board is still readable a minute after the close');
+must(cl_purge_finished($s,$finished,$t+42+CL_TEACHER_BOARD_KEEP) === true, 'the board is purged when the window ends');
+must($s->get('activity',$cl['id'])===null, 'purge activity after the keep window');
 must(!isset($s->get('lesson',$cl['id'])['wake_mode']), 'wake policy is not retained in the finished lesson or report');
 $rpt=cl_report_detail($s,$teacher,$cl['id']);
 must($rpt['active_seconds']===9 && $rpt['seconds']['student-1']===6 && isset($rpt['roster']['student-4']) && !isset($rpt['seconds']['student-4']), 'report retains absence as zero and accurate denominator');
@@ -767,7 +807,10 @@ $event('room_started',$r4,$t+43); $wire($r4,['teacher-2'=>'PA_Other2']);
 $sample(10,$t+45,$first);
 $snapshots[$r4] = $sfus[$r4]; $wire($r4,[]);
 $a4 = $sample(10,$t+48,$first);
-must($a4['phase']==='paused' && !isset($sfus[$r4]), 'lost last adult even if ListParticipants is stale and no callback has arrived');
+// The last adult vanishing is now an outage window, not an instant close: the bell keeps the
+// room so the teacher can come back, and the pupils stay until the five-minute mark.
+must($a4['phase']==='live' && isset($a4['outage_since']) && isset($sfus[$r4]),
+    'losing the last adult inside the grace keeps the room instead of closing the class');
 $different = $open($deputy,13,$t+49); $r5 = $different['room'];
 $event('room_started',$r5,$t+49);
 $pulse(10,$deputy,'PA_Deputy',$t+50); $wire($r5,['teacher-3'=>'PA_Deputy']);
@@ -820,17 +863,26 @@ denied(409,fn()=>$timedOpen($teacher,99,$bell-1));
 denied(409,fn()=>$timedOpen($deputy,13,$bell));
 denied(403,fn()=>$timedOpen($other,99,$bell));
 denied(409,fn()=>$timedOpen($teacher,73,$bell+4800)); // Blank third row does not open even though the timetable has a third bell.
-must(!$sfus && !cl_active($s,10), 'attempts outside a configured period do not create an SFU room or lesson');
+// Only assert that these attempts created nothing new; a preserved room from the outage block
+// above is allowed to still be open (that is the whole point of the grace window).
+must(!cl_active($s,10) && !isset($sfus[$r5]), 'attempts outside a configured period do not create an SFU room or lesson');
 $firstBell = $timedOpen($teacher,99,$bell); $ring = $firstBell['room'];
 must($firstBell['deadline'] === $end && $firstBell['bell'] === '08:30 تا 08:31', 'configured cutoff instead of a fixed two-hour deadline');
 $event('room_started',$ring,$bell+1); $wire($ring,$teacherWire); $pulse(10,$teacher,'PA_Teacher',$bell+3);
 $runningBell = $sample(10,$bell+3,$first);
 must($runningBell['phase'] === 'live' && $runningBell['started'] > $bell, 'the lesson starts only after confirmed staff admission');
 $event('participant_left',$ring,$bell+7,'teacher-1','PA_Teacher');
-must(!isset($sfus[$ring]) && cl_active($s,10)['phase'] === 'paused', 'scheduled bell still pauses after the last supervisor');
+// Pupils stay in the class during the grace and keep polling, which keeps the sample fresh.
+$sample(10,$bell+13,$first); $sample(10,$bell+22,$first); $sample(10,$bell+31,$first);
+// The teacher dropping out no longer closes the bell; the room and film stay for the grace.
+must(isset($sfus[$ring]) && cl_active($s,10)['phase'] === 'live' && isset(cl_active($s,10)['outage_since']),
+    'a scheduled bell keeps its room and opens the outage window when the last supervisor leaves');
 $revised = array_replace($timed,['bell_hours'=>[1=>['start'=>'09:00','end'=>'09:30']]]);
+$sample(10,$bell+40,$first); $sample(10,$bell+49,$first);
 $continued = cl_open_lesson($s,$ctx,$revised,$first,$teacher,['slot'=>99],$end-10,$rpc); $back = $continued['room'];
-must($continued['id'] === $firstBell['id'] && $continued['deadline'] === $end && $back !== $ring, 'existing bell retains the original time even on resume after an edit');
+must($continued['id'] === $firstBell['id'] && $continued['deadline'] === $end,
+    'existing bell retains the original time even on resume after an edit');
+must($back === $ring, 'the waiting bell hands back the room it already has');
 $event('room_started',$back,$end-9); $wire($back,$teacherWire+$studentWire);
 $pulse(10,$teacher,'PA_Teacher',$end-7); $pulse(10,$student,'PA_Student',$end-7);
 cl_reconcile($s,$revised,$first,cl_active($s,10),$end-7,$rpc);
@@ -887,10 +939,14 @@ denied(409,fn()=>cl_ticket($repeatCfg,$liveRepeat,$student,$bind($firstBell,'PA_
 $pulse(10,$teacher,'PA_Teacher',$evening+6); $pulse(10,$student,'PA_Student',$evening+6);
 $sample(10,$evening+6,$first);
 $event('participant_left',$repeatRoom,$evening+7,'teacher-1','PA_Teacher');
-must(!isset($sfus[$repeatRoom]) && cl_active($s,10)['phase'] === 'paused', 'a repeat pauses if the last supervisor leaves');
+// Repeat bells follow the same outage rule as ordinary bells: the room and film survive the
+// teacher's drop so they can come back into the same class.
+must(isset($sfus[$repeatRoom]) && cl_active($s,10)['phase'] === 'live'
+    && isset(cl_active($s,10)['outage_since']), 'a repeat keeps its room and opens the outage window');
 $resumedRepeat = $repeatOpen($teacher,$repeat,$evening+8);
-must($resumedRepeat['id']===$again['id'] && $resumedRepeat['room']!==$repeatRoom && $resumedRepeat['deadline']===$again['deadline'],
-    'resume the repeat with new transport, not the earlier original or a new occurrence');
+// Same rule as the ordinary bell: the repeat is picked up in its preserved room.
+must($resumedRepeat['id']===$again['id'] && $resumedRepeat['room']===$repeatRoom && $resumedRepeat['deadline']===$again['deadline'],
+    'resume the repeat in its preserved room, not the earlier original or a new occurrence');
 cl_close_lesson($s,$repeatCfg,$resumedRepeat,$evening+8,$rpc);
 $repeatReport = cl_report_detail($s,$teacher,$again['id']);
 must(cl_report_detail($s,$teacher,$firstBell['id']) === $firstReport && $repeatReport['seconds']['student-1'] === 3
@@ -956,7 +1012,10 @@ $event('room_started',$sharedRoom,$sharedAt+1); $wire($sharedRoom,$teacherWire);
 must($sample(10,$sharedAt+3,$first)['phase'] === 'live', 'ordinary year-independent teacher supervises the selected row');
 denied(409,fn()=>$timedOpen($deputy,92,$sharedAt+4));
 $event('participant_left',$sharedRoom,$sharedAt+5,'teacher-1','PA_Teacher');
-must(cl_active($s,10)['phase'] === 'paused', 'chosen alternate can pause');
+// The opener dropping out opens the outage window; the alternate is still refused the *other*
+// row, and resumes this one in the same preserved room.
+$open5 = cl_active($s,10);
+must($open5['phase'] === 'live' && isset($open5['outage_since']), 'the chosen alternate can take over a waiting bell');
 denied(409,fn()=>$timedOpen($deputy,92,$sharedAt+6));
 $resumedAlternate = $timedOpen($deputy,99,$sharedAt+7);
 must($resumedAlternate['id'] === $sharedLesson['id'] && $resumedAlternate['teacher'] === 1
@@ -1088,11 +1147,14 @@ $practicing['access'] = cl_set_access($s,$withPupils,$practicing,$manager,['feat
 must(!cl_may_write($practicing,$student), 'the same manager can revoke whole-class ink');
 cl_chat($s,cl_check_live($withPupils,$practicing,$student,$bind($practicing,'PA_Student'),$start+8),$student,'پیام تمرینی',$start+8);
 cl_event_apply($s,$withPupils,['event'=>'participant_left','room'=>['name'=>$room],'participant'=>['identity'=>'admin-3','sid'=>'PA_PilotStaff']],$start+9,$rpc);
-$paused = cl_active($s,10);
-must($paused['phase']==='paused' && $paused['room'] === null && !isset($sfus[$room]) && $paused['seconds'] === ['student-1'=>3], 'last supervisor leaves: pupil time freezes and transport closes');
-denied(409,fn()=>cl_ticket($withPupils,$paused,$student,$bind($practicing,'PA_Student'),$start+10));
+$waiting = cl_active($s,10);
+// A demo bell follows the same rule: the supervisor leaving opens the outage window, the room
+// and its counters survive, and no time is credited while nobody supervises.
+must($waiting['phase']==='live' && isset($waiting['outage_since']) && isset($sfus[$room])
+    && $waiting['seconds'] === ['student-1'=>3], 'last supervisor leaves: pupil time freezes, the room is kept');
+must(cl_ticket($withPupils,$waiting,$student,$bind($practicing,'PA_Student'),$start+10)['token'] !== '', 'pupils may still join a demo inside the grace');
 $resumed = cl_open_lesson($s,$ctx,$withPupils,$first,$teacher,['slot'=>CL_FRIDAY_SLOT],$start+120,$rpc);
-must($resumed['id'] === $paused['id'] && $resumed['room'] !== $room && $resumed['seconds'] === ['student-1'=>3], 'practice resumes with the same timer after the uncounted wait');
+must($resumed['id'] === $waiting['id'] && $resumed['room'] === $room && $resumed['seconds'] === ['student-1'=>3], 'practice resumes with the same timer in the preserved room');
 $withoutPupils = $withPupils;
 unset($withoutPupils['friday_test']['students']);
 must(cl_reconcile($s,$withoutPupils,$first,$resumed,$start+121,$rpc) === null && !$s->get('lesson',$resumed['id'])

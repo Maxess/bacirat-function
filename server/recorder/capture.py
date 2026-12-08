@@ -163,10 +163,16 @@ class Capture:
             self.fault = True
             raise CaptureError('encoder input failed') from None
 
-    async def start(self, token, lease, title=None, teacher=None, archive=None):
+    async def start(self, token, lease, title=None, teacher=None, archive=None, resume=False):
         parts = sorted(p.name for p in self.directory.glob('clip-*') if CLIP.fullmatch(p.name))
+        # Always continue with the next generation number. ffmpeg runs with -n, so reusing a
+        # generation that already wrote clip-NNN-000.mp4 would make the encoder refuse to start.
+        # A resumed capture still belongs to the same film: parts are delivered in name order, so
+        # the next generation simply appends to what is already there.
         generation = int(parts[-1][5:8]) + 1 if parts else 0
-        if len(parts) >= 32 or generation >= 32 or self.marker.exists():
+        # Resume tolerates the interrupted-capture marker: the worker restarted while this bell was
+        # still open, and the film must continue instead of being thrown away.
+        if len(parts) >= 32 or generation >= 32 or (self.marker.exists() and not resume):
             raise CaptureError('capture limit or interrupted segment')
         self.marker.write_text('encoding\n', encoding='ascii')
         self.process = await asyncio.create_subprocess_exec(*encoder(self.ffmpeg, self.directory / f'clip-{generation:03d}-%03d.mp4'),

@@ -252,7 +252,7 @@ function cl_room_icon(string $name): string
                         <?php endif; ?>
                         <bdi id="board-zoom-shared" class="board-zoom-shared" dir="ltr" title="بزرگ‌نماییِ نمای ارائه‌دهندهٔ تخته">۱۰۰٪</bdi>
                     </div>
-                    <?php if ($staff): ?><button type="button" class="subtle-button archive-source" id="record-board-display" aria-label="نمایش تخته در ضبط" aria-pressed="false" title="با فعال‌کردن، تخته کنار تصویر اصلی فیلم می‌آید" hidden>نمایش در ضبط</button><?php endif; ?>
+                    <?php if ($staff): ?><button type="button" class="subtle-button archive-source" id="record-board-display" aria-label="نمایش تخته در ضبط" aria-pressed="true" title="تخته به‌طور پیش‌فرض در فیلم هست؛ با خاموش‌کردن، فقط اگر منبع دیگری در حال ضبط باشد کنار می‌رود" hidden>نمایش در ضبط</button><?php endif; ?>
                 </div>
             </div>
             <?php if ($staff): ?>

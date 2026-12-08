@@ -289,8 +289,13 @@ function cl_rec_layout(array $cfg, array $job, array $lesson, bool $worker = fal
     $camera = $prefs['camera'] ?? null;
     $screen = $screen && $screen['owner'] === $owner ? $screen['track'] : null;
     $camera = ($job['camera_layout'] ?? false) === true && $camera && cl_rec_camera_eligible($cfg, $lesson, $camera) ? $camera : null;
-    // Default to the board, and never leave the main frame without a source.
-    $board = ($prefs['board'] ?? true) === true || ($screen === null && $camera === null);
+    // The board is the default source. It is only hidden when the operator explicitly turned it
+    // off AND another live source (teacher screen or webcam) is actually feeding the film.
+    // With no other source the board is always shown, so a class is never recorded as a blank
+    // "board is ready" placeholder.
+    $explicitOff = array_key_exists('board', $prefs) && $prefs['board'] === false;
+    $hasOther = $screen !== null || $camera !== null;
+    $board = !$explicitOff || !$hasOther;
     return ['board'=>$board, 'screen'=>$screen]
         + (($job['camera_layout'] ?? false) === true ? ['camera'=>$camera] : [])
         + ($worker ? ['screenOwner'=>$owner] : []);
@@ -411,11 +416,25 @@ function cl_rec_destination(ClassroomStore $s, array $job): ?array
     return ($bot['revision'] ?? null) === $link['bot'] ? $bot : null;
 }
 
+/**
+ * True when this job already has film on disk. The recorder must then keep writing the same
+ * generation instead of cutting: a disconnect is not a new film, only the abandon is.
+ */
+function cl_rec_resume(array $job): bool
+{
+    return ($job['parts'] ?? 0) > 0 || ($job['live'] ?? false) === true;
+}
+
 function cl_rec_capture_room(array $cfg, array $job, ?array $lesson, int $now): bool
 {
-    return $job['state'] === 'recording' && $now >= $job['begin'] && $now < $job['deadline'] && $lesson && $lesson['id'] === $job['id']
-        && !cl_lesson_expired($cfg, $lesson, $now) && is_string($lesson['room']) && cl_room_class($cfg, $lesson['room']) === $job['class']
-        && cl_lesson_live($lesson, $now);
+    if ($job['state'] !== 'recording' || $now < $job['begin'] || $now >= $job['deadline'] || !$lesson || $lesson['id'] !== $job['id']
+        || cl_lesson_expired($cfg, $lesson, $now) || !is_string($lesson['room']) || cl_room_class($cfg, $lesson['room']) !== $job['class']) return false;
+    // A teacher outage must not cut the film. The recorder keeps writing one continuous file while
+    // the bell is waiting for the teacher (up to the abandon deadline), so a reconnecting teacher
+    // resumes the same recording instead of starting a new part.
+    $age = cl_outage_age($lesson, $now);
+    if ($age !== null) return in_array($lesson['phase'], ['live','waiting-teacher'], true) && $age < CL_TEACHER_ABANDON;
+    return cl_lesson_live($lesson, $now);
 }
 
 function cl_rec_worker_auth(array $cfg, mixed $authorization): void
@@ -651,6 +670,9 @@ function cl_rec_worker(ClassroomStore $s, array $cfg, array $input, int $now, ca
                 }
                 $cmd = ['command'=>'record','id'=>$id,'room'=>$lesson['room'],'expires'=>$job['expires'],
                     'lease'=>min($now + 8, $lesson['deadline'], $job['deadline'])];
+                // Tell the recorder explicitly that this is the same film continuing, so a teacher
+                // coming back after an outage never restarts the capture or opens a new generation.
+                if (cl_rec_resume($job)) $cmd['resume'] = true;
                 if (!$running) {
                     $cmd['title'] = $job['title'] ?? cl_rec_title($s, $lesson);
                     if ($layout) {

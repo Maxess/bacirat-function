@@ -70,7 +70,9 @@ function cl_access_enabled(array $lesson, string $feature, ?string $identity = n
 {
     // Class-wide pupil restrictions never revoke an admitted supervisor's own media.
     // Membership is established by the verified SFU presence reconciliation, not the name alone.
-    if (in_array($feature, ['mic', 'camera'], true) && $identity !== null
+    // Screen sharing is in the same list: a class-wide restriction on pupils must never take the
+    // teacher's own share away, otherwise the class loses the very source it is watching.
+    if (in_array($feature, ['mic', 'camera', 'screen'], true) && $identity !== null
         && cl_media_identity($identity) && !cl_media_identity($identity, true)
         && isset($lesson['staff'][$identity]) && ($lesson['seen'][$identity] ?? null) === $lesson['staff'][$identity]) return true;
     $rule = $lesson['access'][$feature] ?? [];
