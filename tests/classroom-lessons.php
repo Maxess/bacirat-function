@@ -820,14 +820,19 @@ $different = $open($deputy,13,$t+49); $r5 = $different['room'];
 $event('room_started',$r5,$t+49);
 $pulse(10,$deputy,'PA_Deputy',$t+50); $wire($r5,['teacher-3'=>'PA_Deputy']);
 must($sample(10,$t+51,$first)['phase']==='live', 'existing school deputy starts the room');
+// A failed media lookup is not a closed class. It used to pause the bell, which reset every
+// admission and told pupils the teacher had put the class on hold - untrue, and on a thin line it
+// happened repeatedly. The class keeps running; only a room the media server actually no longer
+// knows is retired.
 $outage = true;
 denied(502,fn()=>$sample(10,$t+54,$first));
 $a5 = cl_active($s,10);
-denied(409,fn()=>cl_ticket($cfg,$a5,$student,$bind($a5,'PA_Student'),$t+54));
-must($a5['phase']==='paused', 'failed RPC closes application access before attempting remote cleanup');
+must($a5['phase']==='live' && isset($sfus[$r5]), 'a transient media failure leaves a running bell alone');
 $outage = false;
+// The room really goes away: that is different, and it does retire the bell.
+unset($sfus[$r5]);
 $sample(10,$t+57,$first);
-must(!isset($sfus[$r5]), 'server retries the owned room cleanup');
+must(!isset($sfus[$r5]), 'a room the media server lost is not resurrected');
 $db->exec('UPDATE academic_years SET is_default=CASE WHEN id=2 THEN 1 ELSE 0 END');
 $sample(20,$t+60,null);
 must(!cl_active($s,20) && cl_report_detail($s,$teacher,$cl['id'])===$rpt, 'changing school year closes prior room and preserves report');

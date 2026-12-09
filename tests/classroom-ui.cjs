@@ -1371,3 +1371,25 @@ test('a pupil page keeps the class when the server reports an outage, not a paus
     assert.equal(f.room,room,'the pupil is not reconnected or thrown to the waiting page');
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
 });
+
+test('a brief admission hiccup does not tear the transport down',async()=>{
+    const f=fixture(false); f.srv.phase='live'; f.srv.ready=true; f.srv.joinable=true;
+    await f.advance(2800);
+    assert.equal(f.elements['live-panel'].hidden,false);
+    const room=f.room;
+    // Admission stops matching for twenty seconds - a teacher link drop, or a slow school reply.
+    // Tearing the transport down for that costs a full reconnect and drops the pupil back to the
+    // lobby, which is what the field reported on a thin line.
+    f.srv.holdAdmission=true;
+    await f.advance(20000);
+    f.srv.holdAdmission=false;
+    await f.advance(4000);
+    assert.equal(f.room,room,'the same media transport is kept');
+    assert.equal(f.requests.filter(r=>r.action==='ticket').length,1,'no reconnect was needed');
+    assert.equal(f.requests.filter(r=>r.action==='leave').length,0,'no leave is sent');
+    assert.equal(f.elements['live-panel'].hidden,false);
+    // A sustained mismatch still recovers, so a genuinely stale admission cannot linger.
+    f.srv.holdAdmission=true;
+    await f.advance(70000);
+    assert.ok(f.requests.filter(r=>r.action==='ticket').length>1,'a lasting mismatch still triggers a fresh entry');
+});

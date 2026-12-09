@@ -803,5 +803,70 @@ class Site39ReleaseTest(unittest.TestCase):
             self.assertIn('only the excess case retires the bell', lesson)
 
 
+class Site40ReleaseTest(unittest.TestCase):
+    """The release that stopped a flaky line from emptying a running class."""
+
+    def test_trust_chain(self):
+        directory = ARTIFACTS / 'candidates/site-0.4.40'
+        plugin = 'school-classroom-plugin-v0.4.40.zip'
+        update = 'baci-plugin-manager-update-v0.1.51.zip'
+        full = 'baci-plugin-manager-v0.1.51.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.40.zip'
+        expected = hashes((directory / 'SHA256SUMS-v0.4.40.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((directory / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(directory / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
+            self.assertEqual(outer.read('START-HERE-fa.txt'),
+                             (ROOT / 'docs/baci-classroom-site-v0.4.40.fa.txt').read_bytes())
+            for name, digest in hashes(outer.read('SHA256SUMS.txt')).items():
+                self.assertEqual(sha256(outer.read(name)).hexdigest(), digest)
+        with ZipFile(directory / update) as updater, ZipFile(directory / full) as complete, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.39/baci-plugin-manager-update-v0.1.50.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            gateway = updater.read(GATEWAY)
+            self.assertEqual(gateway, complete.read(GATEWAY))
+            self.assertIn(b"const MPM_VERSION = '0.1.51';", gateway)
+        with ZipFile(directory / plugin) as new, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.39/school-classroom-plugin-v0.4.39.zip') as old:
+            raw = new.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(old.read('plugin.json'))
+            self.assertIn(f"'0.4.40' => '{sha256(raw).hexdigest()}'".encode(), gateway)
+            self.assertEqual(current['version'], '0.4.40')
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.39'])
+            self.assertEqual([field['key'] for field in current['settings']],
+                             [field['key'] for field in prior['settings']])
+            for name, digest in current['files'].items():
+                self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
+
+    def test_a_failed_media_lookup_does_not_pause_a_running_bell(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.40/school-classroom-plugin-v0.4.40.zip') as plugin:
+            lesson = plugin.read('lesson.php').decode()
+            self.assertIn('says nothing at all about the class', lesson)
+            # A room the media server has really lost is still retired, and a start that never
+            # happened may still stop: the fix must not open a hole.
+            self.assertIn("if ($error->status === 409) {\n            cl_pause($lesson);", lesson)
+            self.assertIn('if ($starting) {\n            cl_pause($lesson);', lesson)
+
+    def test_a_pupil_pulse_survives_a_teacher_outage(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.40/school-classroom-plugin-v0.4.40.zip') as plugin:
+            lesson = plugin.read('lesson.php').decode()
+            # The pulse used to be dropped while no supervisor was present, which made admission
+            # read false and sent the pupil's page back to "connecting to the class".
+            self.assertIn('Every pulse is recorded, whoever sent it', lesson)
+            self.assertNotIn("if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now) && !cl_is_staff($actor)) {\n                $lesson['outage_since'] ??= $now;\n            } else {", lesson)
+            # Staff is still only ever what the server verified; a pupil pulse never widens it.
+            self.assertIn("$lesson['pulses'][$id] = ['sid'=>$sid, 'at'=>$now]", lesson)
+
+    def test_the_start_phase_and_the_page_tolerate_a_thin_line(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.40/school-classroom-plugin-v0.4.40.zip') as plugin:
+            lesson = plugin.read('lesson.php').decode()
+            js = plugin.read('assets/classroom.js').decode()
+            self.assertIn("if ($quick && $lesson['phase'] !== 'starting') cl_pause($lesson);", lesson)
+            self.assertIn('readmitGrace = 40000', js)
+
+
 if __name__ == '__main__':
     unittest.main()

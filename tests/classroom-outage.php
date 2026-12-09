@@ -200,6 +200,12 @@ for ($i = 1; $i <= 8; $i++) {
     must($now['phase'] !== 'paused', 'the pupils must not be thrown to the waiting page');
     must($now['phase'] === 'live', "the class stays live for the pupils at t+{$i}7s");
     must(isset($sfus[$dRoom]), 'the room stays so the pupils keep their video');
+    // The page reads admission, not phase. A pupil pulse must keep matching while the teacher is
+    // away, or the tab falls back to "connecting to the class" with the class plainly running.
+    foreach ($dPupils as $p) {
+        must(cl_entered($now, $p, $dSids[$p['identity']], $at),
+            "the pupil {$p['identity']} stays admitted while the teacher is away");
+    }
     must((int)($now['outage_since'] ?? 0) >= $dropAt, 'the outage clock is running');
 }
 $age = cl_outage_age(cl_active($s,10), $dropAt + 64);

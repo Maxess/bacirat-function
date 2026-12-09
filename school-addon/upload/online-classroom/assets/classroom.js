@@ -42,7 +42,10 @@
     const headLaser = 1, headAccess = 2, headPage = 4;
     const snapshotPeriod = 12000;
     const confirmationTimeout = 38000; // Last resort if status goes away; the server's startup cutoff remains authoritative.
-    const liveRetryLimit = 4, startRetryLimit = 3, readmitGrace = 13000;
+    // A thin line loses a poll or two all the time. Tearing the transport down and reconnecting on
+    // that was what left pupils staring at "the teacher put the class on hold" for no reason, so
+    // the window is generous: thirteen seconds is shorter than a single slow school response.
+    const liveRetryLimit = 4, startRetryLimit = 3, readmitGrace = 40000;
     const openTimeout = 75000; // At most the original startup and one fresh transport.
     const isRepeatSlot = value => typeof value === 'string' && /^repeat-[a-f0-9]{32}$/.test(value);
     const staff = root.dataset.moderator === 'yes';

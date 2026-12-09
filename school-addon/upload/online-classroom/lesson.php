@@ -198,13 +198,17 @@ function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, 
             // Stamp the start of a teacher outage instead of closing the bell at once. Pupils keep
             // the room and the board for the grace window; the decision is made in cl_reconcile.
             // A supervisor's own pulse is never swallowed: that pulse is exactly how they come back.
+            // Every pulse is recorded, whoever sent it. A pupil's pulse is not a claim to supervise:
+            // cl_observe only ever counts staff it has verified itself. Dropping it while the teacher
+            // was away meant cl_entered stopped matching, admission read false, and the pupil's page
+            // went back to "connecting to the class" - the exact symptom of a teacher link drop.
+            $lesson['pulses'][$id] = ['sid'=>$sid, 'at'=>$now] + (cl_board_wire($input)
+                ? ['board_wire'=>true] + (cl_is_staff($actor) && ($input['boardNotice'] ?? null) === true ? ['board_notice'=>true] : []) : []);
             if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now) && !cl_is_staff($actor)) {
                 $lesson['outage_since'] ??= $now;
-            } else {
-                $lesson['pulses'][$id] = ['sid'=>$sid, 'at'=>$now] + (cl_board_wire($input)
-                    ? ['board_wire'=>true] + (cl_is_staff($actor) && ($input['boardNotice'] ?? null) === true ? ['board_notice'=>true] : []) : []);
+            } elseif (cl_has_staff($lesson, $now)) {
                 // A returning supervisor clears every outage marker; the bell continues, no cut, no new film.
-                if (cl_has_staff($lesson, $now)) unset($lesson['outage_since'], $lesson['outage_students_out'],
+                unset($lesson['outage_since'], $lesson['outage_students_out'],
                     $lesson['outage_evicted'], $lesson['outage_film_cut'], $lesson['outage_notice']);
             }
             $s->put('lesson', $lesson['id'], $lesson);
@@ -472,7 +476,12 @@ function cl_observe(array $lesson, array $observed, array $staff, int $at, int $
             $lesson['sample'] = $at;
             return $lesson;
         }
-        if ($quick) cl_pause($lesson);
+        // No supervisor is visible yet. While the bell is still starting the only thing that may
+        // end it is the startup cutoff in cl_reconcile, which is measured from the first lookup and
+        // gives the teacher a fixed window. Pausing here ended the class for a teacher who was
+        // simply slow to publish - the common case on a thin ADSL line - and the pupils then saw
+        // "the teacher put the class on hold" when nothing of the sort had happened.
+        if ($quick && $lesson['phase'] !== 'starting') cl_pause($lesson);
         $lesson['sample'] = $at;
         return $lesson;
     }
@@ -605,8 +614,21 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
             }
             $lesson['start_failure'] = 'media';
         }
-        cl_pause($lesson);
-        if ($error->status === 409) return cl_retire_transport($s, $cfg, $lesson, $now, $rpc, true);
+        // A room the media server no longer knows is genuinely over, and a bell that never got
+        // going may stop. Anything else - a timeout, a refused connection, a 5xx, which is what a
+        // shaky ADSL line produces - says nothing at all about the class. Pausing there emptied the
+        // room, reset every pupil's admission and left them on "the teacher put the class on hold",
+        // which was untrue. Surface the failure and let the next tick try again.
+        if ($error->status === 409) {
+            cl_pause($lesson);
+            return cl_retire_transport($s, $cfg, $lesson, $now, $rpc, true);
+        }
+        if ($starting) {
+            cl_pause($lesson);
+            $s->put('lesson', $lesson['id'], $lesson);
+            throw $error;
+        }
+        $lesson['presence_error'] = $error->status;
         $s->put('lesson', $lesson['id'], $lesson);
         throw $error;
     }
