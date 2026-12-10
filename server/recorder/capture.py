@@ -20,6 +20,10 @@ CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'sel
        "font-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self'; "
        "connect-src 'self' ws://127.0.0.1:7880 http://127.0.0.1:7880; frame-ancestors 'none'; base-uri 'none'")
 WIDTH, HEIGHT, FPS = 1280, 720, 12
+# How long the encoder input may wait on a busy disk before the capture is called failed. A part
+# boundary (or one slow write) must never lose a class; the writer's own stall monitor is the
+# backstop that still ends a capture whose disk has genuinely stopped answering.
+DRAIN_SECONDS, DRAIN_TRIES = 20.0, 2
 # One bell can be at most 7250 s (31 segments at PART_SECONDS); a reconnect is one more
 # generation. This is a safety rail against runaway files, not a budget for a real class.
 MAX_PARTS = 48
@@ -34,14 +38,17 @@ def lease_ms(until):
     return max(0, min(7800, round((until - time.time()) * 1000)))
 
 
-# One part must stay far from the messenger's own ceiling, and this is the encoder that makes the
-# film a teacher actually receives - the deferred renderer is only used when a film has to be
-# re-made. Bale documents 50 MB per video. Measured on the VPS build (ffmpeg 7.1.6) from the real
-# 1280x720 canvas: a 450 s part came out at 38.8 MiB, which is only 13% under that ceiling, and the
-# 1280k buffer let a busy screen share spike above its average. At 240 s the same canvas measured
-# 21.09 MiB, ~58% under the ceiling. A 40-minute bell is ten parts; the 7250 s maximum is 31, and
-# MAX_PARTS leaves room for interruptions on top of that.
-PART_SECONDS = 240
+# A part is seven and a half minutes (450 s), the length the school is used to. What keeps that
+# length safe is the small VBV buffer, not a shorter cut: with maxrate 640k video + 64k audio and
+# bufsize 320k the encoder output is *bounded*, so a 450 s part cannot exceed ~39.6 MB however busy
+# the screen share is (the real canvas measured 38.8 MiB on the VPS build, ffmpeg 7.1.6). That
+# bound - not an average - is what sits below the messenger's documented 50 MB. A 1280k buffer was
+# what let a part drift above its own average.
+PART_SECONDS = 450
+# The most one part can hold by construction, plus one MP4 header. Asserted in tests to stay under
+# the messenger ceiling; kept here so the live encoder can prove its own output is bounded without
+# changing transport.py, which a pinned repair verifies byte for byte.
+PART_BYTES = ((640_000 + 64_000) * PART_SECONDS) // 8 + 320_000 + 1024 * 1024
 
 
 def encoder(ffmpeg, pattern, seconds=PART_SECONDS):
@@ -55,11 +62,24 @@ def encoder(ffmpeg, pattern, seconds=PART_SECONDS):
             # AAC priming and stream timestamp rounding can shift a forced keyframe
             # just before the requested cut. Accept it instead of doubling a part.
             '-segment_time_delta', f'{1/FPS:.6f}', '-reset_timestamps', '1', '-segment_format', 'mp4',
-            '-segment_format_options', 'movflags=+faststart', str(pattern)]
+            # Deliberately no movflags=+faststart: it copies the finished part once more at every
+            # cut, and that second pass is exactly the moment the class must not be disturbed. A
+            # moov at the end of a part is still a valid MP4 that every messenger accepts.
+            str(pattern)]
 
 
 class CaptureError(Exception):
     pass
+
+
+class Oversize(CaptureError):
+    """The film is fine; one part cannot be uploaded as it is.
+
+    Raised by check_clip() rather than by transport.multipart(), because transport.py is verified
+    byte for byte by baci-recorder-http-fix.py and must not be edited for a cosmetic reason. What
+    matters is that the admin page can tell "the capture broke" from "one part was too large".
+    """
+    oversize = True
 
 
 class Renderer:
@@ -169,8 +189,17 @@ class Capture:
             if not isinstance(encoded, str) or not 0 < len(encoded) <= 1_400_000 or self.process.returncode is not None:
                 raise CaptureError('bad encoder chunk')
             packet = base64.b64decode(encoded, validate=True)
-            self.process.stdin.write(packet)
-            await asyncio.wait_for(self.process.stdin.drain(), timeout=4)
+            # A cut makes the encoder finish one part before it reads again, so a full pipe here is
+            # normal, not a fault. Wait for it - up to twenty seconds - and only then give up.
+            # Four seconds used to be enough to throw away a whole hour at a segment boundary.
+            for attempt in range(DRAIN_TRIES):
+                try:
+                    self.process.stdin.write(packet)
+                    await asyncio.wait_for(self.process.stdin.drain(), timeout=DRAIN_SECONDS)
+                    break
+                except TimeoutError:
+                    if attempt + 1 >= DRAIN_TRIES:
+                        raise
             self.bytes += len(packet)
         except (OSError, ValueError, CaptureError, TimeoutError):
             self.fault = True
@@ -278,8 +307,12 @@ class Capture:
 
 
 def check_clip(path):
-    if not CLIP.fullmatch(path.name) or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= PART_LIMIT:
+    if not CLIP.fullmatch(path.name) or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size:
         raise CaptureError('video part invalid')
+    if path.stat().st_size > PART_LIMIT:
+        # A part over the rail is not a broken capture - the media is intact, it just cannot be
+        # sent. Saying so keeps the admin page honest and the film salvageable.
+        raise Oversize('video part over the upload limit')
     with path.open('rb') as sample:
         if sample.read(8)[4:] != b'ftyp':
             raise CaptureError('video part not finalized')
