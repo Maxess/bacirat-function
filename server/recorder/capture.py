@@ -20,8 +20,8 @@ CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'sel
        "font-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self'; "
        "connect-src 'self' ws://127.0.0.1:7880 http://127.0.0.1:7880; frame-ancestors 'none'; base-uri 'none'")
 WIDTH, HEIGHT, FPS = 1280, 720, 12
-# One bell can be at most 7250 s (17 segments); a reconnect is one more generation. This is a
-# safety rail against runaway files, not a budget for a real class.
+# One bell can be at most 7250 s (31 segments at PART_SECONDS); a reconnect is one more
+# generation. This is a safety rail against runaway files, not a budget for a real class.
 MAX_PARTS = 48
 ASSETS = {'/': ('view.html', 'text/html'), '/view.css': ('view.css', 'text/css'),
           '/frame.js': ('frame.js', 'text/javascript'), '/view.js': ('view.js', 'text/javascript'),
@@ -34,14 +34,22 @@ def lease_ms(until):
     return max(0, min(7800, round((until - time.time()) * 1000)))
 
 
-def encoder(ffmpeg, pattern, seconds=450):
-    # 450 s at 640k video + 64k audio is ~39.6 MB before VBV/MP4 overhead,
-    # leaving margin below the 45 MB per-part limit even with continuous motion.
+# One part must stay far from the messenger's own ceiling, and this is the encoder that makes the
+# film a teacher actually receives - the deferred renderer is only used when a film has to be
+# re-made. Bale documents 50 MB per video. Measured on the VPS build (ffmpeg 7.1.6) from the real
+# 1280x720 canvas: a 450 s part came out at 38.8 MiB, which is only 13% under that ceiling, and the
+# 1280k buffer let a busy screen share spike above its average. At 240 s the same canvas measured
+# 21.09 MiB, ~58% under the ceiling. A 40-minute bell is ten parts; the 7250 s maximum is 31, and
+# MAX_PARTS leaves room for interruptions on top of that.
+PART_SECONDS = 240
+
+
+def encoder(ffmpeg, pattern, seconds=PART_SECONDS):
     return [str(ffmpeg), '-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-f', 'webm',
             '-probesize', '512k', '-analyzeduration', '1200000', '-threads', '2', '-i', 'pipe:0',
             '-map', '0:v:0', '-map', '0:a:0', '-t', '7250', '-vf', f'fps={FPS}:start_time=0',
             '-c:v', 'libx264', '-threads', '2', '-pix_fmt', 'yuv420p', '-preset', 'veryfast',
-            '-crf', '22', '-maxrate', '640k', '-bufsize', '1280k', '-g', str(FPS * 10),
+            '-crf', '22', '-maxrate', '640k', '-bufsize', '320k', '-g', str(FPS * 10),
             '-force_key_frames', f'expr:gte(t,n_forced*{seconds})',
             '-c:a', 'aac', '-b:a', '64k', '-ac', '1', '-ar', '48000', '-f', 'segment', '-segment_time', str(seconds),
             # AAC priming and stream timestamp rounding can shift a forced keyframe
@@ -181,9 +189,9 @@ class Capture:
         # A resumed capture still belongs to the same film: parts are delivered in name order, so
         # the next generation simply appends to what is already there.
         #
-        # The caps are deliberately far above what one bell can produce: 7250 s of class is at most
-        # 17 segments, and a reconnect costs one generation, so 48 generations covers thirty
-        # interruptions in a single film. Refusing here used to throw away a whole lesson.
+        # 7250 s of class is at most 31 segments at four minutes each, and a reconnect costs one
+        # generation, so 48 generations still covers seventeen interruptions in a single film.
+        # Refusing here used to throw away a whole lesson.
         if len(parts) >= MAX_PARTS or generation >= MAX_PARTS or (self.marker.exists() and not resume):
             raise CaptureError('capture limit or interrupted segment')
         self.marker.write_text('encoding\n', encoding='ascii')

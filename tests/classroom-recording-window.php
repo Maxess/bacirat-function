@@ -91,14 +91,14 @@ must(cl_rec_work($s,$workerId,$base+300+2400+300,null) === null, 'five minutes a
 
 // 10:40 = bell 1 close (07:40) + 180 min -> bell 1 becomes eligible (subject to off-peak)
 $due1 = ($base+300+2400) + 180*60;
-must(cl_rec_work($s,$workerId,$due1,$null)['id'] === $id1, 'at close+180m bell 1 is the first render');
+must(cl_rec_work($s,$workerId,$due1,null)['id'] === $id1, 'at close+180m bell 1 is the first render');
 must(cl_rec_work($s,$workerId,$due1-1,null) === null, 'one second earlier it is still not offered');
 
 // bell 2 closes 08:30; +180 = 11:30. At 10:40 bell 2 must NOT be offered (its own delay is not over)
 $job2 = $s->get('recording',$id2);
 must($job2['state'] === 'queued', 'bell 2 is queued');
 must($job2['not_before'] === ($base+300+3000+2400) + 180*60, 'bell 2 not_before = its own close + 180m');
-$work = cl_rec_work($s,$workerId,$due1,$null); must($work !== null && $work['id'] === $id1, 'at 10:40 only bell 1 is due; bell 2 is not');
+$work = cl_rec_work($s,$workerId,$due1,null); must($work !== null && $work['id'] === $id1, 'at 10:40 only bell 1 is due; bell 2 is not');
 
 // bell 3 closes 09:20; +180 = 12:20
 $job3 = $s->get('recording',$id3);
@@ -125,6 +125,34 @@ $s->put('active','15',['id'=>$id3]); $s->delete('active','16'); $s->delete('less
 $poll = cl_rec_worker($s,$cfg,['action'=>'poll','protocol'=>2,'worker'=>$workerId,'id'=>$id1,'available'=>true,
     'plan_format'=>CL_REC_PAGED_PLAN],$base+300+6000+1200,$rpc,$request);
 must(($poll['command'] ?? null) !== 'render', 'poll during class hours never answers render');
+
+// The admin's «همین حالا بساز» is an override of the *delay*, never of the *class hours*. A film
+// queued by the button at 08:00 - in the middle of bell 3 - must still wait for the bell.
+$during = $base+300+1200; // 07:20, bell 1 is live
+$s->put('lesson', $id1, array_replace($s->get('lesson',$id1), ['phase'=>'finished','deadline'=>$during+1800,'date'=>cl_day($during)->format('Y-m-d')]));
+$s->put('active','15',['id'=>$id1]);
+$s->put('recording',$id1, array_replace($s->get('recording',$id1), ['not_before'=>$during,'state'=>'queued','closed_at'=>$during-60,
+    'rendered_at'=>$during-30,'total'=>10,'sent'=>0]));
+$s->put('record-pending',$id1,['id'=>$id1]);
+must(cl_rec_offpeak($s,$cfg,$during) === false, 'a live bell still means on-peak at the moment of the button press');
+$plan = cl_rec_worker($s,$cfg,['action'=>'plan','protocol'=>2,'worker'=>$workerId,'available'=>true,
+    'plan_format'=>CL_REC_PAGED_PLAN],$during,$rpc,$request);
+must(($plan['work'] ?? null) === null, 'the button does not put the film ahead of a live bell');
+$hold = cl_rec_worker($s,$cfg,['action'=>'poll','protocol'=>2,'worker'=>$workerId,'id'=>$id1,'available'=>true,
+    'plan_format'=>CL_REC_PAGED_PLAN],$during,$rpc,$request);
+must(($hold['command'] ?? null) === 'hold', 'poll answers hold (never render) to a button press during class');
+// Even a rendered, fully eligible film may not be handed a send permit while a bell is open.
+$refused = false;
+try {
+    cl_rec_worker($s,$cfg,['action'=>'claim','protocol'=>2,'worker'=>$workerId,'id'=>$id1,'available'=>true,
+        'part'=>1,'total'=>10,'plan_format'=>CL_REC_PAGED_PLAN],$during,$rpc,$request);
+} catch (ClassroomError $e) { $refused = $e->status === 409; }
+must($refused, 'not even a send permit is issued during a bell');
+// After the last bell the same film is the first one offered.
+$after = $base+300+6000+2400+60;
+$s->delete('active','15'); $s->delete('lesson',$id1);
+must(cl_rec_offpeak($s,$cfg,$after) === true, 'the school is off peak after the last bell');
+must((cl_rec_work($s,$workerId,$after,null)['id'] ?? null) === $id1, 'the button-queued film is offered first once the bells are over');
 
 if ($fail) { fwrite(STDERR, "$fail check(s) failed\n"); exit(1); }
 echo "PASS delay window: 3 bells 07:00-09:20, delay 180 -> first render exactly at each close+180m, none during class, oldest first\n";

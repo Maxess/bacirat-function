@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'server' / 'recorder'))
 
+import capture                    # noqa: E402
 import movie                      # noqa: E402
 import transport                  # noqa: E402
 
@@ -57,3 +58,13 @@ def test_a_file_over_the_rail_raises_oversize(tmp_path):
     except transport.ProtocolError:
         raise AssertionError('an oversized part must be distinguishable from a failed capture')
     raise AssertionError('an oversized part must be refused before the provider is called')
+
+
+def test_the_live_capture_cuts_the_same_way_as_the_rendered_film():
+    # The encoder in capture.py writes the film a teacher actually receives; movie.py only re-makes
+    # one that failed. Both must cut at the same length or the size fix misses the main path.
+    assert capture.PART_SECONDS == movie.PART_SECONDS, 'capture and render must cut at one length'
+    args = capture.encoder('/usr/bin/ffmpeg', '/srv/film/clip-000-%03d.mp4')
+    assert args[args.index('-segment_time') + 1] == str(capture.PART_SECONDS)
+    assert args[args.index('-bufsize') + 1] == '320k', 'a small buffer keeps a spike below the rail'
+    assert args[args.index('-force_key_frames') + 1] == f'expr:gte(t,n_forced*{capture.PART_SECONDS})'
