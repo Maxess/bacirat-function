@@ -47,6 +47,10 @@ R3_RECORDER_SHA = '7f5863dd842fbcc3298d0605aa745b517a7e0298baae0c471215ab4df407c
 FRESH_RECORDER = f'baci-classroom-recorder-v{RECORDER_VERSION}-r4.zip'
 FRESH_RECORDER_SHA = '08da383d01c2d96d596e7d0df9e9bc9d751cf5edc8d8d09f020790c8258fa1bc'
 SPOOL_CANDIDATE = f'baci-classroom-recorder-v{RECORDER_VERSION}-r5-candidate.zip'
+# The 7:30 part-boundary repair: the two live-capture modules, bound over the installed release.
+CUT_REPAIR = f'baci-classroom-recorder-cut-v{RECORDER_VERSION}-r3.zip'
+CUT_INSTALLER = f'repair-cut-v{RECORDER_VERSION}-r3.py'
+CUT_FIX = ('capture.py', 'recording.py')
 MAINTENANCE_SHA = '2782b003fb54886777e2ea3e06b76d9587d1b3ef89bcc0e736e15283ca5782f6'
 # Go 1.26.2, linux/amd64, same bytes as the verified GitHub Actions build.
 NATIVE = {
@@ -308,6 +312,34 @@ def recorder_fresh(output_dir):
     return path
 
 
+def cut_repair(output_dir):
+    """Build the reviewed cut repair: two modules plus the pinned maintenance guards.
+
+    One inventory per baseline a school can be running, because r3 and r4 differ from the stock
+    zip in seven reviewed files; a single stock inventory would refuse every real install.
+    """
+    inventories = {}
+    for baseline, archive in (('r3', R3_RECORDER), ('r4', FRESH_RECORDER)):
+        with ZipFile(BytesIO(verified_release(archive, R3_RECORDER_SHA if baseline == 'r3' else FRESH_RECORDER_SHA))) as pack:
+            inventories[baseline] = {name: hashlib.sha256(pack.read(name)).hexdigest() for name in pack.namelist()}
+    maintenance = (RECORDER_SRC / f'upgrade-v{RECORDER_VERSION}.py').read_bytes()
+    if hashlib.sha256(maintenance).hexdigest() != MAINTENANCE_SHA:
+        raise ValueError('Cut repair requires the already-reviewed 0.4.23 maintenance guards')
+    data = BytesIO()
+    write_zip(data, {'inventories.json': json.dumps(inventories, sort_keys=True, separators=(',', ':')).encode('ascii'),
+                     'maintenance.py': maintenance}
+              | {name: (RECORDER_SRC / name).read_bytes() for name in CUT_FIX})
+    digest = hashlib.sha256(data.getbuffer()).hexdigest()
+    installer = (RECORDER_SRC / CUT_INSTALLER).read_bytes()
+    if f"PATCH_SHA256 = '{digest}'\n".encode('ascii') not in installer:
+        raise ValueError('Cut repair archive differs from the reviewed installer pin')
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / CUT_REPAIR
+    path.write_bytes(data.getbuffer())
+    print(f'{path}: {digest}')
+    return path
+
+
 def recorder_spool_candidate(output_dir):
     """QA r5 only: leave the shipped r4 scheduler and all protocols byte-identical."""
     with ZipFile(BytesIO(verified_release(FRESH_RECORDER, FRESH_RECORDER_SHA))) as baseline:
@@ -373,16 +405,17 @@ def main():
     mode.add_argument('--recorder-spool-candidate', action='store_true', help='build a test-only r5 spool inventory pack')
     mode.add_argument('--renderer-candidate', action='store_true', help='build an offline test ZIP, not a production upgrade')
     mode.add_argument('--renderer-repair', action='store_true', help='rebuild the pinned renderer-only r1 repair ZIP')
+    mode.add_argument('--cut-repair', action='store_true', help='build the 7:30 part-boundary repair ZIP')
     mode.add_argument('--audio-repair', action='store_true', help='build the standalone renderer-only r2 audio repair for VPS 1.3.2')
     mode.add_argument('--pairing-manager', action='store_true', help='reproduce the frozen 0.1.31 / 0.4.24 VPS companion')
     parser.add_argument('--approve-reviewed-manifest', action='store_true', help='replace the trusted manifest pin after reviewing the payload')
     parser.add_argument('--pdf-archive', type=Path, help='use a local copy of the same pinned PDF.js npm archive')
     parser.add_argument('--native-build', type=Path, help='output of scripts/build-recorder-native.py (Linux x86-64)')
     opts = parser.parse_args()
-    if opts.renderer_candidate or opts.renderer_repair or opts.audio_repair or opts.recorder_fresh or opts.recorder_spool_candidate:
+    if opts.renderer_candidate or opts.renderer_repair or opts.audio_repair or opts.recorder_fresh or opts.recorder_spool_candidate or opts.cut_repair:
         if not opts.output_dir or opts.approve_reviewed_manifest or opts.pdf_archive or opts.native_build:
             parser.error('Recorder variants need an explicit --output-dir and no release build options')
-        build = (audio_repair if opts.audio_repair else recorder_fresh if opts.recorder_fresh
+        build = (cut_repair if opts.cut_repair else audio_repair if opts.audio_repair else recorder_fresh if opts.recorder_fresh
                  else recorder_spool_candidate if opts.recorder_spool_candidate
                  else renderer_repair if opts.renderer_repair else renderer_candidate)
         build(opts.output_dir)

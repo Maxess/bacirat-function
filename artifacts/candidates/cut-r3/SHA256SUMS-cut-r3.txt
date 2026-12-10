@@ -1,0 +1,3 @@
+389dc85f603f14f6f5baca97ca2635bc90984ec44e6a42d228973b40ba52bb1e  baci-classroom-recorder-cut-v0.4.23-r3.zip
+7faab08cc374b1753fff8b6ac4a438e5eb338d131e016fbaeec5df4498664acc  repair-cut-v0.4.23-r3.py
+f9c93e2c0d223f3354d955f8a062188a0e56db304d5accc6a75421b88a75c90a  vps-recorder-cut-r3.fa.md
