@@ -520,14 +520,20 @@ function cl_rec_settle(ClassroomStore $s, array $cfg, array $job, array $lesson,
     // practice must arrive already captioned by its consented close; nothing invents one here.
     $friday = ($job['friday'] ?? false) === true;
     $caption = $job['caption'] ?? ((($lesson['class_name'] ?? null) !== null) ? cl_rec_caption($lesson) : null);
-    // A settled film waits the configured delay from *now*, not from a deadline that has passed.
+    // A settled film waits the configured delay from the moment the bell really ended, never from
+    // the moment this row happened to be written. Settlement can run minutes or hours after the
+    // close (an outage, an unreachable media service), and the school's render window is counted
+    // from the timetable, so the delay is always anchored on `closed_at`.
     $s->put('recording', $job['id'], array_replace($job, [
         'state'=>'queued', 'live'=>false, 'reason'=>null, 'flight'=>null,
-        'closed_at'=>$closed, 'not_before'=>$now + 60 * cl_rec_delay($cfg),
+        'closed_at'=>$closed, 'not_before'=>$closed + 60 * cl_rec_delay($cfg),
         'expires'=>max((int)($job['expires'] ?? 0), $now + CL_REC_RETENTION),
         'settled_at'=>$now, 'settled_from'=>$job['state'],
     ] + ($friday ? ['friday'=>true] : []) + ($caption !== null ? ['caption'=>$caption] : [])));
-    $s->delete('record-pending', $job['id']);
+    // The queue row is what makes the film discoverable when the recorder asks for work. Dropping
+    // it here left a settled film invisible to every plan scan: it waited for a poll by id that
+    // only the same worker process could still make, so a restart stranded the class forever.
+    $s->put('record-pending', $job['id'], ['id'=>$job['id']]);
     return true;
 }
 
@@ -1036,7 +1042,10 @@ function cl_rec_control(ClassroomStore $s, array $cfg, array $class, array $acto
         if ($lesson && $lesson['id'] === $id && ($settled['caption'] ?? null) === null) {
             $s->put('recording', $id, $settled + ['caption'=>cl_rec_caption($lesson)]);
         }
-        $s->delete('record-pending', $id);
+        // Keep the film discoverable while it is queued; only a capture that ended up discarded
+        // leaves the queue at once.
+        if (($s->get('recording', $id)['state'] ?? null) === 'queued') $s->put('record-pending', $id, ['id'=>$id]);
+        else $s->delete('record-pending', $id);
         return ['state'=>'queued', 'op'=>$op];
     }
     if ($op === 'drop-film') {

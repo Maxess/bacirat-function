@@ -78,7 +78,9 @@ refuse(400, fn()=>cl_rec_control($s,$cfg,$class,$teacher,['recording'=>'bad','op
 cl_rec_control($s,$cfg,$class,$teacher,['recording'=>$id,'op'=>'stop-capture'],$t0+20);
 $job = $s->get('recording',$id);
 must($job['state'] === 'queued' && isset($job['not_before']), 'stopping keeps what was captured and queues the film');
-must($s->get('record-pending',$id) === null, 'a stopped capture is no longer pending');
+// The film stays discoverable while it is queued: the queue is how the recorder finds work
+// after a restart, and it is what the after-class render window scans.
+must(($s->get('record-pending',$id)['id'] ?? null) === $id, 'a queued film stays discoverable in the queue');
 must(($s->get('lesson',$id)['phase'] ?? null) === 'closing', 'stopping also ends the bell it belongs to');
 must(isset($job['caption']), 'the film is captioned before its lesson row can disappear');
 must(cl_rec_closed_caption($s,$job) !== null, 'the caption makes it renderable and sendable');

@@ -30,4 +30,15 @@ none of them may destroy a lesson.
 - Python: 200 passed, 8 known pre-existing failures (identical on the 0.4.41 baseline)
 - JS: 100/100
 - Release geometry: `tests/test_classroom_site_release.py` — 30/30
-- Plugin manifest SHA-256: `7a9bf7bc2c84ed8d637569e70f73df86cf118a4d1f91a2202963d26c79114e15`
+- Plugin manifest SHA-256: `fa6964a579bd4ba8fc075ca85725cc7b3b75d2e774668a0eb372c31e5a7558b7`
+
+## Revision 2 (render window)
+- The delay setting is now anchored on the bell's real close (`closed_at`), never on the moment a
+  settled row was written. A film settled after an outage can no longer start rendering in the
+  middle of the next day's lessons.
+- A settled film keeps its `record-pending` row. Before this, a film settled by the tick was
+  invisible to every plan scan and would never render after a recorder restart.
+- New suite `tests/classroom-recording-window.php` replays a three-bell morning (07:00-09:20,
+  40-minute bells, 10-minute breaks) with `recording_delay_minutes=180` and asserts:
+  no render at any moment during class, each film eligible exactly at its own close+180m, the
+  oldest closed film chosen first, and an open class blocking every render.
