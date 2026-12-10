@@ -17,14 +17,14 @@ import subprocess
 import sys
 import time
 
-from archive import ArchiveRenderer, Budget, MIB, ROOM, SourceCapture, SpaceError, StoragePressure
+from archive import ArchiveRenderer, Budget, DURATION, MAGIC, MAX_DURATION as MAX_DURATION_MS, RECORD, MIB, ROOM, SourceCapture, SpaceError, StoragePressure
 # How many times a capture may fail to start before it is treated as a fault. Each attempt is
 # followed by a short backoff, so this covers roughly a minute of an unreachable media server
 # instead of the four seconds it used to allow.
 CONNECT_TRIES = 12
 from postprocess import WorkRevoked, film_lock, renderer_ready, request_render
 import movie
-from capture import CLIP, Capture, CaptureError, HEX, Renderer, check_clip, clips, lease_ms
+from capture import CLIP, MAX_PARTS, Capture, CaptureError, HEX, Renderer, check_clip, clips, lease_ms
 from transport import ProtocolError, School, send_video
 
 VERSION = '0.4.23'
@@ -56,6 +56,66 @@ def read_obj(path):
         return None
     with path.open(encoding='utf-8') as fp:
         return json.loads(fp.read(8192))
+
+
+def recover_marker(path):
+    """Seal whatever a previously killed capture left open, and keep every complete record.
+
+    A source has a 10-byte header and length-prefixed records. If the worker was killed, the file
+    still holds every complete record and possibly one torn record at the end, plus a checkpoint
+    index that names the last good offset. Truncating there and sealing the file keeps the class;
+    leaving the marker would refuse the whole bell - which is what used to happen after a deploy
+    or a power cut in the middle of a lesson.
+    """
+    marker = path / '.capturing'
+    index = path / '.capturing.idx'
+    if not marker.exists() or marker.is_symlink():
+        return
+    try:
+        end = marker.stat().st_size
+        try:
+            rows = index.read_text(encoding='ascii').split()
+            if len(rows) >= 4:
+                end = min(end, max(len(MAGIC) + DURATION.size, int(rows[-2])))
+        except (OSError, ValueError, IndexError):
+            pass
+        with marker.open('rb') as fp:
+            if fp.read(len(MAGIC)) != MAGIC:
+                good, last = 0, 0
+            else:
+                good, last = len(MAGIC) + DURATION.size, 0
+                fp.seek(good)
+                while True:
+                    header = fp.read(RECORD.size)
+                    if len(header) != RECORD.size:
+                        break
+                    at, size, raw = RECORD.unpack(header)
+                    if not 0 < size <= MIB or raw > MIB:
+                        break
+                    reach = fp.tell() + size + raw
+                    if reach > end:
+                        break
+                    fp.seek(size + raw, os.SEEK_CUR)
+                    good, last = reach, at
+        if good <= len(MAGIC) + DURATION.size:
+            # Nothing usable: no class happened in this file. Removing it is honest.
+            marker.unlink(missing_ok=True)
+            index.unlink(missing_ok=True)
+            sync_dir(path)
+            return
+        with marker.open('r+b') as fp:
+            fp.seek(len(MAGIC))
+            fp.write(DURATION.pack(max(1, min(MAX_DURATION_MS, last or 1))))
+            fp.truncate(good)
+            fp.flush()
+            os.fsync(fp.fileno())
+        sealed = path / f'source-{sum(1 for _ in path.glob("source-*.baci")):03d}.baci'
+        marker.replace(sealed)
+        index.unlink(missing_ok=True)
+        sync_dir(path)
+        print('recorder: recovered an interrupted source into the film', flush=True)
+    except OSError:
+        raise CaptureError('interrupted source capture could not be recovered') from None
 
 
 class SpoolJob:
@@ -101,7 +161,7 @@ class SpoolJob:
             atomic(index, {'parts':parts})
         else:
             parts = saved.get('parts') if isinstance(saved, dict) else None
-            if not isinstance(parts, list) or not 1 <= len(parts) <= 32 or any(
+            if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS or any(
                     not isinstance(name, str) or not CLIP.fullmatch(name) for name in parts) or parts != sorted(set(parts)):
                 raise CaptureError('invalid recording part index')
         return [path / name for name in parts]
@@ -420,6 +480,24 @@ class DeferredRunner:
         full = isinstance(error, (SpaceError, StoragePressure)) or (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT))
         return 'space' if full else 'capture'
 
+    async def report_parts(self, site, path):
+        """Tell the server that this film has media on disk, even before a part is known.
+
+        `parts` is what lets a manual continuation, a close after a hiccup, and an outage settle
+        decide that an hour really exists. It is advisory: a failed report must never stop a
+        capture that is already running.
+        """
+        try:
+            count = await asyncio.to_thread(lambda: len(clips(path)))
+        except (CaptureError, OSError):
+            try:
+                count = await asyncio.to_thread(lambda: sum(1 for p in path.glob('source-*.baci')))
+            except OSError:
+                count = 0
+        if count:
+            with suppress(ProtocolError):
+                await site.rpc('parts', parts=count)
+
     async def report_fault(self, site, error):
         with suppress(ProtocolError):
             await site.rpc('fault', reason=self.reason(error))
@@ -448,8 +526,12 @@ class DeferredRunner:
         cap, failures = None, 0
         try:
             def local_expiry():
-                if path.is_symlink() or (path / '.capturing').exists() or (path / '.cleaned').exists():
+                if path.is_symlink() or (path / '.cleaned').exists():
                     raise CaptureError('interrupted or expired source capture')
+                # A `.capturing` marker is left by a worker killed mid-class - a deploy, an OOM, a
+                # power cut. The class kept going; sealing the file keeps it, refusing the marker
+                # is what produced "the recording was not completed" for a live bell.
+                recover_marker(path)
                 return self.expiry(path) if path.exists() else time.time() + TTL
 
             expires = await asyncio.to_thread(local_expiry)
@@ -478,11 +560,17 @@ class DeferredRunner:
                 if cap and (op != 'record' or cap.room != room):
                     closing, cap = cap, None
                     await closing.stop(op != 'purge')
-                if op in ('purge', 'retain', 'render', 'deliver') or (op == 'hold' and reply.get('state') != 'recording'):
+                if op in ('purge', 'retain', 'render', 'deliver'):
                     return
                 if op == 'hold':
-                    await asyncio.sleep(1.4)
-                    continue
+                    # `hold` used to mean "the film is over, stop". A closing bell is held while the
+                    # server retires the transport, and the capture must outlive that moment: the
+                    # class ends when the room retires or the film is queued, not when the screen
+                    # says closing. Any other state really does end this capture.
+                    if reply.get('state') == 'recording':
+                        await asyncio.sleep(1.4)
+                        continue
+                    return
                 if op != 'record' or reply.get('id') != job or not isinstance(room, str) or not ROOM.fullmatch(room):
                     raise ProtocolError()
                 lease, deadline = reply.get('lease'), reply.get('expires')
@@ -508,6 +596,7 @@ class DeferredRunner:
                         cap = SourceCapture(self.browser, self.renderer, self.school, directory, room, self.budget)
                     if await cap.start(reply):
                         failures = 0
+                        await self.report_parts(site, directory)
                     else:
                         closing, cap = cap, None
                         await closing.stop(False)

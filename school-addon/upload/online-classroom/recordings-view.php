@@ -30,8 +30,18 @@ try {
         // that stage. The class comes from the signed form, so no recording can be reached through
         // a class it does not belong to.
         if (is_string($_POST['recOp'] ?? null)) {
-            cl_rec_control($s, $cfg, $selected, $admin, [
-                'recording'=>$_POST['recording'] ?? null, 'op'=>$_POST['recOp']], time());
+            try {
+                cl_rec_control($s, $cfg, $selected, $admin, [
+                    'recording'=>$_POST['recording'] ?? null, 'op'=>$_POST['recOp'],
+                    'confirm'=>$_POST['confirm'] ?? null], time());
+            } catch (ClassroomError $error) {
+                // The only 409 a person can resolve from this page is the second confirmation.
+                if ($error->status !== 409 || ($_POST['confirm'] ?? null) === 'yes') throw $error;
+                $again = ['drop-film'=>'confirm-film', 'drop-send'=>'confirm-send'][$_POST['recOp']] ?? null;
+                if ($again === null) throw $error;
+                header('Location: ' . cl_href(['view'=>'recordings','class'=>$id,'done'=>$again, 'at'=>$_POST['recording'] ?? '']), true, 303);
+                return;
+            }
             header('Location: ' . cl_href(['view'=>'recordings','class'=>$id,'done'=>$_POST['recOp']]), true, 303);
             return;
         }
@@ -47,6 +57,8 @@ try {
     $selected = $classes[cl_id($_GET['class'] ?? null)] ?? ($classes[array_key_first($classes)] ?? null);
     if (($_GET['saved'] ?? null) === 'yes') $notice = 'گروه کلاس ذخیره شد.';
     if (is_string($_GET['done'] ?? null)) $notice = CL_REC_CONTROL_NOTICE[$_GET['done']] ?? 'عملیات انجام شد.';
+    $armed = ($_GET['done'] ?? null) === 'confirm-film' || ($_GET['done'] ?? null) === 'confirm-send'
+        ? (cl_id($_GET['at'] ?? null) ?: null) : null;
 } catch (ClassroomError $error) {
     http_response_code($error->status);
     $errorMessage = $error->getMessage();
@@ -114,6 +126,10 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
         // of a single "did not work" line, and offers only the actions that stage allows.
         $stage = static function (array $job) use ($labels): array {
             $state = $job['state'];
+            if ($state === 'queued' && !isset($job['rendered_at']) && ($job['settled_by'] ?? null) === 'outage') {
+                return ['کلاس نیمه‌کاره بسته شد؛ فیلم نگه داشته شد',
+                    'ضبط ادامه داشت اما کلاس با بستن دستی تمام نشد؛ هر چه ضبط شده بود برای ساخت و ارسال در صف است.', 'render', false];
+            }
             $reason = $job['reason'] ?? null;
             if ($state === 'recording') {
                 $interrupted = (int)($job['faults'] ?? 0) > 0;
@@ -124,9 +140,21 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
             if ($state === 'delivered') return [$labels['delivered'], 'همهٔ بخش‌ها به گروه رسید.', 'done', false];
             if ($state === 'queued') {
                 if (isset($job['rendered_at'])) return ['فیلم ساخته شد؛ در صف ارسال', 'ارسال به‌زودی آغاز می‌شود.', 'send', false];
-                return ['در انتظار ساخت فیلم', 'ساخت از زمان تعیین‌شده آغاز می‌شود.', 'render', false];
+                $why = ($job['settled_by'] ?? null) === 'outage'
+                    ? 'کلاس بدون بستن دستی تمام شد؛ فیلمی که ضبط شده بود نگه داشته شد و در صف ساخت است.'
+                    : 'ضبط بسته شد و فیلم در صف ساخت است.';
+                return ['در انتظار ساخت فیلم', $why . ' ساخت از زمان تعیین‌شده آغاز می‌شود.', 'render', false];
             }
-            if ($state === 'failed') return [$labels['failed'], $reason === 'expired' ? 'مهلت نگه‌داری فیلم تمام شد.' : 'ارسال چند بار ناموفق ماند.', 'failed', true];
+            if ($state === 'failed') {
+                $why = match ($reason) {
+                    'expired' => 'مهلت نگه‌داری فیلم تمام شد.',
+                    'space' => 'فضای موقت VPS تمام شد؛ فیلم از منبع دوباره ساخته نمی‌شود.',
+                    'provider' => 'ارسال به پیام‌رسان چند بار ناموفق ماند؛ فیلم سالم روی VPS است.',
+                    'capture', 'destination' => 'ساخت فیلم چند بار ناموفق ماند؛ منبع خام روی VPS سالم است.',
+                    default => 'این مرحله ناموفق ماند؛ منبع خام روی VPS سالم است.',
+                };
+                return [$labels['failed'], $why, 'failed', true];
+            }
             if ($state === 'uncertain') return [$labels['uncertain'], 'نتیجهٔ ارسال روشن نیست؛ برای پرهیز از ارسال دوباره، خودکار تکرار نمی‌شود.', 'uncertain', true];
             // discarded
             $why = ['capture'=>'ضبط کامل نشد.', 'space'=>'فضای موقت VPS تمام شد.', 'destination'=>'گروه یا دسترسی ربات تأیید نشد.',
@@ -141,12 +169,13 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
         <?php foreach ($jobs as $job):
             [$title, $detail, $where, $trouble] = $stage($job);
             $id = $job['id'];
-            $post = static fn(string $op, string $act, string $label, bool $danger = false): string =>
+            $post = static fn(string $op, string $act, string $label, bool $danger = false, ?string $confirm = null): string =>
                 '<form method="post" class="inline" action="' . cl_html(cl_href(['view'=>'recordings','class'=>$selected['id']]))
                 . '"><input type="hidden" name="csrf" value="' . cl_html($csrf) . '"><input type="hidden" name="year" value="' . cl_html($year)
                 . '"><input type="hidden" name="class" value="' . $selected['id'] . '"><input type="hidden" name="recording" value="' . cl_html($id)
-                . '"><input type="hidden" name="recOp" value="' . cl_html($op) . '"><button type="submit"'
-                . ($danger ? ' class="danger"' : ' class="secondary"') . '>' . cl_html($label) . '</button></form>';
+                . '"><input type="hidden" name="recOp" value="' . cl_html($op) . '">'
+                . ($confirm !== null ? '<input type="hidden" name="confirm" value="' . cl_html($confirm) . '">' : '')
+                . '<button type="submit"' . ($danger ? ' class="danger"' : ' class="secondary"') . '>' . cl_html($label) . '</button></form>';
         ?>
             <li<?= $trouble ? ' class="trouble"' : '' ?>>
                 <strong><?= cl_html($title) ?></strong>
@@ -164,22 +193,25 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
                 <?php if (isset($job['cleaned'])): ?><p class="small">فایل موقت VPS پاک شد.</p><?php endif; ?>
                 <?php if (isset($job['control_at'])): ?><p class="small">آخرین اقدام دستی: <?= cl_html(cl_display_day(cl_day($job['control_at'])->format('Y-m-d')) . '، ' . cl_tehran_clock($job['control_at'])) ?></p><?php endif; ?>
                 <div class="actions">
+                    <?php $sured = $armed === $id ? 'yes' : null; ?>
                     <?php if ($where === 'recording'): ?>
                         <?= $post('stop-capture', 'stop-capture', 'پایان ضبط و ساخت فیلم') ?>
-                        <?= $post('drop-film', 'drop-film', 'حذف این ضبط', true) ?>
+                        <span class="small">برای حذف، ابتدا ضبط را تمام کنید.</span>
                     <?php elseif ($where === 'render'): ?>
                         <?= $post('retry-render', 'retry-render', 'همین حالا بساز') ?>
-                        <?= $post('drop-film', 'drop-film', 'حذف فیلم و ارسال نکن', true) ?>
+                        <?= $post('drop-film', 'drop-film', $armed === $id ? 'تأیید حذف دائم فیلم' : 'حذف فیلم و ارسال نکن', true, $sured) ?>
                     <?php elseif ($where === 'send'): ?>
                         <?= $post('retry-send', 'retry-send', 'ارسال دوباره') ?>
-                        <?= $post('drop-send', 'drop-send', 'لغو ارسال', true) ?>
+                        <?= $post('drop-send', 'drop-send', $armed === $id ? 'تأیید لغو ارسال' : 'لغو ارسال', true, $sured) ?>
                     <?php elseif ($where === 'failed'): ?>
+                        <?= $post('retry-render', 'retry-render', 'دوباره بساز') ?>
                         <?= $post('retry-send', 'retry-send', 'تلاش دوباره برای ارسال') ?>
-                        <?= $post('drop-send', 'drop-send', 'لغو ارسال', true) ?>
+                        <?= $post('drop-send', 'drop-send', $armed === $id ? 'تأیید لغو ارسال' : 'لغو ارسال', true, $sured) ?>
                     <?php elseif ($where === 'uncertain'): ?>
                         <?= $post('retry-send', 'retry-send', 'ارسال دوباره (ممکن است تکراری شود)') ?>
-                    <?php elseif ($where === 'discarded' && ($job['reason'] ?? '') !== 'dropped'): ?>
+                    <?php elseif ($where === 'discarded' && in_array($job['reason'] ?? '', ['capture','limit','receipt','provider'], true)): ?>
                         <?= $post('retry-capture', 'retry-capture', 'ادامهٔ ضبط همین فیلم') ?>
+                        <?= $post('retry-send', 'retry-send', 'ارسال دوبارهٔ فیلم') ?>
                     <?php endif; ?>
                 </div>
             </li>

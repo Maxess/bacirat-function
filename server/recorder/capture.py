@@ -20,6 +20,9 @@ CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'sel
        "font-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self'; "
        "connect-src 'self' ws://127.0.0.1:7880 http://127.0.0.1:7880; frame-ancestors 'none'; base-uri 'none'")
 WIDTH, HEIGHT, FPS = 1280, 720, 12
+# One bell can be at most 7250 s (17 segments); a reconnect is one more generation. This is a
+# safety rail against runaway files, not a budget for a real class.
+MAX_PARTS = 48
 ASSETS = {'/': ('view.html', 'text/html'), '/view.css': ('view.css', 'text/css'),
           '/frame.js': ('frame.js', 'text/javascript'), '/view.js': ('view.js', 'text/javascript'),
           '/board.js': ('board.js', 'text/javascript'), '/livekit-client.umd.js': ('livekit-client.umd.js', 'text/javascript'),
@@ -131,6 +134,8 @@ class Capture:
         self.marker = directory / '.capturing'
         self.page = self.process = None
         self.fault = self.bytes = 0
+        self.started = False
+        self.dead_generation = None
 
     async def resource(self, path, req):
         try:
@@ -163,18 +168,30 @@ class Capture:
             self.fault = True
             raise CaptureError('encoder input failed') from None
 
+    @staticmethod
+    def generation(directory):
+        """Next free generation, and only the parts that are really part of the film."""
+        parts = sorted(p.name for p in directory.glob('clip-*') if CLIP.fullmatch(p.name))
+        return parts, (int(parts[-1][5:8]) + 1 if parts else 0)
+
     async def start(self, token, lease, title=None, teacher=None, archive=None, resume=False):
-        parts = sorted(p.name for p in self.directory.glob('clip-*') if CLIP.fullmatch(p.name))
+        parts, generation = self.generation(self.directory)
         # Always continue with the next generation number. ffmpeg runs with -n, so reusing a
         # generation that already wrote clip-NNN-000.mp4 would make the encoder refuse to start.
         # A resumed capture still belongs to the same film: parts are delivered in name order, so
         # the next generation simply appends to what is already there.
-        generation = int(parts[-1][5:8]) + 1 if parts else 0
-        # Resume tolerates the interrupted-capture marker: the worker restarted while this bell was
-        # still open, and the film must continue instead of being thrown away.
-        if len(parts) >= 32 or generation >= 32 or (self.marker.exists() and not resume):
+        #
+        # The caps are deliberately far above what one bell can produce: 7250 s of class is at most
+        # 17 segments, and a reconnect costs one generation, so 48 generations covers thirty
+        # interruptions in a single film. Refusing here used to throw away a whole lesson.
+        if len(parts) >= MAX_PARTS or generation >= MAX_PARTS or (self.marker.exists() and not resume):
             raise CaptureError('capture limit or interrupted segment')
         self.marker.write_text('encoding\n', encoding='ascii')
+        # Any start that does not get a running receiver is discarded before its files count as
+        # film. A failed attempt used to leave clip-NNN-000.mp4 behind, and every retry made the
+        # film one part longer for nothing.
+        self.started = False
+        self.dead_generation = sorted(self.directory.glob(f'clip-{generation:03d}-*'))
         self.process = await asyncio.create_subprocess_exec(*encoder(self.ffmpeg, self.directory / f'clip-{generation:03d}-%03d.mp4'),
                                                             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
                                                             stderr=asyncio.subprocess.DEVNULL)
@@ -184,9 +201,11 @@ class Capture:
             names = {key: title[key][:limit] for key, limit in [('school', 150), ('subject', 100)]
                      if isinstance(title, dict) and isinstance(title.get(key), str)}
             teacher = teacher if isinstance(teacher, str) and re.fullmatch(r'teacher-[1-9][0-9]{0,17}', teacher) else None
-            return await asyncio.wait_for(self.page.evaluate('config => recorder.start(config)',
+            ok = await asyncio.wait_for(self.page.evaluate('config => recorder.start(config)',
                 {'url': SIGNAL, 'token': token, 'lesson': self.job, 'epoch': self.room[-24:],
                  'leaseMs': lease_ms(lease), 'title': names, 'teacher': teacher, 'archive': archive}), 12)
+            self.started = bool(ok)
+            return ok
         except Exception:
             raise CaptureError('renderer did not start') from None
 
@@ -206,6 +225,19 @@ class Capture:
             await asyncio.wait_for(self.page.evaluate('ms => recorder.renew(ms)', lease_ms(lease)), 2)
         except Exception:
             raise CaptureError('renderer did not respond') from None
+
+    async def discard_generation(self):
+        """Remove the files of a generation that never received a frame.
+
+        A start that fails - a busy media server, a browser that was still launching - opens an
+        encoder and immediately closes it. Its empty part would otherwise be counted as classwork,
+        delivered to the group as a broken fragment, and push the film towards the part cap.
+        """
+        if self.started or self.dead_generation is None:
+            return
+        for path in self.dead_generation:
+            path.unlink(missing_ok=True)
+        self.dead_generation = None
 
     async def stop(self, verify=True):
         valid = not self.fault
@@ -229,6 +261,7 @@ class Capture:
                     self.process.kill()
                     await self.process.wait()
                 valid = valid and (self.bytes == 0 or self.process.returncode == 0)
+            await self.discard_generation()
         if verify and not valid:
             raise CaptureError('encoder did not finalize')
         if verify and self.directory.exists():
@@ -247,6 +280,6 @@ def check_clip(path):
 
 def clips(directory):
     files = sorted(directory.glob('clip-*'))
-    if len(files) > 32:
+    if len(files) > MAX_PARTS:
         raise CaptureError('too many video parts')
     return [check_clip(path) for path in files]

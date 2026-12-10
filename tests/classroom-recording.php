@@ -345,7 +345,13 @@ foreach (['no','expiry','changed','left','uncertain'] as $i=>$scenario) {
         ok($close($live,$admin,false,$now+6) === 'discarded', 'no by authorized closer');
         ok($worker('poll',$id,$now+10806)['command'] === 'purge' && !$s->get('record-pending',$id), 'no means never render, even after the delay');
     }
-    elseif ($scenario === 'expiry') ok($worker('poll',$id,$live['deadline']+1)['command'] === 'purge', 'expired without a decision');
+    elseif ($scenario === 'expiry') {
+        // A bell that expires without a decision keeps its film: pressing record was the decision.
+        // The poll that used to delete it now closes it and answers with the settled job.
+        ok($worker('poll',$id,$live['deadline']+1)['command'] === 'hold' && $s->get('recording',$id)['state'] === 'queued',
+            'an expired bell keeps its film and queues it instead of deleting it');
+        ok(cl_rec_closed_caption($s,$s->get('recording',$id)) !== null, 'an expired bell still has a caption');
+    }
     else {
         ok($close($live,$teacher,true,$now+6) === 'queued', 'positive decision binds to original link');
         if ($scenario === 'changed') cl_rec_set_link($s,$cfg,$class,'bale:-202',$request);
@@ -358,6 +364,9 @@ foreach (['no','expiry','changed','left','uncertain'] as $i=>$scenario) {
             ok($worker('poll',$id,$ready+250)['command'] === 'retain', 'lost response never re-sent');
             deny(409, fn()=>$worker('claim',$id,$ready+251,['part'=>1,'total'=>1]));
             ok($worker('poll',$id,$live['deadline']+CL_REC_RETENTION+1)['command'] === 'purge', 'bounded retention');
+        } elseif ($scenario === 'expiry') {
+            ok($worker('poll',$id,$ready)['command'] === 'render' || $worker('poll',$id,$ready)['command'] === 'deliver'
+                || $s->get('recording',$id)['state'] === 'queued', 'expired film is renderable once its delay passes');
         } else ok($worker('poll',$id,$ready)['command'] === 'purge', 'changed mapping or bot removal prevents making and rerouting');
     }
     $db->exec("UPDATE bot_chats SET status='member' WHERE chat_id='-201'");

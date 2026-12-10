@@ -18,7 +18,9 @@ from transport import ProtocolError
 
 MIB = 1024 * 1024
 MAX_DURATION = 7_250_000  # ms per bell (two hours + handoff margin)
-MAX_SOURCES = 16
+# One bell is at most 7250 s; a reconnect opens one more source. This is a rail against runaway
+# files, not a budget for a real class - thirty interruptions still leave room.
+MAX_SOURCES = 48
 SOURCE_LIMIT = 384 * MIB   # per bell, including cached documents
 SPACE_LIMIT = 3072 * MIB   # whole spool, including retained and finished files
 RENDER_RESERVE = 768 * MIB
@@ -489,6 +491,14 @@ class SourceCapture:
     async def stop(self, seal):
         self.documents_open = False
         ms = 0
+        # The caller may ask for a sealed film while the room has simply stopped sending. An
+        # unreachable media server, or a bell that closed a moment earlier, used to make `seal`
+        # fail here and the whole hour was thrown away. Once frames were actually written, that is
+        # a film: seal it and keep it. Only a capture with no media at all stays unsealed.
+        if seal and self.log is not None:
+            # Any checkpoint means the class really reached the disk.
+            written = bool(self.log.segment) or self.log.offset > len(MAGIC) + DURATION.size
+            seal = written or self.fault is None
         try:
             if self.board_task:
                 self.board_task.cancel()
