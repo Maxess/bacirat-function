@@ -18,8 +18,8 @@ HOST = ROOT / 'plugin-manager'
 SRC = ROOT / 'school-addon/upload/online-classroom'
 LEGACY = ARTIFACTS / 'school-classroom-pilot-v0.1.0.zip'
 LEGACY_SHA = 'bebc35a02f57346880373a034ee493b757a8017a12812a133ab957358d9de161'
-VERSION = '0.4.40'
-MANAGER_VERSION = '0.1.51'
+VERSION = '0.4.41'
+MANAGER_VERSION = '0.1.52'
 SITE_MANAGER_BASE_VERSION = '0.1.45'
 SITE_MANAGER_BASE_UPDATE_SHA = '9c3b1edadeaf1b94c689364e840aeae08337fd6672d0e4949b3b1ed3dea41c66'
 SITE_MANAGER_BASE_FULL_SHA = '820488cdcb168bb49a0f404fce28b7b5c9d8028d1e86a77175137b7df753a12e'
@@ -150,7 +150,7 @@ def plugin_entries(pdf_archive):
         'report_menus': {role: 'حضور و غیاب کلاس مجازی' for role in ('teacher', 'admin', 'deputy')},
         'routes': {'page': 'index.php', 'api': 'api.php', 'content': 'content.php', 'events': 'events.php', 'job': 'job.php', 'recording': 'recording-api.php'},
         'store': True, 'pdf_resources': 'assets/pdf-resources.zip',
-        'preserve_settings_from': ['0.2.0', '0.2.1', '0.2.2', '0.2.3', '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14', '0.4.15', '0.4.16', '0.4.17', '0.4.18', '0.4.19', '0.4.20', '0.4.21', '0.4.22', '0.4.23', '0.4.24', '0.4.25', '0.4.26', '0.4.27', '0.4.28', '0.4.29', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.34', '0.4.35', '0.4.36', '0.4.37', '0.4.38', '0.4.39'],
+        'preserve_settings_from': ['0.2.0', '0.2.1', '0.2.2', '0.2.3', '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14', '0.4.15', '0.4.16', '0.4.17', '0.4.18', '0.4.19', '0.4.20', '0.4.21', '0.4.22', '0.4.23', '0.4.24', '0.4.25', '0.4.26', '0.4.27', '0.4.28', '0.4.29', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.34', '0.4.35', '0.4.36', '0.4.37', '0.4.38', '0.4.39', '0.4.40'],
         'hooks': {'deactivate': 'deactivate.php'},
         'settings': [
             {'key': 'signal_url', 'type': 'wss', 'label': 'آدرس رسانه (wss://)'},
@@ -388,7 +388,7 @@ def main():
         build(opts.output_dir)
         return
     # This incomplete site build is a candidate, never the published site release.
-    opts.output_dir = opts.output_dir or (ARTIFACTS if opts.pairing_manager or opts.recorder_only else ARTIFACTS / 'candidates/site-0.4.40')
+    opts.output_dir = opts.output_dir or (ARTIFACTS if opts.pairing_manager or opts.recorder_only else ARTIFACTS / 'candidates/site-0.4.41')
     if opts.pairing_manager:
         if opts.approve_reviewed_manifest or opts.pdf_archive or opts.native_build:
             parser.error('the pairing updater does not rebuild the published site or VPS programs')

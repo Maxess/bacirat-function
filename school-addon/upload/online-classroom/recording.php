@@ -10,6 +10,7 @@ const CL_REC_RETENTION = 86400;
 const CL_REC_PAGED_PLAN = 3;
 const CL_REC_PAGE = 128;
 const CL_REC_DELAY = 180; // Minutes after confirmed closure, not the timetable deadline.
+const CL_REC_FAULT_TRIES = 4; // A render that keeps failing is not retried for ever.
 
 function cl_rec_delay(array $cfg): int
 {
@@ -18,6 +19,14 @@ function cl_rec_delay(array $cfg): int
 }
 const CL_REC_MAX_PARTS = 32;
 const CL_REC_PROVIDERS = ['bale'=>'بله', 'rubika'=>'روبیکا', 'telegram'=>'تلگرام'];
+const CL_REC_CONTROL_NOTICE = [
+    'retry-capture'=>'ضبط از همین فیلم ادامه می‌یابد؛ بخش‌های قبلی حفظ شد.',
+    'retry-render'=>'ساخت فیلم دوباره در صف قرار گرفت.',
+    'retry-send'=>'ارسال دوباره در صف قرار گرفت.',
+    'stop-capture'=>'ضبط متوقف شد و آنچه تا حالا ضبط شد برای ساخت فیلم در صف ماند.',
+    'drop-film'=>'فیلم کنار گذاشته شد؛ چیزی ساخته یا ارسال نمی‌شود.',
+    'drop-send'=>'ارسال این فیلم لغو شد.',
+];
 
 function cl_rec_enabled(array $cfg): bool
 {
@@ -397,8 +406,13 @@ function cl_rec_closed_caption(ClassroomStore $s, array $job): ?string
 function cl_rec_finish(ClassroomStore $s, array $cfg, array $lesson, int $now): void
 {
     if (!isset($lesson['recorder']) || !($job = $s->get('recording', $lesson['id'])) || $job['state'] !== 'recording') return;
-    if (($lesson['recording_consent'] ?? false) === true && $lesson['started'] !== null && cl_rec_enabled($cfg)
-        && ($job['protocol'] ?? null) === CL_REC_PROTOCOL) {
+    // The film belongs to the film. Consent is what the teacher asked for on the close dialog, and
+    // it is written just before this runs; the other conditions are sanity checks that can only be
+    // false in states where the recording never really began. Once parts are on disk the teacher's
+    // consent alone decides, so a late setting change or a hiccup at close cannot erase a class.
+    $captured = cl_rec_resume($job);
+    if ((($lesson['recording_consent'] ?? false) === true && cl_rec_enabled($cfg)
+            && ($job['protocol'] ?? null) === CL_REC_PROTOCOL && ($captured || $lesson['started'] !== null))) {
         // Pin the setting at successful close. A later setting change affects only later closures.
         $s->put('recording', $job['id'], array_replace($job, ['state'=>'queued','live'=>false,
             'closed_at'=>$now,'not_before'=>$now + 60 * cl_rec_delay($cfg),'expires'=>min($now, $job['deadline']) + CL_REC_RETENTION]
@@ -434,7 +448,10 @@ function cl_rec_capture_room(array $cfg, array $job, ?array $lesson, int $now): 
     // resumes the same recording instead of starting a new part.
     $age = cl_outage_age($lesson, $now);
     if ($age !== null) return in_array($lesson['phase'], ['live','waiting-teacher'], true) && $age < CL_TEACHER_ABANDON;
-    return cl_lesson_live($lesson, $now);
+    // A capture already running is not stopped by a bad sample. The room is still the room, the
+    // recorder is still connected, and the film must not hinge on one poll of the media service.
+    // Only an explicit close, an expired bell or a retired room ends it - all checked above.
+    return cl_lesson_live($lesson, $now) || cl_rec_resume($job);
 }
 
 function cl_rec_worker_auth(array $cfg, mixed $authorization): void
@@ -608,8 +625,31 @@ function cl_rec_worker(ClassroomStore $s, array $cfg, array $input, int $now, ca
             return [];
         }
         if ($action === 'fault' && in_array($job['state'], ['recording','queued'], true) && !isset($job['flight'])) {
-            cl_rec_terminal($s, $job, $job['state'] === 'recording' ? 'discarded' : 'failed',
-                ($input['reason'] ?? '') === 'space' ? 'space' : 'capture');
+            $reason = ($input['reason'] ?? '') === 'space' ? 'space' : 'capture';
+            // Only running out of disk ends a capture: there is nowhere left to write. Everything
+            // else - a media hiccup, a worker restart, a renderer that would not start - is a gap,
+            // not the end of the film. The parts already on disk are the class so far, and the
+            // recorder resumes the same generation on the next plan. Destroying them here is what
+            // left teachers with "the recording was not completed" for a momentary glitch.
+            if ($reason === 'space' && $job['state'] === 'recording') {
+                cl_rec_terminal($s, $job, 'discarded', 'space');
+                return [];
+            }
+            $faults = ($job['faults'] ?? 0) + 1;
+            $job['faults'] = $faults;
+            $job['fault_reason'] = $reason;
+            $job['fault_at'] = $now;
+            if ($job['state'] === 'recording') {
+                // Keep capturing. The recorder re-plans and continues the same film.
+                $s->put('recording', $id, $job);
+                return ['command'=>'hold'];
+            }
+            // A closed film that has not been rendered yet gets one more render attempt.
+            if (!isset($job['rendered_at']) && $faults <= CL_REC_FAULT_TRIES) {
+                $s->put('recording', $id, array_replace($job, ['retry_at'=>$now + 20 * $faults]));
+                return ['command'=>'hold'];
+            }
+            cl_rec_terminal($s, $job, isset($job['rendered_at']) ? 'failed' : 'discarded', $reason);
             return [];
         }
         if ($action === 'claim') {
@@ -712,6 +752,102 @@ function cl_rec_command(ClassroomStore $s, array $cfg, array $job, int $now): ar
         } else return ['command'=>isset($job['rendered_at']) ? 'deliver' : 'render'] + $out;
     }
     return ['command'=>in_array($job['state'], ['delivered','discarded'], true) || in_array($job['reason'] ?? '', ['capture','space'], true) || $job['expires'] <= $now ? 'purge' : 'retain'] + $out;
+}
+
+/**
+ * Manual control over one recording from the recordings page. Each stage of the film - capture,
+ * render, delivery - can be retried, stopped or dropped on its own, so a class that went wrong
+ * half way is not a dead end. Everything here is scoped to the school's own class and year, and
+ * only a supervisor of that class may act.
+ */
+function cl_rec_control(ClassroomStore $s, array $cfg, array $class, array $actor, array $body, int $now): array
+{
+    $id = $body['recording'] ?? null;
+    $op = $body['op'] ?? null;
+    if (!is_string($id) || !cl_rec_id($id)) throw new ClassroomError(400, 'شناسهٔ ضبط معتبر نیست.');
+    if (!in_array($op, ['retry-capture','retry-render','retry-send','stop-capture','drop-film','drop-send'], true)) {
+        throw new ClassroomError(400, 'عملیات درخواستی برای ضبط معتبر نیست.');
+    }
+    $job = $s->get('recording', $id);
+    // The job must belong to this class and year; the class comes from the signed session, never
+    // from the request, so a valid recording of another class cannot be touched.
+    if (!$job || ($job['class'] ?? null) !== $class['id'] || ($job['year'] ?? null) !== $class['year']) {
+        throw new ClassroomError(404, 'این ضبط برای این کلاس ثبت نشده است.');
+    }
+    if (!cl_is_staff($actor) || (($actor['office'] ?? null) === null && ($actor['id'] ?? null) !== ($job['teacher'] ?? null))) {
+        throw new ClassroomError(403, 'کنترل ضبط فقط برای دبیر همین زنگ یا مدیر مجاز است.');
+    }
+    $state = $job['state'];
+    $path = (static fn() => array_replace($job,
+        ['retry_at'=>null, 'faults'=>0, 'fault_reason'=>null, 'fault_at'=>null,
+         'control_by'=>$actor['identity'], 'control_at'=>$now]))();
+    if ($op === 'retry-capture') {
+        // Continue the same film: the parts already on disk stay, the recorder appends a new
+        // generation. Refused once the bell is finished, because then there is nothing to record.
+        if (!in_array($state, ['recording','discarded','failed'], true)) {
+            throw new ClassroomError(409, 'ادامهٔ ضبط فقط برای ضبط در جریان یا نیمه‌کاره ممکن است.');
+        }
+        $lesson = $s->get('lesson', $id);
+        if ($lesson && cl_lesson_expired($cfg, $lesson, $now)) {
+            throw new ClassroomError(409, 'زنگ این کلاس تمام شده و ضبط تازه‌ای برای آن ممکن نیست.');
+        }
+        $path['state'] = 'recording';
+        $path['reason'] = null;
+        $path['live'] = false;
+        $s->put('recording', $id, $path);
+        if ($lesson) { $lesson['recorder'] = 'recorder-' . $id; $s->put('lesson', $id, $lesson); }
+        $s->put('record-pending', $id, ['id'=>$id]);
+        return ['state'=>'recording', 'op'=>$op];
+    }
+    if ($op === 'retry-render') {
+        if ($state !== 'queued' || isset($job['rendered_at'])) {
+            throw new ClassroomError(409, 'ساخت فیلم فقط برای ضبط بسته‌شده و ساخته‌نشده ممکن است.');
+        }
+        $path['state'] = 'queued';
+        $path['not_before'] = $now;
+        $s->put('recording', $id, $path);
+        return ['state'=>'queued', 'op'=>$op];
+    }
+    if ($op === 'retry-send') {
+        // A film sitting in the queue that has stopped moving is exactly what a teacher needs to
+        // nudge; a film still being recorded is not. So failed, uncertain and a stuck queue are all
+        // fair game, and only a capture still running is refused.
+        if (!in_array($state, ['queued','failed','uncertain'], true)) {
+            throw new ClassroomError(409, 'تلاش دوبارهٔ ارسال برای ضبطی که هنوز بسته نشده ممکن نیست.');
+        }
+        if (!isset($job['rendered_at'])) throw new ClassroomError(409, 'فیلم این ضبط هنوز ساخته نشده است.');
+        // A new attempt: the old flight is forgotten, since a manual retry is an explicit decision
+        // that the previous outcome was not a successful send.
+        unset($path['flight']);
+        $path['state'] = 'queued';
+        $path['reason'] = null;
+        $path['not_before'] = $now;
+        $path['retry_at'] = null;
+        $path['expires'] = max((int)$job['expires'], $now + CL_REC_RETENTION);
+        $s->put('recording', $id, $path);
+        return ['state'=>'queued', 'op'=>$op];
+    }
+    if ($op === 'stop-capture') {
+        // Stop the camera, keep the film: what was captured so far is closed and queued for render.
+        if ($state !== 'recording') throw new ClassroomError(409, 'این ضبط در حال ضبط نیست.');
+        $s->put('recording', $id, array_replace($path,
+            ['state'=>'queued', 'live'=>false, 'reason'=>null,
+             'closed_at'=>$job['closed_at'] ?? $now,
+             'not_before'=>$job['not_before'] ?? $now,
+             'expires'=>($job['not_before'] ?? $now) + CL_REC_RETENTION]));
+        $s->delete('record-pending', $id);
+        return ['state'=>'queued', 'op'=>$op];
+    }
+    if ($op === 'drop-film') {
+        // Throw away the captured media, keep the class. Nothing is rendered or sent.
+        if ($state === 'delivered') throw new ClassroomError(409, 'فیلم ارسال‌شده از این صفحه حذف نمی‌شود.');
+        cl_rec_terminal($s, array_replace($job, ['control_by'=>$actor['identity'],'control_at'=>$now]), 'discarded', 'dropped');
+        return ['state'=>'discarded', 'op'=>$op];
+    }
+    // drop-send: keep the film on the VPS until it expires, but never send it.
+    if (!in_array($state, ['queued','failed'], true)) throw new ClassroomError(409, 'لغو ارسال فقط برای فیلم ساخته‌شده یا در صف ممکن است.');
+    cl_rec_terminal($s, array_replace($job, ['control_by'=>$actor['identity'],'control_at'=>$now]), 'discarded', 'dropped');
+    return ['state'=>'discarded', 'op'=>$op];
 }
 
 function cl_rec_retry(ClassroomStore $s, array $job, int $now, string $reason): void

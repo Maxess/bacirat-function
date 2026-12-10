@@ -18,6 +18,10 @@ import sys
 import time
 
 from archive import ArchiveRenderer, Budget, MIB, ROOM, SourceCapture, SpaceError, StoragePressure
+# How many times a capture may fail to start before it is treated as a fault. Each attempt is
+# followed by a short backoff, so this covers roughly a minute of an unreachable media server
+# instead of the four seconds it used to allow.
+CONNECT_TRIES = 12
 from postprocess import WorkRevoked, film_lock, renderer_ready, request_render
 import movie
 from capture import CLIP, Capture, CaptureError, HEX, Renderer, check_clip, clips, lease_ms
@@ -295,8 +299,13 @@ class Runner(SpoolJob):
                 else:
                     await self.stop()
                     self.connect_failures += 1
-                    if self.connect_failures >= 3:
+                    # Starting a publisher is the one step that genuinely depends on the media
+                    # server accepting us. Keep trying for a good while before calling it a fault:
+                    # the bell can be open for hours, and giving up after four seconds threw away
+                    # films over a blip that would have cleared on its own.
+                    if self.connect_failures >= CONNECT_TRIES:
                         raise CaptureError('media connection failed')
+                    await asyncio.sleep(min(8.0, 1.0 * self.connect_failures))
         elif op == 'deliver':
             return await self.send_part(path, reply)
         elif op != 'hold':
@@ -503,8 +512,9 @@ class DeferredRunner:
                         closing, cap = cap, None
                         await closing.stop(False)
                         failures += 1
-                        if failures >= 3:
+                        if failures >= CONNECT_TRIES:
                             raise CaptureError('media connection unavailable')
+                        await asyncio.sleep(min(8.0, 1.0 * failures))
                 await asyncio.sleep(1.25)
             if cap:
                 closing, cap = cap, None

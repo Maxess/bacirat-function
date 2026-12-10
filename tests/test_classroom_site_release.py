@@ -868,5 +868,74 @@ class Site40ReleaseTest(unittest.TestCase):
             self.assertIn('readmitGrace = 40000', js)
 
 
+class Site41ReleaseTest(unittest.TestCase):
+    """The release that made a film survive a glitch, and every stage recoverable by hand."""
+
+    def test_trust_chain(self):
+        directory = ARTIFACTS / 'candidates/site-0.4.41'
+        plugin = 'school-classroom-plugin-v0.4.41.zip'
+        update = 'baci-plugin-manager-update-v0.1.52.zip'
+        full = 'baci-plugin-manager-v0.1.52.zip'
+        bundle = 'baci-classroom-site-upgrade-v0.4.41.zip'
+        expected = hashes((directory / 'SHA256SUMS-v0.4.41.txt').read_bytes())
+        self.assertEqual(set(expected), {plugin, update, full, bundle})
+        for name, digest in expected.items():
+            self.assertEqual(sha256((directory / name).read_bytes()).hexdigest(), digest, name)
+        with ZipFile(directory / bundle) as outer:
+            self.assertCountEqual(outer.namelist(), [plugin, update, 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
+            self.assertEqual(outer.read('START-HERE-fa.txt'),
+                             (ROOT / 'docs/baci-classroom-site-v0.4.41.fa.txt').read_bytes())
+            for name, digest in hashes(outer.read('SHA256SUMS.txt')).items():
+                self.assertEqual(sha256(outer.read(name)).hexdigest(), digest)
+        with ZipFile(directory / update) as updater, ZipFile(directory / full) as complete, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.40/baci-plugin-manager-update-v0.1.51.zip') as previous:
+            self.assertCountEqual(updater.namelist(), previous.namelist())
+            self.assertEqual([n for n in updater.namelist() if updater.read(n) != previous.read(n)], [GATEWAY])
+            gateway = updater.read(GATEWAY)
+            self.assertEqual(gateway, complete.read(GATEWAY))
+            self.assertIn(b"const MPM_VERSION = '0.1.52';", gateway)
+        with ZipFile(directory / plugin) as new, \
+             ZipFile(ARTIFACTS / 'candidates/site-0.4.40/school-classroom-plugin-v0.4.40.zip') as old:
+            raw = new.read('plugin.json')
+            current, prior = json.loads(raw), json.loads(old.read('plugin.json'))
+            self.assertIn(f"'0.4.41' => '{sha256(raw).hexdigest()}'".encode(), gateway)
+            self.assertEqual(current['version'], '0.4.41')
+            self.assertEqual(current['preserve_settings_from'], prior['preserve_settings_from'] + ['0.4.40'])
+            for name, digest in current['files'].items():
+                self.assertEqual(sha256(new.read(name)).hexdigest(), digest, name)
+
+    def test_a_fault_is_a_gap_not_the_end_of_the_film(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.41/school-classroom-plugin-v0.4.41.zip') as plugin:
+            rec = plugin.read('recording.php').decode()
+            self.assertIn('Destroying them here is what', rec)
+            # The old code turned any fault into a terminal discard straight away.
+            self.assertNotIn("if ($action === 'fault' && in_array($job['state'], ['recording','queued'], true) && !isset($job['flight'])) {\n            cl_rec_terminal($s, $job, $job['state'] === 'recording' ? 'discarded' : 'failed',", rec)
+            # A full disk still ends the capture: there is nowhere to write.
+            self.assertIn("if ($reason === 'space' && $job['state'] === 'recording')", rec)
+            self.assertIn('CL_REC_FAULT_TRIES', rec)
+
+    def test_a_captured_film_is_not_erased_by_a_hiccup(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.41/school-classroom-plugin-v0.4.41.zip') as plugin:
+            rec = plugin.read('recording.php').decode()
+            self.assertIn('consent alone decides', rec)
+            self.assertIn('return cl_lesson_live($lesson, $now) || cl_rec_resume($job);', rec)
+
+    def test_every_stage_can_be_recovered_or_dropped_by_hand(self):
+        with ZipFile(ARTIFACTS / 'candidates/site-0.4.41/school-classroom-plugin-v0.4.41.zip') as plugin:
+            rec = plugin.read('recording.php').decode()
+            view = plugin.read('recordings-view.php').decode()
+            self.assertIn('function cl_rec_control(', rec)
+            for op in ['retry-capture', 'retry-render', 'retry-send', 'stop-capture', 'drop-film', 'drop-send']:
+                self.assertIn(f"'{op}'", rec, op)
+            # Scoped to the school's own class and year, and to its own supervisor.
+            self.assertIn("($job['year'] ?? null) !== $class['year']", rec)
+            self.assertIn('کنترل ضبط فقط برای دبیر همین زنگ یا مدیر مجاز است', rec)
+            # The page offers the action for the stage it stopped at, and posts with CSRF.
+            for label in ['همین حالا بساز', 'ادامهٔ ضبط همین فیلم', 'پایان ضبط و ساخت فیلم', 'ارسال دوباره']:
+                self.assertIn(label, view, label)
+            self.assertIn('name="recOp"', view)
+            self.assertIn('name="csrf"', view)
+
+
 if __name__ == '__main__':
     unittest.main()

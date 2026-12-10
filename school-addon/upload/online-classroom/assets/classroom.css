@@ -516,3 +516,13 @@ body:has(.board-card.expanded) { overflow: hidden; }
 .book-admin details { margin-top: 1rem; }
 .book-admin summary { cursor: pointer; }
 @media (max-width: 520px) { .book-form { grid-template-columns: 1fr; } }
+
+/* Recording status: one row per film, naming the stage it stopped at, with that stage's actions. */
+.small { font-size: .86em; opacity: .82; margin-block: .25rem; }
+ul.recordings { list-style: none; padding: 0; margin: 0; display: grid; gap: .6rem; }
+ul.recordings > li { border: 1px solid var(--edge); border-radius: .7rem; padding: .7rem .85rem; background: var(--surface); }
+ul.recordings > li.trouble { border-inline-start: .3rem solid var(--focus); }
+ul.recordings > li > p { margin-block: .35rem; }
+form.inline { display: inline; margin: 0; }
+.actions form.inline button { min-block-size: 2.4rem; padding-inline: .8rem; }
+button.danger { background: var(--well); color: var(--ink); border-color: var(--focus); }

@@ -23,8 +23,20 @@ try {
         }
         $id = cl_id($_POST['class'] ?? null);
         $selected = $classes[$id] ?? null;
+        if (!$selected || ($_POST['year'] ?? null) !== $year) {
+            throw new ClassroomError(409, 'کلاس یا گروه برای سال جاری معتبر نیست.');
+        }
+        // Per-stage recovery for one recording: continue the capture, re-render, re-send, or drop
+        // that stage. The class comes from the signed form, so no recording can be reached through
+        // a class it does not belong to.
+        if (is_string($_POST['recOp'] ?? null)) {
+            cl_rec_control($s, $cfg, $selected, $admin, [
+                'recording'=>$_POST['recording'] ?? null, 'op'=>$_POST['recOp']], time());
+            header('Location: ' . cl_href(['view'=>'recordings','class'=>$id,'done'=>$_POST['recOp']]), true, 303);
+            return;
+        }
         $group = $_POST['group'] ?? null;
-        if (!$selected || !is_string($group) || strlen($group) > 80 || ($_POST['year'] ?? null) !== $year) {
+        if (!is_string($group) || strlen($group) > 80) {
             throw new ClassroomError(409, 'کلاس یا گروه برای سال جاری معتبر نیست.');
         }
         cl_rec_set_link($s, $cfg, $selected, $group);
@@ -34,6 +46,7 @@ try {
     if ($method !== 'GET' && $method !== 'HEAD') throw new ClassroomError(405, 'نوع درخواست مجاز نیست.');
     $selected = $classes[cl_id($_GET['class'] ?? null)] ?? ($classes[array_key_first($classes)] ?? null);
     if (($_GET['saved'] ?? null) === 'yes') $notice = 'گروه کلاس ذخیره شد.';
+    if (is_string($_GET['done'] ?? null)) $notice = CL_REC_CONTROL_NOTICE[$_GET['done']] ?? 'عملیات انجام شد.';
 } catch (ClassroomError $error) {
     http_response_code($error->status);
     $errorMessage = $error->getMessage();
@@ -96,20 +109,80 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
         <?php
         $jobs = array_filter(array_map(static fn($index) => $s->get('recording', $index['id']),
             $s->rows(cl_rec_history($selected), 12, str_repeat('9', 13), true)));
+        $csrf = $configuration['csrf'];
+        // One row per stage, so a film that stopped half way names the stage it stopped at instead
+        // of a single "did not work" line, and offers only the actions that stage allows.
+        $stage = static function (array $job) use ($labels): array {
+            $state = $job['state'];
+            $reason = $job['reason'] ?? null;
+            if ($state === 'recording') {
+                $interrupted = (int)($job['faults'] ?? 0) > 0;
+                return [$interrupted ? 'ضبط با وقفه' : 'در حال ضبط',
+                    $interrupted ? 'یک وقفه ثبت شده و ضبط ادامه یافته است؛ فیلم از همان جا ادامه دارد.' : 'ضبط در جریان است.',
+                    'recording', $interrupted];
+            }
+            if ($state === 'delivered') return [$labels['delivered'], 'همهٔ بخش‌ها به گروه رسید.', 'done', false];
+            if ($state === 'queued') {
+                if (isset($job['rendered_at'])) return ['فیلم ساخته شد؛ در صف ارسال', 'ارسال به‌زودی آغاز می‌شود.', 'send', false];
+                return ['در انتظار ساخت فیلم', 'ساخت از زمان تعیین‌شده آغاز می‌شود.', 'render', false];
+            }
+            if ($state === 'failed') return [$labels['failed'], $reason === 'expired' ? 'مهلت نگه‌داری فیلم تمام شد.' : 'ارسال چند بار ناموفق ماند.', 'failed', true];
+            if ($state === 'uncertain') return [$labels['uncertain'], 'نتیجهٔ ارسال روشن نیست؛ برای پرهیز از ارسال دوباره، خودکار تکرار نمی‌شود.', 'uncertain', true];
+            // discarded
+            $why = ['capture'=>'ضبط کامل نشد.', 'space'=>'فضای موقت VPS تمام شد.', 'destination'=>'گروه یا دسترسی ربات تأیید نشد.',
+                'limit'=>'مهلت ضبط بدون تأیید ارسال پایان یافت.', 'dropped'=>'به‌دست خودتان کنار گذاشته شد.',
+                'upgrade'=>'نسخهٔ ضبط سازگار نبود.'][$reason] ?? 'ارسال نشد.';
+            return [$labels['discarded'], $why, 'discarded', true];
+        };
         ?>
-        <?php if (!$jobs): ?><p>هنوز ضبطی ثبت نشده است.</p><?php else: ?><ul>
-        <?php foreach ($jobs as $job): ?>
-            <li><?= cl_html(cl_display_day(cl_day($job['begin'])->format('Y-m-d')) . '، ' . cl_tehran_clock($job['begin'])
-                . (($job['friday'] ?? false) ? ' · ' . CL_FRIDAY_TITLE : '')
-                . ' · ' . (isset($job['rendered_at']) && $job['state'] === 'queued' ? 'ساخته شد؛ در صف ارسال' : $labels[$job['state']])) ?>
-                <?= $job['state'] === 'queued' && isset($job['not_before']) && !isset($job['rendered_at'])
-                    ? ' · زودترین شروع ساخت: ' . cl_html(cl_display_day(cl_day($job['not_before'])->format('Y-m-d')) . '، ' . cl_tehran_clock($job['not_before'])) : '' ?>
-                <?= $job['total'] ? ' (' . cl_persian_digits($job['sent'] . '/' . $job['total']) . ')' : '' ?>
-                <?= ($job['reason'] ?? '') === 'destination' ? ' · گروه یا دسترسی ربات تأیید نشد' : '' ?>
-                <?= ($job['reason'] ?? '') === 'space' ? ' · سقف فضای موقت' : '' ?>
-                <?= ($job['reason'] ?? '') === 'capture' ? ' · ضبط کامل نشد' : '' ?>
-                <?= ($job['reason'] ?? '') === 'limit' ? ' · مهلت ضبط بدون تأیید ارسال پایان یافت' : '' ?>
-                <?= isset($job['cleaned']) ? ' · فایل موقت VPS پاک شد' : '' ?></li>
+        <?php if (!$jobs): ?><p>هنوز ضبطی ثبت نشده است.</p><?php else: ?>
+        <p class="small">هر ضبط تا آخرین مرحله‌ای که رسیده نمایش داده می‌شود. اگر جایی متوقف شد، از همان مرحله می‌توانید ادامه دهید یا کار را کنار بگذارید.</p>
+        <ul class="recordings">
+        <?php foreach ($jobs as $job):
+            [$title, $detail, $where, $trouble] = $stage($job);
+            $id = $job['id'];
+            $post = static fn(string $op, string $act, string $label, bool $danger = false): string =>
+                '<form method="post" class="inline" action="' . cl_html(cl_href(['view'=>'recordings','class'=>$selected['id']]))
+                . '"><input type="hidden" name="csrf" value="' . cl_html($csrf) . '"><input type="hidden" name="year" value="' . cl_html($year)
+                . '"><input type="hidden" name="class" value="' . $selected['id'] . '"><input type="hidden" name="recording" value="' . cl_html($id)
+                . '"><input type="hidden" name="recOp" value="' . cl_html($op) . '"><button type="submit"'
+                . ($danger ? ' class="danger"' : ' class="secondary"') . '>' . cl_html($label) . '</button></form>';
+        ?>
+            <li<?= $trouble ? ' class="trouble"' : '' ?>>
+                <strong><?= cl_html($title) ?></strong>
+                <span class="small"><?= cl_html(cl_display_day(cl_day($job['begin'])->format('Y-m-d')) . '، ' . cl_tehran_clock($job['begin'])
+                    . (($job['friday'] ?? false) ? ' · ' . CL_FRIDAY_TITLE : '')) ?></span>
+                <p><?= cl_html($detail) ?></p>
+                <?php if ($job['total']): ?><p class="small">بخش‌های ارسال‌شده: <?= cl_persian_digits($job['sent'] . ' از ' . $job['total']) ?></p><?php endif; ?>
+                <?php if ($where === 'queued' && isset($job['not_before']) && !isset($job['rendered_at'])): ?>
+                    <p class="small">زودترین شروع ساخت: <?= cl_html(cl_display_day(cl_day($job['not_before'])->format('Y-m-d')) . '، ' . cl_tehran_clock($job['not_before'])) ?></p>
+                <?php endif; ?>
+                <?php if (isset($job['fault_at'])): ?>
+                    <p class="small">آخرین وقفه: <?= cl_html(cl_display_day(cl_day($job['fault_at'])->format('Y-m-d')) . '، ' . cl_tehran_clock($job['fault_at']))
+                        . ' · ' . cl_persian_digits((string)(int)($job['faults'] ?? 0)) . ' بار' ?></p>
+                <?php endif; ?>
+                <?php if (isset($job['cleaned'])): ?><p class="small">فایل موقت VPS پاک شد.</p><?php endif; ?>
+                <?php if (isset($job['control_at'])): ?><p class="small">آخرین اقدام دستی: <?= cl_html(cl_display_day(cl_day($job['control_at'])->format('Y-m-d')) . '، ' . cl_tehran_clock($job['control_at'])) ?></p><?php endif; ?>
+                <div class="actions">
+                    <?php if ($where === 'recording'): ?>
+                        <?= $post('stop-capture', 'stop-capture', 'پایان ضبط و ساخت فیلم') ?>
+                        <?= $post('drop-film', 'drop-film', 'حذف این ضبط', true) ?>
+                    <?php elseif ($where === 'render'): ?>
+                        <?= $post('retry-render', 'retry-render', 'همین حالا بساز') ?>
+                        <?= $post('drop-film', 'drop-film', 'حذف فیلم و ارسال نکن', true) ?>
+                    <?php elseif ($where === 'send'): ?>
+                        <?= $post('retry-send', 'retry-send', 'ارسال دوباره') ?>
+                        <?= $post('drop-send', 'drop-send', 'لغو ارسال', true) ?>
+                    <?php elseif ($where === 'failed'): ?>
+                        <?= $post('retry-send', 'retry-send', 'تلاش دوباره برای ارسال') ?>
+                        <?= $post('drop-send', 'drop-send', 'لغو ارسال', true) ?>
+                    <?php elseif ($where === 'uncertain'): ?>
+                        <?= $post('retry-send', 'retry-send', 'ارسال دوباره (ممکن است تکراری شود)') ?>
+                    <?php elseif ($where === 'discarded' && ($job['reason'] ?? '') !== 'dropped'): ?>
+                        <?= $post('retry-capture', 'retry-capture', 'ادامهٔ ضبط همین فیلم') ?>
+                    <?php endif; ?>
+                </div>
+            </li>
         <?php endforeach; ?></ul><?php endif; ?>
     </section>
     <?php endif; endif; ?>
