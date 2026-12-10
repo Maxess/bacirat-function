@@ -997,6 +997,9 @@ function cl_rec_control(ClassroomStore $s, array $cfg, array $class, array $acto
         $path['not_before'] = $now;
         $path['expires'] = max((int)($job['expires'] ?? 0), $now + CL_REC_RETENTION);
         $s->put('recording', $id, $path);
+        // The row alone is not work: the recorder discovers films through this index. Without it
+        // the button said "queued" and no worker ever saw the film again after a restart.
+        $s->put('record-pending', $id, ['id'=>$id]);
         return ['state'=>'queued', 'op'=>$op];
     }
     if ($op === 'retry-send') {
@@ -1016,6 +1019,8 @@ function cl_rec_control(ClassroomStore $s, array $cfg, array $class, array $acto
         $path['retry_at'] = null;
         $path['expires'] = max((int)$job['expires'], $now + CL_REC_RETENTION);
         $s->put('recording', $id, $path);
+        // Same rule as retry-render: a resend is only real if the queue can find it.
+        $s->put('record-pending', $id, ['id'=>$id]);
         return ['state'=>'queued', 'op'=>$op];
     }
     if ($op === 'stop-capture') {
