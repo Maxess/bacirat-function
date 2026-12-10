@@ -80,7 +80,7 @@ def encoder(ffmpeg, pattern, seconds):
             '-thread_queue_size', '8', '-f', 'matroska', '-threads', '2',
             '-probesize', '32', '-analyzeduration', '1', '-i', 'pipe:0',
             '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'libx264', '-threads', '2', '-filter_threads', '1',
-            '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '22', '-maxrate', '640k', '-bufsize', '1280k', '-g', str(FPS * 10),
+            '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '22', '-maxrate', '640k', '-bufsize', '320k', '-g', str(FPS * 10),
             '-force_key_frames', f'expr:gte(t,n_forced*{seconds})', '-c:a', 'aac', '-b:a', '64k', '-ac', '1',
             '-f', 'segment', '-segment_time', str(seconds), '-segment_time_delta', f'{1/FPS:.6f}',
             '-reset_timestamps', '1', '-segment_format', 'mp4', '-segment_format_options', 'movflags=+faststart', str(pattern)]
@@ -158,7 +158,7 @@ async def check_encoder(ffmpeg):
     image = await asyncio.to_thread(_probe_image)
     with tempfile.TemporaryDirectory(prefix='baci-encoder-check-') as temp:
         path = Path(temp)
-        async with encoder_pipe(ffmpeg, path / 'clip-000-%03d.mp4', 450) as write:
+        async with encoder_pipe(ffmpeg, path / 'clip-000-%03d.mp4', PART_SECONDS) as write:
             for index in range(4):
                 await write(index, image, SILENCE)
         result = clips(path)
@@ -170,7 +170,13 @@ async def check_encoder(ffmpeg):
             raise CaptureError('encoder self-test has no H.264/AAC tracks')
 
 
-async def render(browser, renderer, ffmpeg, path, wait, budget, seconds=450):
+# One part must stay far from the messenger's own ceiling. Bale documents 50 MB per video;
+# a 450 s part of the real canvas measured 38.8 MiB (0.69 Mbps), which is too close, so parts
+# are cut at four minutes (~20 MiB). A two-hour bell is 30 parts, well under the 48-part rail.
+PART_SECONDS = 240
+
+
+async def render(browser, renderer, ffmpeg, path, wait, budget, seconds=PART_SECONDS):
     inputs = sources(path)
     if not inputs or (path / '.capturing').exists():
         raise CaptureError('no sealed source for this bell')

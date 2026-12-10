@@ -8,7 +8,10 @@ import time
 from urllib.parse import urlsplit
 
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z', re.I)
-PART_LIMIT = 45_000_000
+# Bale documents 50 MB for sendVideo/sendDocument (docs.bale.ai). Telegram allows more, Rubika
+# less, so the rail is the smallest common ceiling minus a safety margin. A part is cut at a
+# segment length that keeps a real classroom well below it; see movie.PART_SECONDS.
+PART_LIMIT = 48_000_000
 CONTEXT = ssl.create_default_context()
 
 
@@ -115,9 +118,19 @@ class School:
                          limit=17 * 1024 * 1024, seconds=15)
 
 
+class Oversize(ProtocolError):
+    """A part is larger than the messenger accepts; the film itself is fine."""
+    oversize = True
+
+
 def multipart(url, fields, key, file):
-    if file.is_symlink() or not file.is_file() or not 0 < (size := file.stat().st_size) <= PART_LIMIT:
+    if file.is_symlink() or not file.is_file():
         raise ProtocolError()
+    size = file.stat().st_size
+    if not 0 < size <= PART_LIMIT:
+        # Distinguish "too big to upload" from "capture failed": they need different answers in
+        # the admin page and different retry behaviour.
+        raise Oversize() if size > PART_LIMIT else ProtocolError()
     boundary = 'baci-' + secrets.token_hex(24)
     head = b''.join((f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode()
                     for k, v in fields.items())

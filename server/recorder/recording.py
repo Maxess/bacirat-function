@@ -478,7 +478,13 @@ class DeferredRunner:
     @staticmethod
     def reason(error):
         full = isinstance(error, (SpaceError, StoragePressure)) or (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT))
-        return 'space' if full else 'capture'
+        if full:
+            return 'space'
+        # `multipart()` refuses a file over PART_LIMIT with a bare ProtocolError, which used to be
+        # reported as a capture fault - the admin page then said "the recording was not completed"
+        # for a film that was captured perfectly and only too large to upload. Its own reason keeps
+        # the two distinguishable.
+        return 'size' if getattr(error, 'oversize', False) else 'capture'
 
     async def report_parts(self, site, path):
         """Tell the server that this film has media on disk, even before a part is known.

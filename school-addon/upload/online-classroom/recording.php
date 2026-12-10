@@ -734,7 +734,9 @@ function cl_rec_worker(ClassroomStore $s, array $cfg, array $input, int $now, ca
             return [];
         }
         if ($action === 'fault' && in_array($job['state'], ['recording','queued'], true) && !isset($job['flight'])) {
-            $reason = ($input['reason'] ?? '') === 'space' ? 'space' : 'capture';
+            // `size` is its own fault: the film is intact, one part was larger than the messenger
+            // accepts. It retries like a capture fault but must stay distinguishable to a person.
+            $reason = in_array($input['reason'] ?? '', ['space','size'], true) ? $input['reason'] : 'capture';
             // Only running out of disk ends a capture: there is nowhere left to write. Everything
             // else - a media hiccup, a worker restart, a renderer that would not start - is a gap,
             // not the end of the film. The parts already on disk are the class so far, and the
@@ -928,7 +930,7 @@ function cl_rec_command(ClassroomStore $s, array $cfg, array $job, int $now): ar
             return ['command'=>'purge'] + array_replace($out, ['state'=>'discarded']);
         } else return ['command'=>isset($job['rendered_at']) ? 'deliver' : 'render'] + $out;
     }
-    return ['command'=>in_array($job['state'], ['delivered','discarded'], true) || in_array($job['reason'] ?? '', ['capture','space'], true) || $job['expires'] <= $now ? 'purge' : 'retain'] + $out;
+    return ['command'=>in_array($job['state'], ['delivered','discarded'], true) || in_array($job['reason'] ?? '', ['capture','space','size'], true) || $job['expires'] <= $now ? 'purge' : 'retain'] + $out;
 }
 
 /**
