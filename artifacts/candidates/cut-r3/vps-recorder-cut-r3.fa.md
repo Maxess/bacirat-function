@@ -20,7 +20,7 @@
   umask 077
   d=$(mktemp -d /tmp/baci-cut-r3.XXXXXX)
   cd "$d"
-  ref=@@REF@@
+  ref=879a19d685107864fb057c4602ad88a7b5ba36a1
   base=https://api.github.com/repos/Maxess/bacirat-function/contents
   script=repair-cut-v0.4.23-r3.py
   zip=baci-classroom-recorder-cut-v0.4.23-r3.zip
