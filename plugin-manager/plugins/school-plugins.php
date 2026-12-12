@@ -2006,6 +2006,23 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
                     . '<p>نشانی سرویس ضبط VPS: <code dir="ltr" style="overflow-wrap:anywhere">'
                     . mpm_html($siteBase . '/plugins/school-plugins.php?plugin=school-classroom&route=recording') . '</code></p>';
             }
+            if ($enabled && $compatible && $settingsReadable && !empty($manifest['routes']['capacity'])) {
+                echo '<h3>تخمین ظرفیت کلاس‌ها و سرور</h3>';
+                ob_start();
+                try {
+                    $_GET['embed'] = '1';
+                    mpm_call($db, $site, $dir, $row, $manifest, 'capacity.php');
+                } catch (MpmNotice $error) {
+                    echo '<p>' . mpm_html($error->getMessage()) . '</p>';
+                } catch (Throwable $error) {
+                    error_log('mtagbot plugin manager: capacity estimate failed (' . get_class($error) . ')');
+                    echo '<p>اندازه‌گیری ظرفیت در دسترس نیست؛ بعداً دوباره بررسی کن.</p>';
+                } finally {
+                    unset($_GET['embed']);
+                }
+                echo ob_get_clean();
+                echo '<p><a target="_top" href="plugins/school-plugins.php?plugin=school-classroom&amp;route=capacity">نمای کامل تخمین ظرفیت</a></p>';
+            }
             if ($enabled && $compatible) echo '<p><a target="_top" href="plugins/school-plugins.php?plugin=' . rawurlencode($slug) . '">بازکردن افزونه</a></p>';
         }
         if (!$pending && ($manifest === null || !$settingsReadable)) {

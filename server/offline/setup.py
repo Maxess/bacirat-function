@@ -49,6 +49,7 @@ ACME_DIRECTORY = 'https://acme-v02.api.letsencrypt.org/directory'
 ACME_WAIT = 150
 SFU = media.SFU_SERVICE
 GATE = 'school-classroom-admission.service'
+METRICS = 'school-classroom-metrics.service'
 HTTPS = 'school-classroom-https.service'
 RECORDER = 'school-classroom-recorder.service'
 RENDERER = 'school-classroom-postprocess.service'
@@ -262,7 +263,7 @@ def fresh_preflight(requested='auto'):
         need(path.resolve() == path and stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022,
              f'Unexpected system directory {path}; only a stock VPS is supported.')
     for port, kind in [(443, socket.SOCK_STREAM), (7880, socket.SOCK_STREAM), (7881, socket.SOCK_STREAM),
-                       (7883, socket.SOCK_STREAM), (7882, socket.SOCK_DGRAM)]:
+                       (7883, socket.SOCK_STREAM), (7884, socket.SOCK_STREAM), (7882, socket.SOCK_DGRAM)]:
         try:
             with socket.socket(socket.AF_INET, kind) as sock:
                 if kind == socket.SOCK_STREAM:
@@ -707,7 +708,8 @@ class Fresh:
             with archive.extractfile('caddy') as source, (APP / 'caddy').open('xb') as out:
                 shutil.copyfileobj(source, out)
         (APP / 'caddy').chmod(0o755)
-        for source, dest in [('vps_media.py', 'vps_media.py'), ('admission.py', 'admission.py'), ('setup.py', 'baci-vps.py')]:
+        for source, dest in [('vps_media.py', 'vps_media.py'), ('admission.py', 'admission.py'),
+                             ('metrics.py', 'metrics.py'), ('setup.py', 'baci-vps.py')]:
             write(APP / dest, (HERE / source).read_bytes())
         deployment = {k: keys[k] for k in ('api_key', 'api_secret')}
         write(CFG / 'livekit.yaml', sfu_config(config, deployment), 0o640, gid=sfu.pw_gid)
@@ -717,6 +719,7 @@ class Fresh:
         units = {
             SFU: media.sfu_unit_config(network_online=True),
             GATE: media.unit('School classroom signaling admission', f'/usr/bin/python3 -IB {APP}/admission.py {CFG}/admission.json'),
+            METRICS: media.metrics_unit(),
             HTTPS: edge_unit(),
         }
         if self.full:
@@ -1069,6 +1072,8 @@ def main(argv=None):
         change.add_argument('--add-recorder', action='store_true', help='add recording to an idle offline live install; reuse pairing and HTTPS')
         change.add_argument('--update-recorder', action='store_true', help='update an idle managed r3 Recorder without replacing keys, TLS or media')
         change.add_argument('--update-udp', action='store_true', help='enable UDP batching on an idle, unmodified managed SFU')
+        change.add_argument('--update-metrics', action='store_true',
+                            help='add the authenticated capacity metrics endpoint (plugin-manager estimator) to a managed install')
         change.add_argument('--restore-udp', action='store_true', help='restore the exact stock UDP layout without batching')
     args = parser.parse_args(argv)
     if installed and args.action == 'doctor' and args.wait and not args.online:
@@ -1086,6 +1091,14 @@ def main(argv=None):
                      'The UDP update reuses the existing addresses and configuration; do not pass new inputs.')
                 try:
                     media.configure_udp(argparse.Namespace(apply=not args.check, restart=not args.check, disable=args.restore_udp))
+                except ValueError as error:
+                    raise Refused(str(error)) from None
+                return 0
+            if not installed and args.update_metrics:
+                need(args.profile == 'auto' and all(getattr(args, k) is None for k in ('site', 'media', 'ipv4', 'tls', 'cert', 'key')),
+                     '--update-metrics reuses the existing addresses and configuration; do not pass new inputs.')
+                try:
+                    media.configure_capacity(argparse.Namespace(apply=not args.check, verify=not args.check))
                 except ValueError as error:
                     raise Refused(str(error)) from None
                 return 0
@@ -1118,7 +1131,8 @@ def main(argv=None):
                     return 1
                 return 0 if doctor(config, False) else 1
             return 0 if doctor(config, args.online, wait=args.wait) else 1
-        need(not installed and not (args.add_recorder or args.update_recorder or args.update_udp or args.restore_udp), 'No completed offline installation was found.')
+        need(not installed and not (args.add_recorder or args.update_recorder or args.update_udp or args.update_metrics or args.restore_udp),
+             'No completed offline installation was found.')
         total_kib, profile = fresh_preflight(args.profile)
         verify_payloads()
         if profile == 'live':

@@ -143,7 +143,7 @@ def plugin_entries(pdf_archive):
         'index.php', 'core.php', 'calendar.php', 'api.php', 'deactivate.php', 'media.php', 'school.php', 'store.php', 'lesson.php',
         'textbooks.php', 'textbooks-view.php', 'book-import.php', 'class-files.php',
         'activity.php', 'content.php', 'events.php', 'reports.php', 'notifications.php', 'job.php', 'room-view.php',
-        'quality.php', 'video-presets.json', 'recording.php', 'recording-api.php', 'recordings-view.php',
+        'quality.php', 'video-presets.json', 'recording.php', 'recording-api.php', 'recordings-view.php', 'capacity.php',
         'assets/classroom.js', 'assets/classroom-entry.js', 'assets/classroom.css', 'assets/board.js', 'assets/room-attention.js',
     )}
     if hashlib.sha256(LEGACY.read_bytes()).hexdigest() != LEGACY_SHA:
@@ -157,7 +157,7 @@ def plugin_entries(pdf_archive):
         'format': 1, 'id': 'school-classroom', 'version': VERSION, 'title': 'کلاس مجازی',
         'menus': {role: 'کلاس مجازی' for role in ('student', 'teacher', 'admin', 'deputy')},
         'report_menus': {role: 'حضور و غیاب کلاس مجازی' for role in ('teacher', 'admin', 'deputy')},
-        'routes': {'page': 'index.php', 'api': 'api.php', 'content': 'content.php', 'events': 'events.php', 'job': 'job.php', 'recording': 'recording-api.php'},
+        'routes': {'page': 'index.php', 'api': 'api.php', 'content': 'content.php', 'events': 'events.php', 'job': 'job.php', 'recording': 'recording-api.php', 'capacity': 'capacity.php'},
         'store': True, 'pdf_resources': 'assets/pdf-resources.zip',
         'preserve_settings_from': ['0.2.0', '0.2.1', '0.2.2', '0.2.3', '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14', '0.4.15', '0.4.16', '0.4.17', '0.4.18', '0.4.19', '0.4.20', '0.4.21', '0.4.22', '0.4.23', '0.4.24', '0.4.25', '0.4.26', '0.4.27', '0.4.28', '0.4.29', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.34', '0.4.35', '0.4.36', '0.4.37', '0.4.38', '0.4.39', '0.4.40'],
         'hooks': {'deactivate': 'deactivate.php'},

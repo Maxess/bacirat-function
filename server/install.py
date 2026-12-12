@@ -146,6 +146,9 @@ def caddy_config(host, origin):
             rewrite /
         }}
     }}
+    handle /capacity {{
+        reverse_proxy 127.0.0.1:7884
+    }}
     handle {{
         respond 404
     }}
@@ -200,6 +203,27 @@ def stock_sfu_unit(text):
                 if text == sfu_unit_config(legacy=legacy, one_core=one_core, oom=oom):
                     return legacy, one_core
     raise ValueError('This is not the pilot systemd unit; automatic restart refused')
+
+
+CAPACITY_HANDLE = '    handle /capacity {\n        reverse_proxy 127.0.0.1:7884\n    }\n'
+
+
+def caddy_capacity_insert(text):
+    """Add the capacity route to any managed Caddyfile without rewriting its rules."""
+    if CAPACITY_HANDLE in text:
+        return text, False
+    marker = '    handle {\n        respond 404\n    }\n'
+    if text.count(marker) != 1:
+        raise ValueError('The managed Caddyfile does not end with the expected catch-all; no change made')
+    return text.replace(marker, CAPACITY_HANDLE + marker), True
+
+
+def metrics_unit():
+    text = unit('School classroom capacity metrics', f'/usr/bin/python3 -I {APP}/metrics.py {CFG}/admission.json')
+    # The management probe is expendable: it gives up CPU and memory before any
+    # live class does. Users being disconnected stays the very last resort.
+    return text.replace('UMask=0077\n', 'UMask=0077\nCPUWeight=10\n', 1).replace(
+        'RestartSec=3\n', 'RestartSec=3\nOOMScoreAdjust=300\n', 1)
 
 
 def webhook_url(origin, path):
@@ -718,6 +742,106 @@ def configure_udp(args):
             print(f'udp_batch={"off" if args.disable else "on"} {result}')
 
 
+def probe_capacity(deployment, url, timeout=8):
+    result = post_json(url, b'', 'application/json', 'Bearer ' + jwt(deployment, video={'capacity': True}), timeout)
+    if not isinstance(result, dict) or result.get('ok') is not True or not isinstance(result.get('cpu'), dict) \
+            or not isinstance(result.get('mem'), dict):
+        raise ValueError(f'The capacity endpoint at {url} did not return a supported reading')
+    return result
+
+
+def configure_capacity(args):
+    # Add (or refresh) the authenticated capacity metrics endpoint. No LiveKit
+    # setting, key, room, codec or webhook changes; the metrics unit itself is
+    # expendable under pressure and can never take resources from live classes.
+    require_media_sudo()
+    with locked_config(args.apply):
+        deployment = pilot_deployment()
+        script_source = Path(__file__).with_name('metrics.py')
+        script_path = APP / 'metrics.py'
+        unit_path = SYSTEMD / f'{NAME}-metrics.service'
+        caddy_path = CFG / 'Caddyfile'
+        try:
+            current_script = script_path.read_bytes()
+        except FileNotFoundError:
+            current_script = b''
+        unit_before, unit_info = (read_pilot_file(unit_path, private=False) if unit_path.exists() else ('', None))
+        caddy_before, caddy_info = read_pilot_file(caddy_path, private=False)
+        caddy_wanted, caddy_change = caddy_capacity_insert(caddy_before)
+        unit_wanted = metrics_unit()
+        script_change = current_script != script_source.read_bytes()
+        unit_change = unit_before != unit_wanted
+        state = 'yes' if (current_script and not script_change and not unit_change and not caddy_change) else 'no'
+        if not args.apply:
+            if args.verify:
+                result = probe_capacity(deployment, 'http://127.0.0.1:7884/capacity')
+                print('capacity_probe=ok cpu=%d mem_available=%d' % (result['cpu']['count'], result['mem']['available']))
+            print(f'capacity_metrics={state} change_needed={"no" if state == "yes" else "yes"} applied=no restarted=no')
+            return
+        if state == 'yes':
+            print('capacity_metrics=yes changed=no restarted=no')
+            return
+        backups = []
+        stamp = secrets.token_hex(6)
+        if current_script:
+            backup = CFG / (f'metrics.py.before-capacity-{stamp}.bak')
+            write_private(backup, current_script.decode('utf-8'), mode=0o600)
+            backups.append(backup)
+        if unit_before:
+            backup = CFG / (f'{NAME}-metrics.service.before-capacity-{stamp}.bak')
+            write_private(backup, unit_before, mode=0o600)
+            backups.append(backup)
+        if caddy_change:
+            backup = CFG / (f'Caddyfile.before-capacity-{stamp}.bak')
+            write_private(backup, caddy_before, mode=0o600)
+            backups.append(backup)
+        if backups:
+            print('backup=' + ','.join(str(path) for path in backups), flush=True)
+        previous = (current_script, unit_before, unit_info, caddy_before, caddy_info)
+        try:
+            write_private(script_path, script_source.read_text(encoding='utf-8'), mode=0o600)
+            if unit_change:
+                if unit_info is None:
+                    write_private(unit_path, unit_wanted, mode=0o644)
+                else:
+                    replace_pilot_config(unit_path, unit_before, unit_wanted, unit_info, private=False)
+            if caddy_change:
+                replace_pilot_config(caddy_path, caddy_before, caddy_wanted, caddy_info, private=False)
+            subprocess.run(['systemctl', 'daemon-reload'], check=True)
+            subprocess.run(['systemctl', 'enable', '--now', f'{NAME}-metrics.service'], check=True,
+                           stdout=subprocess.DEVNULL)
+            try:  # Pick up the new /capacity route; a missing edge unit is the guide's manual step.
+                subprocess.run(['systemctl', 'reload', 'caddy'], check=True, stdout=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    subprocess.run(['systemctl', 'reload', 'school-classroom-https.service'], check=True,
+                                   stdout=subprocess.DEVNULL)
+                except (OSError, subprocess.SubprocessError):
+                    print('caddy_reload=manual (reload the HTTPS edge to publish /capacity)')
+            if args.verify:
+                result = probe_capacity(deployment, 'http://127.0.0.1:7884/capacity')
+                print('capacity_probe=ok cpu=%d mem_available=%d' % (result['cpu']['count'], result['mem']['available']))
+                probe_capacity(deployment, 'https://' + caddy_wanted.split(' {', 1)[0] + '/capacity')
+                print('capacity_probe_public=ok')
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            old_script, old_unit, old_unit_info, old_caddy, old_caddy_info = previous
+            try:
+                if old_script:
+                    write_private(script_path, old_script.decode('utf-8'), mode=0o600)
+                elif script_path.exists():
+                    script_path.unlink()
+                if unit_change and old_unit:
+                    replace_pilot_config(unit_path, unit_wanted, old_unit, old_unit_info, private=False)
+                if caddy_change:
+                    replace_pilot_config(caddy_path, caddy_wanted, old_caddy, old_caddy_info, private=False)
+                subprocess.run(['systemctl', 'daemon-reload'], check=True)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                raise ValueError('Capacity change failed and recovery could not be verified; review backups '
+                                 + ', '.join(str(path) for path in backups)) from None
+            raise ValueError(f'Capacity change not completed; previous files restored ({error})') from None
+        print('capacity_metrics=yes changed=yes restarted=no')
+
+
 def checked_archive(destination, offline_archive):
     if offline_archive:
         shutil.copyfile(offline_archive, destination)
@@ -776,6 +900,7 @@ def install(args):
         CFG.mkdir(mode=0o755)
         shutil.copy2(binary, APP / 'livekit-server')
         shutil.copy2(Path(__file__).with_name('admission.py'), APP / 'admission.py')
+        shutil.copy2(Path(__file__).with_name('metrics.py'), APP / 'metrics.py')
         config = engine_config(args.ipv4, api_key, secret)
         if args.webhook:
             callback = webhook_url(origin, args.site_path or '')
@@ -788,6 +913,7 @@ def install(args):
         write_private(CFG / 'Caddyfile', caddy_config(args.media_host, origin), mode=0o644)
         write_private(sfu_unit, sfu_unit_config(), mode=0o644)
         write_private(gate_unit, unit('School classroom signaling admission', f'/usr/bin/python3 -I {APP}/admission.py {CFG}/admission.json'), mode=0o644)
+        write_private(SYSTEMD / f'{NAME}-metrics.service', metrics_unit(), mode=0o644)
     subprocess.run(['systemctl', 'daemon-reload'], check=True)
     print(f'media_prepared=yes version={VERSION} started=no')
     print(f'Caddy site: {CFG}/Caddyfile; private site values: {CFG}/school-values.txt')
@@ -798,7 +924,8 @@ def install(args):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    changes = {'webhook': configure_webhook, 'camera': configure_camera, 'cpu': configure_cpu, 'udp': configure_udp}
+    changes = {'webhook': configure_webhook, 'camera': configure_camera, 'cpu': configure_cpu, 'udp': configure_udp,
+               'capacity': configure_capacity}
     if argv and argv[0] in changes:
         change = argv[0]
         description = ('Inspect the running LiveKit Go build and CPU limits; optionally enable automatic sizing on the stock SFU.'
@@ -809,6 +936,8 @@ def main(argv=None):
             parser.add_argument('--verify', action='store_true', help='verify the receiver with a signed read-only probe')
         if change == 'udp':
             parser.add_argument('--disable', action='store_true', help='restore stock UDP without batching')
+        if change == 'capacity':
+            parser.add_argument('--verify', action='store_true', help='probe the local and public capacity endpoint with a signed read-only request')
         parser.add_argument('--apply', action='store_true', help='save the configuration after making a private backup; default is read-only')
         parser.add_argument('--restart', action='store_true', help='restart only the running, idle, unmodified pilot SFU unit; requires --apply')
         args, work = parser.parse_args(argv[1:]), changes[change]
@@ -817,7 +946,7 @@ def main(argv=None):
         if change in ('cpu', 'udp') and args.apply and not args.restart:
             parser.error('This change requires both --apply and --restart in a maintenance window')
     else:
-        parser = argparse.ArgumentParser(description=__doc__, epilog='Existing pilot? See install.py {webhook,camera,cpu,udp} --help.')
+        parser = argparse.ArgumentParser(description=__doc__, epilog='Existing pilot? See install.py {webhook,camera,cpu,udp,capacity} --help.')
         parser.add_argument('media_host', type=hostname)
         parser.add_argument('ipv4', type=public_ip)
         parser.add_argument('school_origin', type=school_origin)
