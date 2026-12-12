@@ -216,7 +216,9 @@ def apt_bundle(work, bundle, sources, reference_bundle, reference_source):
     # An empty dpkg status avoids accidentally relying on anything installed on CI (including dev libraries).
     run('apt-get', '-qy', '--download-only', '--no-remove', 'install', *goals, env=env)
     index, rows, source_set = [], [], set()
-    for archive in sorted((apt / 'archives').glob('*.deb')):
+    archives = sorted((apt / 'archives').glob('*.deb'))
+    print(f'Indexing {len(archives)} downloaded debs…', flush=True)
+    for archive in archives:
         fields = run('dpkg-deb', '-f', archive, text=True, capture_output=True).rstrip()
         control = Parser().parsestr(fields)
         name, arch, version = (control[x] for x in ('Package', 'Architecture', 'Version'))
@@ -244,9 +246,10 @@ def apt_bundle(work, bundle, sources, reference_bundle, reference_source):
     (bundle / 'ubuntu-package-lock.tsv').write_text(LOCK_HEADER
                                                     + ''.join('\t'.join(row) + '\n' for row in sorted(rows)))
     floor_set = set()
+    print(f'Counting the floor pool sources…', flush=True)
     for deb in sorted((bundle / 'apt-floor' / 'pool').glob('*.deb')):
-        source = run('dpkg-deb', '-f', deb, 'Source', text=True, capture_output=True).stdout.strip()
-        source_version = run('dpkg-deb', '-f', deb, 'Version', text=True, capture_output=True).stdout.strip()
+        source = run('dpkg-deb', '-f', deb, 'Source', text=True, capture_output=True).strip()
+        source_version = run('dpkg-deb', '-f', deb, 'Version', text=True, capture_output=True).strip()
         if not source:
             source = deb.name.split('_', 1)[0]
         floor_set.add((source, source_version))
@@ -339,4 +342,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except BaseException as error:
+        import traceback
+        traceback.print_exc()
+        print(f'BUILD_ERROR: {type(error).__name__}: {str(error)[:400]}', flush=True)
+        raise
