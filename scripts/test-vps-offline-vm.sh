@@ -453,12 +453,14 @@ fi
 grep -Fq "installation=ok tls=$MODE profile=$PROFILE" installation.log
 if [[ "$QA_SCHOOL_PLAN" == 1 ]]; then
     sudo /usr/bin/python3 -IB - <<'PY_PLAN_VM'
-import json, os, shutil
+import json, os, shutil, tarfile
 from pathlib import Path
 state = json.loads(Path('/etc/school-classroom/offline-vps.json').read_text())
+with tarfile.open('recorder-candidate.tar.gz') as candidate:
+    build = json.loads(candidate.extractfile('baci-classroom-vps-offline/BUILD.json').read())
 mem_kib = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:')))
 disk = shutil.disk_usage('/')
-assert state['version'] == '1.3.5' and state['profile'] == 'full', state
+assert state['version'] == build['version'] and state['profile'] == 'full', state
 assert os.cpu_count() == 3, os.cpu_count()
 assert 2_500_000 <= mem_kib <= 3_072 * 1024, mem_kib
 assert disk.total >= 40 * 1024**3, disk.total

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -606,6 +607,71 @@ class OfflineSetupTest(unittest.TestCase):
         self.assertIn('--no-remove', apt)
         self.assertNotIn('--allow-downgrades', apt)
         self.assertIn("'--no-index'", (OFFLINE / 'setup.py').read_text())
+
+class ReferencePoolTest(unittest.TestCase):
+    def test_lock_rows_parses_and_rejects_malformed_inventories(self):
+        text = build.LOCK_HEADER + 'zlib1g\tamd64\t1:1.2.13.dfsg-1\t' + 'a' * 64 + '\tzlib\t1:1.2.13.dfsg-1\n'
+        self.assertEqual(build.lock_rows(text)['zlib1g'], ('amd64', '1:1.2.13.dfsg-1', 'a' * 64, 'zlib', '1:1.2.13.dfsg-1'))
+        for bad in ('', 'name\tarch\n', build.LOCK_HEADER + 'zlib1g\tamd64\n'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                build.lock_rows(bad)
+
+    @staticmethod
+    def reference_bundle(path, mutate=None):
+        deb_alpha, deb_beta = b'alpha-deb-bytes', b'beta-deb-bytes'
+        rows = {'alpha': ('amd64', '1.0', sha256(deb_alpha).hexdigest(), 'alpha-src', '1.0'),
+                'beta': ('all', '2.0', sha256(deb_beta).hexdigest(), 'beta-src', '2.0')}
+        if mutate:
+            rows = mutate(rows)
+        lock = build.LOCK_HEADER + ''.join('\t'.join((name, *row)) + '\n' for name, row in sorted(rows.items()))
+        files = {'ubuntu-package-lock.tsv': lock.encode(),
+                 'apt/pool/alpha_amd64.deb': deb_alpha, 'apt/pool/beta_all.deb': deb_beta}
+        with tarfile.open(path, 'w:gz') as tar:
+            for name, raw in files.items():
+                info = tarfile.TarInfo(f'{build.BUNDLE}/{name}')
+                info.size = len(raw)
+                tar.addfile(info, BytesIO(raw))
+        return sha256(path.read_bytes()).hexdigest()
+
+    def test_reference_pool_copies_only_verified_bytes_and_rejects_tampering(self):
+        with tempfile.TemporaryDirectory() as folder:
+            top = Path(folder)
+            reference = top / 'reference.tar.gz'
+            digest = self.reference_bundle(reference)
+            pool = top / 'pool'
+            pool.mkdir()
+            with patch.object(build, 'REFERENCE_BUNDLE_SHA256', digest):
+                build.unpack_reference_pool(reference, pool)
+                self.assertEqual((pool / 'alpha_amd64.deb').read_bytes(), b'alpha-deb-bytes')
+                self.assertEqual((pool / 'beta_all.deb').read_bytes(), b'beta-deb-bytes')
+                for broken in (lambda rows: {**rows, 'alpha': ('amd64', '1.0', 'f' * 64, 'alpha-src', '1.0')},
+                               lambda rows: {name: row for name, row in rows.items() if name != 'beta'}):
+                    tampered = top / f'tampered-{len(list(top.iterdir()))}.tar.gz'
+                    bad_digest = self.reference_bundle(tampered, mutate=broken)
+                    with patch.object(build, 'REFERENCE_BUNDLE_SHA256', bad_digest), self.assertRaises(ValueError):
+                        build.unpack_reference_pool(tampered, pool)
+            with patch.object(build, 'REFERENCE_BUNDLE_SHA256', '0' * 64), self.assertRaises(ValueError):
+                build.unpack_reference_pool(reference, top / 'other-pool')
+
+    def test_reference_sources_keep_only_the_shipped_correspondence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            top = Path(folder)
+            reference = top / 'reference-source.tar'
+            members = {'alpha_1.0.dsc': b'Source: alpha\nVersion: 1.0\n\n', 'alpha_1.0.tar.xz': b'alpha-tar',
+                       'stale_0.9.dsc': b'Source: stale\nVersion: 0.9\n\n', 'SHA256SUMS': b'ignored\n'}
+            with tarfile.open(reference, 'w') as tar:
+                for name, raw in members.items():
+                    info = tarfile.TarInfo(f'{build.NAME}-ubuntu-source/{name}')
+                    info.size = len(raw)
+                    tar.addfile(info, BytesIO(raw))
+            digest = sha256(reference.read_bytes()).hexdigest()
+            sources = top / 'sources'
+            sources.mkdir()
+            with patch.object(build, 'REFERENCE_SOURCE_SHA256', digest):
+                kept = build.unpack_reference_sources(reference, sources, {('alpha', '1.0')})
+            self.assertEqual(kept, {('alpha', '1.0')})
+            self.assertEqual(sorted(path.name for path in sources.iterdir()), ['alpha_1.0.dsc', 'alpha_1.0.tar.xz'])
+            self.assertEqual((sources / 'alpha_1.0.tar.xz').read_bytes(), b'alpha-tar')
 
 
 if __name__ == '__main__':

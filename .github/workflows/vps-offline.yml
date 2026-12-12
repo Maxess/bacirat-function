@@ -77,12 +77,33 @@ jobs:
             cmp "$RUNNER_TEMP/site/baci-classroom-site-pairing-v0.1.31.zip" artifacts/baci-classroom-site-pairing-v0.1.31.zip
             cmp "$RUNNER_TEMP/site/baci-plugin-manager-update-v0.1.31.zip" artifacts/baci-plugin-manager-update-v0.1.31.zip
           ) 2>&1 | tee "$log"
+      - name: Fetch the pinned v1.2.0 reference bundle and corresponding sources
+        run: |
+          set -euo pipefail
+          base='https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.2.0'
+          baseline="$RUNNER_TEMP/live-baseline-1.2.0.tar.gz"
+          if [[ ! -s "$baseline" ]]; then
+            curl --disable -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 600 --retry 3 \
+              "$base/baci-classroom-vps-offline-v1.2.0-ubuntu24.04-amd64.tar.gz" -o "$baseline"
+          fi
+          printf '%s  %s\n' 9a79d791d38e2277b5fb29f9d05ae223338bb4c25ae30ab83ffb7c9d148c1cb4 "$baseline" | sha256sum -c --strict
+          source_tar="$RUNNER_TEMP/live-source-1.2.0.tar"
+          if [[ ! -s "$source_tar" ]]; then
+            for part in 01 02 03; do
+              curl --disable -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 900 --retry 3 \
+                "$base/baci-classroom-vps-offline-v1.2.0-ubuntu24.04-amd64-ubuntu-source.tar.part-$part" -o "$source_tar.part-$part"
+            done
+            cat "$source_tar".part-* > "$source_tar"
+          fi
+          printf '%s  %s\n' 0f0742af60180da82fe8b3936301dd01b95b10dcca84453f20c3a6a195d9c79a "$source_tar" | sha256sum -c --strict
       - name: Build offline installer and matching Ubuntu source archives
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/vps-build.log"
           trap 'while IFS= read -r line; do echo "::error title=Bundle build::$line"; done < <(tail -20 "$log")' ERR
-          python3 -u scripts/build-vps-offline.py "$RUNNER_TEMP/vps-release" 2>&1 | tee "$log"
+          python3 -u scripts/build-vps-offline.py "$RUNNER_TEMP/vps-release" \
+            --reference-bundle "$RUNNER_TEMP/live-baseline-1.2.0.tar.gz" \
+            --reference-source "$RUNNER_TEMP/live-source-1.2.0.tar" 2>&1 | tee "$log"
           grep -E '^Ubuntu dependency inventory:|^[0-9a-f]{64}  ' "$log" | while IFS= read -r line; do echo "::notice title=Bundle manifest::$line"; done
       - name: Verify the archive keeps the older Noble Server base intact
         run: |
@@ -152,8 +173,10 @@ jobs:
           candidate=${candidates[0]}
           sha256sum "$candidate"
           baseline="$RUNNER_TEMP/live-baseline-1.2.0.tar.gz"
-          curl --disable -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --retry 3 \
-            'https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.2.0/baci-classroom-vps-offline-v1.2.0-ubuntu24.04-amd64.tar.gz' -o "$baseline"
+          if [[ ! -s "$baseline" ]]; then
+            curl --disable -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --retry 3 \
+              'https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.2.0/baci-classroom-vps-offline-v1.2.0-ubuntu24.04-amd64.tar.gz' -o "$baseline"
+          fi
           printf '%s  %s\n' 9a79d791d38e2277b5fb29f9d05ae223338bb4c25ae30ab83ffb7c9d148c1cb4 "$baseline" | sha256sum -c --strict
           rehearsal() {
             local label=$1 tls=$2 ram=$3 scenario=$4 client=$5 swap=$6 provider=${7:-telegram} log
@@ -161,7 +184,7 @@ jobs:
             local rc=0
             BACI_QA_PROVIDER=$provider BACI_QA_CAMERA=1 bash scripts/test-vps-offline-vm.sh "$candidate" "$tls" "$ram" '' "$scenario" "$client" "$baseline" "$swap" 2>&1 | tee "$log" || rc=$?
             if (( rc != 0 )); then
-              proof=$(grep -E '^QA_|^VM guest failure|^VM rehearsal|^Baci VPS:|^oom_kill|^recorder:|^postprocess:|[Ee]rror:' "$log" | tail -25 | paste -sd '|')
+              proof=$(grep -E '^QA_|^VM guest failure|^VM rehearsal|^Baci VPS:|^oom_kill|^recorder:|^postprocess:|^apt_plan=|^Inst |^Remv |^Broken |^Conf |^The following|[Ee]rror:' "$log" | tail -30 | paste -sd '|')
               echo "::error title=Packaged $label::${proof:0:4000}"
               return "$rc"
             fi
