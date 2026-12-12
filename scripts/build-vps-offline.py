@@ -137,27 +137,38 @@ def lock_rows(text):
     return rows
 
 
-def unpack_reference_pool(reference, pool):
-    """Copy the era-matched pool from the pinned reference bundle, verifying every byte."""
+def unpack_reference_floor(reference, floor):
+    """Copy the era-matched floor pool from the pinned reference bundle, verifying every byte.
+
+    This is the oldest supported live install's own era (setup.addition_preflight):
+    the add-on's frozen plan resolves against it and never sees newer candidates.
+    Bump both together when the add-on drops old hosts. These bytes are pinned, so
+    the add-on path never depends on the mutable current archive state - superseded
+    noble-updates versions vanish from the archive while Releases keep them forever.
+    """
     if sha(reference) != REFERENCE_BUNDLE_SHA256:
         raise ValueError('Reference bundle does not match its pinned SHA-256')
-    lock, names = None, []
+    (floor / 'pool').mkdir(parents=True, exist_ok=True)
+    lock, index, names = None, None, []
     with tarfile.open(reference, 'r|gz') as tar:
         for member in tar:
             if member.name == f'{BUNDLE}/ubuntu-package-lock.tsv':
                 lock = lock_rows(tar.extractfile(member).read().decode())
+            elif member.name == f'{BUNDLE}/apt/Packages':
+                index = tar.extractfile(member).read()
             elif member.name.startswith(f'{BUNDLE}/apt/pool/') and member.name.endswith('.deb'):
                 filename = Path(member.name).name
-                with (pool / filename).open('wb') as out:
+                with (floor / 'pool' / filename).open('wb') as out:
                     shutil.copyfileobj(tar.extractfile(member), out)
                 names.append(filename)
-    if lock is None or not names:
-        raise ValueError('Reference bundle is missing its APT pool or lock')
+    if lock is None or index is None or not names:
+        raise ValueError('Reference bundle is missing its APT pool, index or lock')
     for filename in names:
         name, arch = filename[:-len('.deb')].rsplit('_', 1)
         row = lock.get(name)
-        if not row or row[0] != arch or sha(pool / filename) != row[2]:
+        if not row or row[0] != arch or sha(floor / 'pool' / filename) != row[2]:
             raise ValueError(f'Reference pool file does not match its lock: {filename}')
+    (floor / 'Packages').write_bytes(index)
 
 
 def unpack_reference_sources(reference, sources, source_set):
@@ -187,75 +198,35 @@ def unpack_reference_sources(reference, sources, source_set):
     return kept
 
 
-def family_zone(roots, controls):
-    """Undirected same-version Depends edges: Debian binary families (glib, dbus, python)."""
-    edges = {name: set() for name in controls}
-    for name, (version, control) in controls.items():
-        for field in ('Depends', 'Pre-Depends'):
-            for item in control.get(field, '').split(','):
-                for piece in (part.strip() for part in item.split('|')):
-                    match = re.fullmatch(r'([a-z0-9.+-]+) \(= ([^ )]+)\)', piece)
-                    if match and match.group(2) == version and match.group(1) in edges:
-                        edges[name].add(match.group(1))
-                        edges[match.group(1)].add(name)
-    zone, stack = set(), list(roots)
-    while stack:
-        name = stack.pop()
-        if name in zone or name not in edges:
-            continue
-        zone.add(name)
-        stack.extend(edges[name])
-    return zone
-
-
 def apt_bundle(work, bundle, sources, reference_bundle, reference_source):
     repo = bundle / 'apt'
     pool = repo / 'pool'
     pool.mkdir(parents=True)
-    print('Unpacking the pinned reference APT pool…', flush=True)
-    unpack_reference_pool(reference_bundle, pool)
-    # Compatibility families resolve together at their signed current candidates so
-    # the GA replay can realign the dated fixture's cohorts. They are never
-    # unconditional install goals on the VPS and stay out of the add-on's frozen plan.
-    missing = [goal for goal in package_goals('ubuntu-packages.txt') + package_goals('ubuntu-compat-packages.txt')
-               if not any(pool.glob(f'{goal}_*.deb'))]
-    if missing:
-        apt = work / 'apt-build'
-        print(f'Fetching {len(missing)} signed Noble candidates beyond the reference pool…', flush=True)
-        env = apt_environment(apt)
-        # An empty dpkg status avoids accidentally relying on anything installed on CI (including dev libraries).
-        run('apt-get', '-qy', '--download-only', '--no-remove', 'install', *missing, env=env)
-        controls = {}
-        for archive in sorted((apt / 'archives').glob('*.deb')):
-            control = Parser().parsestr(run('dpkg-deb', '-f', archive, text=True, capture_output=True).rstrip())
-            controls[control['Package']] = (control['Version'], control, archive)
-        # Only the families move to their coherent snapshot. Everything else keeps the
-        # reviewed era bytes: base packages must not drift or the reference sources
-        # stop corresponding to the shipped binaries.
-        zone = family_zone(missing, {name: (version, control) for name, (version, control, _) in controls.items()})
-        for name, (version, control, archive) in controls.items():
-            filename = f'{name}_{control["Architecture"]}.deb'
-            current = pool / filename
-            if current.exists() and name not in zone:
-                archive.unlink()
-                continue
-            if current.exists():
-                existing = run('dpkg-deb', '-f', current, '-Version', text=True, capture_output=True).strip()
-                if sp.run(['dpkg', '--compare-versions', version, 'gt', existing]).returncode:
-                    current.unlink()
-                else:
-                    archive.unlink()
-                    continue
-            archive.rename(current)
+    print('Copying the pinned reference floor pool (add-on era)…', flush=True)
+    unpack_reference_floor(reference_bundle, bundle / 'apt-floor')
+    # The runtime pool resolves at current signed candidates: fresh installs want
+    # today's patches and the GA replay wants one globally coherent cohort. The
+    # add-on never uses this pool - see apt-local.sh and unpack_reference_floor.
+    apt = work / 'apt-build'
+    print('Fetching signed Noble APT indexes…', flush=True)
+    env = apt_environment(apt)
+    goals = package_goals('ubuntu-packages.txt') + package_goals('ubuntu-compat-packages.txt')
+    # An empty dpkg status avoids accidentally relying on anything installed on CI (including dev libraries).
+    run('apt-get', '-qy', '--download-only', '--no-remove', 'install', *goals, env=env)
     index, rows, source_set = [], [], set()
-    for path in sorted(pool.glob('*.deb')):
-        fields = run('dpkg-deb', '-f', path, text=True, capture_output=True).rstrip()
+    for archive in sorted((apt / 'archives').glob('*.deb')):
+        fields = run('dpkg-deb', '-f', archive, text=True, capture_output=True).rstrip()
         control = Parser().parsestr(fields)
         name, arch, version = (control[x] for x in ('Package', 'Architecture', 'Version'))
         if arch not in ('all', 'amd64') or not name or not version:
             raise ValueError('Unexpected Ubuntu package architecture or name')
-        digest = sha(path)
-        index.append(fields + f'\nFilename: ./pool/{path.name}\nSize: {path.stat().st_size}\nSHA256: {digest}\n')
+        digest = sha(archive)
+        # Avoid dpkg's URL-escaped epoch in local names; Package + Arch is unique in this repo.
+        filename = f'{name}_{arch}.deb'
+        if (pool / filename).exists():
+            raise ValueError(f'More than one candidate for {name}/{arch}')
+        archive.rename(pool / filename)
+        index.append(fields + f'\nFilename: ./pool/{filename}\nSize: {(pool / filename).stat().st_size}\nSHA256: {digest}\n')
         source = control.get('Source', name)
         match = re.fullmatch(r'([a-z0-9.+-]+)(?: \(([^ )]+)\))?', source)
         if not match:
@@ -265,29 +236,36 @@ def apt_bundle(work, bundle, sources, reference_bundle, reference_source):
         for field in ('Built-Using', 'Static-Built-Using'):
             source_set.update(re.findall(r'([a-z0-9.+-]+) \(= ([^ )]+)\)', control.get(field, '')))
         rows.append((name, arch, version, digest, source_pkg, source_ver))
-    if not index or not set(package_goals('ubuntu-packages.txt')) <= {row[0] for row in rows}:
-        raise ValueError('APT pool does not cover all runtime goals')
+    if not index or not set(goals) <= {row[0] for row in rows}:
+        raise ValueError('APT did not download all runtime and compatibility goals')
     (repo / 'Packages').write_text('\n'.join(index))
     (bundle / 'ubuntu-package-lock.tsv').write_text(LOCK_HEADER
                                                     + ''.join('\t'.join(row) + '\n' for row in sorted(rows)))
+    floor_set = set()
+    for deb in sorted((bundle / 'apt-floor' / 'pool').glob('*.deb')):
+        source = run('dpkg-deb', '-f', deb, 'Source', text=True, capture_output=True).stdout.strip()
+        source_version = run('dpkg-deb', '-f', deb, 'Version', text=True, capture_output=True).stdout.strip()
+        if not source:
+            source = deb.name.split('_', 1)[0]
+        floor_set.add((source, source_version))
     sources.mkdir()
     (sources / 'ubuntu-package-lock.tsv').write_bytes((bundle / 'ubuntu-package-lock.tsv').read_bytes())
     (sources / 'README.txt').write_text('Corresponding Ubuntu archive source packages (.dsc and referenced tar files).\n'
                                        'Not needed for VPS installation. See ubuntu-package-lock.tsv and the signed Ubuntu archive.\n')
+    wanted = source_set | floor_set
     print('Unpacking the pinned reference Ubuntu sources…', flush=True)
-    kept = unpack_reference_sources(reference_source, sources, source_set)
-    outstanding = sorted(source_set - kept)
+    kept = unpack_reference_sources(reference_source, sources, wanted)
+    outstanding = sorted(wanted - kept)
     if outstanding:
         print(f'Outstanding reference sources ({len(outstanding)}): '
               + ', '.join(f'{p}={v}' for p, v in outstanding), flush=True)
-        env = apt_environment(work / 'apt-source')
-        print(f'Fetching matching source for {len(outstanding)} extended Ubuntu binaries…', flush=True)
+        print(f'Fetching matching source for {len(outstanding)} current Ubuntu binaries…', flush=True)
         run('apt-get', '-q', '--download-only', '--only-source', 'source',
             *(f'{p}={v}' for p, v in outstanding), env=env, cwd=sources)
-    if len(list(sources.glob('*.dsc'))) != len(source_set):
+    if len(list(sources.glob('*.dsc'))) != len(wanted):
         raise ValueError('Corresponding Ubuntu source download is incomplete')
     (sources / 'SHA256SUMS').write_text(checksums(sources.iterdir(), sources))
-    print(f'Ubuntu dependency inventory: {len(rows)} binaries, {len(source_set)} source packages.', flush=True)
+    print(f'Ubuntu dependency inventory: {len(rows)} binaries, {len(wanted)} source packages.', flush=True)
     return len(rows)
 
 
@@ -347,7 +325,7 @@ def main():
             'full_visible_ram_kib': setup.FULL_RAM_KIB,
             'compact_visible_ram_kib': setup.COMPACT_RAM_KIB, 'compact_swap_kib': setup.COMPACT_SWAP_KIB,
             'compact_no_swap_visible_ram_kib': setup.COMPACT_NOSWAP_RAM_KIB,
-            'deb_count': count, 'apt_origin': f'reference:{REFERENCE_BUNDLE_SHA256[:12]} + signed archive compatibility candidates',
+            'deb_count': count, 'apt_origin': 'fresh:signed-archive pool + add-on floor:' + REFERENCE_BUNDLE_SHA256[:12],
             'pinned_payload_sha256': setup.PAYLOAD, 'payload_origins': origins},
             indent=2, sort_keys=True) + '\n')
         (bundle / 'SHA256SUMS').write_text(checksums((p for p in bundle.rglob('*') if p.is_file()), bundle))

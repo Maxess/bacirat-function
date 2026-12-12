@@ -18,7 +18,15 @@ done
 work=$(mktemp -d "$bundle/apt-state.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/empty" "$work/lists/partial" "$work/archives/partial"
-printf 'deb [trusted=yes arch=amd64] file:%s/apt ./\n' "$bundle" > "$work/sources.list"
+# The add-on's frozen plan resolves against the reviewed floor pool (the oldest
+# supported live install's own era), never the current one: a base package must
+# not move and a floor host must never be asked for upgrades it cannot take.
+if [[ "$no_upgrades" == true && -s "$bundle/apt-floor/Packages" ]]; then
+    repo=apt-floor
+else
+    repo=apt
+fi
+printf 'deb [trusted=yes arch=amd64] file:%s/%s ./\n' "$bundle" "$repo" > "$work/sources.list"
 export APT_CONFIG="$work/apt.conf"
 cat > "$APT_CONFIG" <<EOF_APT
 Dir::Etc::main "/dev/null";

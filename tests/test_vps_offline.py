@@ -601,7 +601,9 @@ class OfflineSetupTest(unittest.TestCase):
         for path in (OFFLINE / 'install.sh', OFFLINE / 'apt-local.sh', ROOT / 'scripts/test-vps-offline-vm.sh'):
             subprocess.run(['bash', '-n', path], check=True)
         apt = (OFFLINE / 'apt-local.sh').read_text()
-        self.assertIn('file:%s/apt', apt)
+        self.assertIn('file:%s/%s ./', apt)
+        self.assertIn('repo=apt-floor', apt)
+        self.assertIn('"$no_upgrades" == true && -s "$bundle/apt-floor/Packages"', apt)
         self.assertIn('Dir::Etc::sourceparts "$work/empty";', apt)
         self.assertIn('unshare --net', apt)
         self.assertIn('--no-remove', apt)
@@ -625,6 +627,7 @@ class ReferencePoolTest(unittest.TestCase):
             rows = mutate(rows)
         lock = build.LOCK_HEADER + ''.join('\t'.join((name, *row)) + '\n' for name, row in sorted(rows.items()))
         files = {'ubuntu-package-lock.tsv': lock.encode(),
+                 'apt/Packages': b'fake-index-of-the-reference-era\n',
                  'apt/pool/alpha_amd64.deb': deb_alpha, 'apt/pool/beta_all.deb': deb_beta}
         with tarfile.open(path, 'w:gz') as tar:
             for name, raw in files.items():
@@ -633,25 +636,25 @@ class ReferencePoolTest(unittest.TestCase):
                 tar.addfile(info, BytesIO(raw))
         return sha256(path.read_bytes()).hexdigest()
 
-    def test_reference_pool_copies_only_verified_bytes_and_rejects_tampering(self):
+    def test_reference_floor_copies_only_verified_bytes_and_rejects_tampering(self):
         with tempfile.TemporaryDirectory() as folder:
             top = Path(folder)
             reference = top / 'reference.tar.gz'
             digest = self.reference_bundle(reference)
-            pool = top / 'pool'
-            pool.mkdir()
+            floor = top / 'floor'
             with patch.object(build, 'REFERENCE_BUNDLE_SHA256', digest):
-                build.unpack_reference_pool(reference, pool)
-                self.assertEqual((pool / 'alpha_amd64.deb').read_bytes(), b'alpha-deb-bytes')
-                self.assertEqual((pool / 'beta_all.deb').read_bytes(), b'beta-deb-bytes')
+                build.unpack_reference_floor(reference, floor)
+                self.assertEqual((floor / 'pool' / 'alpha_amd64.deb').read_bytes(), b'alpha-deb-bytes')
+                self.assertEqual((floor / 'pool' / 'beta_all.deb').read_bytes(), b'beta-deb-bytes')
+                self.assertEqual((floor / 'Packages').read_bytes(), b'fake-index-of-the-reference-era\n')
                 for broken in (lambda rows: {**rows, 'alpha': ('amd64', '1.0', 'f' * 64, 'alpha-src', '1.0')},
                                lambda rows: {name: row for name, row in rows.items() if name != 'beta'}):
                     tampered = top / f'tampered-{len(list(top.iterdir()))}.tar.gz'
                     bad_digest = self.reference_bundle(tampered, mutate=broken)
                     with patch.object(build, 'REFERENCE_BUNDLE_SHA256', bad_digest), self.assertRaises(ValueError):
-                        build.unpack_reference_pool(tampered, pool)
+                        build.unpack_reference_floor(tampered, top / 'other-floor')
             with patch.object(build, 'REFERENCE_BUNDLE_SHA256', '0' * 64), self.assertRaises(ValueError):
-                build.unpack_reference_pool(reference, top / 'other-pool')
+                build.unpack_reference_floor(reference, top / 'other-floor')
 
     def test_reference_sources_keep_only_the_shipped_correspondence(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -679,21 +682,12 @@ class ReferencePoolTest(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in sources.iterdir()), ['alpha_1.0.dsc', 'alpha_1.0.tar.xz'])
             self.assertEqual((sources / 'alpha_1.0.tar.xz').read_bytes(), b'alpha-tar')
 
-    def test_family_zone_follows_same_version_dependencies_both_ways(self):
-        def control(version, depends):
-            return (version, {'Depends': depends})
-        controls = {
-            'gir': control('2.80.0-2', 'libglib2.0-0t64 (= 2.80.0-2)'),
-            'libglib2.0-0t64': control('2.80.0-2', 'libffi8 (>= 3.4)'),
-            'libffi8': control('3.4.4-1', 'libc6 (>= 2.34)'),
-            'python3.12': control('3.12.3-2', 'libpython3.12t64 (= 3.12.3-2)'),
-            'libpython3.12t64': control('3.12.3-2', 'libc6 (>= 2.35)'),
-            'libc6': control('2.39-1', ''),
-        }
-        self.assertEqual(build.family_zone(['gir'], controls), {'gir', 'libglib2.0-0t64'})
-        self.assertEqual(build.family_zone(['libpython3.12t64'], controls),
-                         {'python3.12', 'libpython3.12t64'})
-        self.assertEqual(build.family_zone(['libc6'], controls), {'libc6'})
+    def test_frozen_addon_plans_only_against_the_floor_pool(self):
+        apt = (OFFLINE / 'apt-local.sh').read_text()
+        frozen = apt[apt.index('if [[ "$no_upgrades" == true'):apt.index('printf \'deb [trusted=yes')]
+        self.assertIn('apt-floor', frozen)
+        self.assertIn('repo=apt-floor', frozen)
+        self.assertIn('repo=apt', frozen)
 
 
 if __name__ == '__main__':
