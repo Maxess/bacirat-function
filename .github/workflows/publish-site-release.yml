@@ -32,6 +32,7 @@ jobs:
             (cd artifacts && sha256sum --strict -c "SHA256SUMS-$version.txt")
             assets=()
             while read -r _ name; do assets+=("artifacts/$name"); done < "$sums"
+            assets+=("$sums")
             guide="docs/baci-classroom-site-$version.fa.txt"
             test -f "$guide" && assets+=("$guide")
             for asset in "${assets[@]}"; do
