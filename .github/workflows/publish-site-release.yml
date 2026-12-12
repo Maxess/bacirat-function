@@ -1,0 +1,41 @@
+name: Publish site upgrade release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing site release tag, e.g. site-v0.4.43'
+        required: true
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - name: Attach the committed, checksummed site packages to their release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version=${TAG#site-}
+          sums="artifacts/SHA256SUMS-$version.txt"
+          test -f "$sums"
+          # The release only ever receives the exact bytes already reviewed in the repository.
+          (cd artifacts && sha256sum --strict -c "SHA256SUMS-$version.txt")
+          assets=()
+          while read -r _ name; do assets+=("artifacts/$name"); done < "$sums"
+          assets+=("docs/baci-classroom-site-$version.fa.txt")
+          for asset in "${assets[@]}"; do
+            for attempt in 1 2 3 4; do
+              gh release upload "$TAG" "$asset" --clobber && break
+              sleep 5
+            done
+            gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$(basename "$asset")"
+          done
+          echo "Published assets for $TAG:"
+          gh release view "$TAG" --json assets --jq '.assets[].name'
