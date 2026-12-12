@@ -171,8 +171,15 @@ def unpack_reference_sources(reference, sources, source_set):
                 continue
             raw = tar.extractfile(member).read()
             if member.name.endswith('.dsc'):
-                control = Parser().parsestr(raw.decode())
+                text = raw.decode()
+                # Archive .dsc files are PGP clearsigned; the parser must see the
+                # real control block past the armor, not stop at its blank line.
+                if text.startswith('-----BEGIN PGP SIGNED MESSAGE-----'):
+                    text = text.split('\n\n', 1)[1]
+                control = Parser().parsestr(text)
                 entry = (control['Source'], control['Version'])
+                if not all(entry):
+                    raise ValueError(f'Unparseable reference source control: {member.name}')
                 if entry not in source_set:
                     continue
                 kept.add(entry)
@@ -241,6 +248,8 @@ def apt_bundle(work, bundle, sources, reference_bundle, reference_source):
     kept = unpack_reference_sources(reference_source, sources, source_set)
     outstanding = sorted(source_set - kept)
     if outstanding:
+        print(f'Outstanding reference sources ({len(outstanding)}): '
+              + ', '.join(f'{p}={v}' for p, v in outstanding), flush=True)
         env = apt_environment(work / 'apt-source')
         print(f'Fetching matching source for {len(outstanding)} extended Ubuntu binaries…', flush=True)
         run('apt-get', '-q', '--download-only', '--only-source', 'source',

@@ -104,7 +104,7 @@ jobs:
           python3 -u scripts/build-vps-offline.py "$RUNNER_TEMP/vps-release" \
             --reference-bundle "$RUNNER_TEMP/live-baseline-1.2.0.tar.gz" \
             --reference-source "$RUNNER_TEMP/live-source-1.2.0.tar" 2>&1 | tee "$log"
-          grep -E '^Ubuntu dependency inventory:|^[0-9a-f]{64}  ' "$log" | while IFS= read -r line; do echo "::notice title=Bundle manifest::$line"; done
+          grep -E '^Ubuntu dependency inventory:|^Outstanding reference sources|^[0-9a-f]{64}  ' "$log" | while IFS= read -r line; do echo "::notice title=Bundle manifest::$line"; done
       - name: Verify the archive keeps the older Noble Server base intact
         run: |
           set -euo pipefail

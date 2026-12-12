@@ -657,8 +657,14 @@ class ReferencePoolTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             top = Path(folder)
             reference = top / 'reference-source.tar'
-            members = {'alpha_1.0.dsc': b'Source: alpha\nVersion: 1.0\n\n', 'alpha_1.0.tar.xz': b'alpha-tar',
-                       'stale_0.9.dsc': b'Source: stale\nVersion: 0.9\n\n', 'SHA256SUMS': b'ignored\n'}
+            members = {'alpha_1.0.dsc': (b'-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n'
+                                         b'Format: 3.0 (quilt)\nSource: alpha\nVersion: 1.0\n\n'
+                                         b'-----BEGIN PGP SIGNATURE-----\n\narmor\n-----END PGP SIGNATURE-----\n'),
+                       'alpha_1.0.tar.xz': b'alpha-tar',
+                       'stale_0.9.dsc': (b'-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n'
+                                         b'Source: stale\nVersion: 0.9\n\n'
+                                         b'-----BEGIN PGP SIGNATURE-----\n\narmor\n-----END PGP SIGNATURE-----\n'),
+                       'SHA256SUMS': b'ignored\n'}
             with tarfile.open(reference, 'w') as tar:
                 for name, raw in members.items():
                     info = tarfile.TarInfo(f'{build.NAME}-ubuntu-source/{name}')
