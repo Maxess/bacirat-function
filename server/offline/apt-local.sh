@@ -18,23 +18,17 @@ done
 work=$(mktemp -d "$bundle/apt-state.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/empty" "$work/lists/partial" "$work/archives/partial"
-# The add-on's frozen plan resolves against the pool that matches the host's own
-# era - the reviewed floor pool for the oldest supported live install, the current
-# one for a host already on today's base - and never allows an upgrade: a base
-# package must not move and a host must never be asked for candidates its era
-# cannot take.
-if [[ "$no_upgrades" == true && -s "$bundle/apt-floor/ubuntu-package-lock.tsv" ]]; then
-    host_core=$(dpkg-query -W -f '${Version}' libc6 2>/dev/null || echo 0)
-    floor_core=$(awk -F '\t' '$1 == "libc6" { print $3 }' "$bundle/apt-floor/ubuntu-package-lock.tsv")
-    if [[ -n "$floor_core" ]] && ! dpkg --compare-versions "$host_core" ge "$floor_core"; then
-        repo=apt-floor
-    else
-        repo=apt
-    fi
+# The add-on's frozen plan may consult both pools: the reviewed floor pool (the
+# oldest supported live install's own era) and the current one. APT's resolver,
+# under the frozen pin below, then picks for each missing package exactly the
+# version that matches the host's installed era - never an upgrade, never a base
+# movement, and a host must never be asked for candidates its era cannot take.
+if [[ "$no_upgrades" == true && -s "$bundle/apt-floor/Packages" ]]; then
+    printf 'deb [trusted=yes arch=amd64] file:%s/apt ./\n' "$bundle" > "$work/sources.list"
+    printf 'deb [trusted=yes arch=amd64] file:%s/apt-floor ./\n' "$bundle" >> "$work/sources.list"
 else
-    repo=apt
+    printf 'deb [trusted=yes arch=amd64] file:%s/apt ./\n' "$bundle" > "$work/sources.list"
 fi
-printf 'deb [trusted=yes arch=amd64] file:%s/%s ./\n' "$bundle" "$repo" > "$work/sources.list"
 export APT_CONFIG="$work/apt.conf"
 cat > "$APT_CONFIG" <<EOF_APT
 Dir::Etc::main "/dev/null";

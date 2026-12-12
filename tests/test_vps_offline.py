@@ -601,10 +601,9 @@ class OfflineSetupTest(unittest.TestCase):
         for path in (OFFLINE / 'install.sh', OFFLINE / 'apt-local.sh', ROOT / 'scripts/test-vps-offline-vm.sh'):
             subprocess.run(['bash', '-n', path], check=True)
         apt = (OFFLINE / 'apt-local.sh').read_text()
-        self.assertIn('file:%s/%s ./', apt)
-        self.assertIn('repo=apt-floor', apt)
-        self.assertIn('"$no_upgrades" == true && -s "$bundle/apt-floor/ubuntu-package-lock.tsv"', apt)
-        self.assertIn('dpkg --compare-versions "$host_core" ge "$floor_core"', apt)
+        self.assertIn("file:%s/apt ./\\n' \"$bundle\"", apt)
+        self.assertIn('"$no_upgrades" == true && -s "$bundle/apt-floor/Packages"', apt)
+        self.assertIn("file:%s/apt-floor ./\\n' \"$bundle\"", apt)
         self.assertIn('Dir::Etc::sourceparts "$work/empty";', apt)
         self.assertIn('unshare --net', apt)
         self.assertIn('--no-remove', apt)
@@ -683,14 +682,14 @@ class ReferencePoolTest(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in sources.iterdir()), ['alpha_1.0.dsc', 'alpha_1.0.tar.xz'])
             self.assertEqual((sources / 'alpha_1.0.tar.xz').read_bytes(), b'alpha-tar')
 
-    def test_frozen_addon_plans_against_the_hosts_own_era_pool(self):
+    def test_frozen_addon_plans_against_both_pools_under_the_frozen_pin(self):
         apt = (OFFLINE / 'apt-local.sh').read_text()
-        frozen = apt[apt.index('if [[ "$no_upgrades" == true'):apt.index('printf \'deb [trusted=yes')]
+        frozen = apt[apt.index('if [[ "$no_upgrades" == true'):apt.index('export APT_CONFIG')]
         self.assertIn('apt-floor', frozen)
-        self.assertIn('repo=apt-floor', frozen)
-        self.assertIn('repo=apt', frozen)
-        self.assertIn("host_core=$(dpkg-query -W -f '${Version}' libc6", frozen)
-        self.assertIn('$1 == "libc6"', frozen)
+        self.assertIn('> "$work/sources.list"', frozen)
+        self.assertIn('>> "$work/sources.list"', frozen)
+        self.assertEqual(frozen.count('file:%s/apt ./'), 2)
+        self.assertIn('file:%s/apt-floor ./', frozen)
         self.assertNotIn('--allow-downgrades', frozen)
 
 
