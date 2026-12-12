@@ -160,12 +160,18 @@ def main():
             _, controls = solved_index(resolve(runtime + compat, env, no_remove=True), env)
             (new / 'Packages').write_text('\n\n'.join(controls.values()) + '\n\n')
         after = resolve(runtime, file_environment(new, status), no_remove=True)
+        excerpt = '\n'.join(re.findall(r'^(?:Remv |Purg |Inst [^ ]+ \[|The following (?:packages will be DOWNGRADED|held packages will be changed):).*', after.stdout, re.M))
         if after.returncode or re.search(r'^(Remv |Purg |The following (packages will be DOWNGRADED|held packages will be changed):)', after.stdout, re.M):
-            raise RuntimeError('The new offline plan is not safe on the GA fixture:\n' + after.stdout)
-        if not all(re.search(rf'^Inst {re.escape(name)} \[', after.stdout, re.M) for name in compat):
-            raise RuntimeError('The formerly mismatched installed families were not aligned:\n' + after.stdout)
+            print(f'QA_APT plan-unsafe excerpt: {excerpt[:600] or after.stdout[-600:]}', flush=True)
+            raise RuntimeError('The new offline plan is not safe on the GA fixture:\n' + excerpt)
+        unaligned = [name for name in compat if not re.search(rf'^Inst {re.escape(name)} \[', after.stdout, re.M)]
+        if unaligned:
+            print(f'QA_APT plan-missing-alignment: {" ".join(unaligned)}; upgrades seen: '
+                  + ' '.join(re.findall(r'^Inst (\S+) \[', after.stdout, re.M)), flush=True)
+            raise RuntimeError(f'The formerly mismatched installed families were not aligned: {unaligned}')
         if re.search(r'^Inst (?:systemd|systemd-resolved|libpam-systemd|openssh-server|linux-image\S*)\s', after.stdout, re.M):
-            raise RuntimeError('The repair unexpectedly updates systemd, SSH or the kernel:\n' + after.stdout)
+            print(f'QA_APT plan-unsafe excerpt: {excerpt[:600]}', flush=True)
+            raise RuntimeError('The repair unexpectedly updates systemd, SSH or the kernel:\n' + excerpt)
         if status.read_bytes() != original:
             raise RuntimeError('APT simulation changed the GA fixture')
         print('QA_APT candidate reconciles the installed D-Bus, GLib and Python cohorts; no removals, downgrades or Ubuntu service/SSH/kernel replacements.')
