@@ -603,7 +603,8 @@ class OfflineSetupTest(unittest.TestCase):
         apt = (OFFLINE / 'apt-local.sh').read_text()
         self.assertIn('file:%s/%s ./', apt)
         self.assertIn('repo=apt-floor', apt)
-        self.assertIn('"$no_upgrades" == true && -s "$bundle/apt-floor/Packages"', apt)
+        self.assertIn('"$no_upgrades" == true && -s "$bundle/apt-floor/ubuntu-package-lock.tsv"', apt)
+        self.assertIn('dpkg --compare-versions "$host_core" ge "$floor_core"', apt)
         self.assertIn('Dir::Etc::sourceparts "$work/empty";', apt)
         self.assertIn('unshare --net', apt)
         self.assertIn('--no-remove', apt)
@@ -682,12 +683,15 @@ class ReferencePoolTest(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in sources.iterdir()), ['alpha_1.0.dsc', 'alpha_1.0.tar.xz'])
             self.assertEqual((sources / 'alpha_1.0.tar.xz').read_bytes(), b'alpha-tar')
 
-    def test_frozen_addon_plans_only_against_the_floor_pool(self):
+    def test_frozen_addon_plans_against_the_hosts_own_era_pool(self):
         apt = (OFFLINE / 'apt-local.sh').read_text()
         frozen = apt[apt.index('if [[ "$no_upgrades" == true'):apt.index('printf \'deb [trusted=yes')]
         self.assertIn('apt-floor', frozen)
         self.assertIn('repo=apt-floor', frozen)
         self.assertIn('repo=apt', frozen)
+        self.assertIn("host_core=$(dpkg-query -W -f '${Version}' libc6", frozen)
+        self.assertIn('$1 == "libc6"', frozen)
+        self.assertNotIn('--allow-downgrades', frozen)
 
 
 if __name__ == '__main__':

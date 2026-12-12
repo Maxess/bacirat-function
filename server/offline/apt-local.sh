@@ -18,11 +18,19 @@ done
 work=$(mktemp -d "$bundle/apt-state.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/empty" "$work/lists/partial" "$work/archives/partial"
-# The add-on's frozen plan resolves against the reviewed floor pool (the oldest
-# supported live install's own era), never the current one: a base package must
-# not move and a floor host must never be asked for upgrades it cannot take.
-if [[ "$no_upgrades" == true && -s "$bundle/apt-floor/Packages" ]]; then
-    repo=apt-floor
+# The add-on's frozen plan resolves against the pool that matches the host's own
+# era - the reviewed floor pool for the oldest supported live install, the current
+# one for a host already on today's base - and never allows an upgrade: a base
+# package must not move and a host must never be asked for candidates its era
+# cannot take.
+if [[ "$no_upgrades" == true && -s "$bundle/apt-floor/ubuntu-package-lock.tsv" ]]; then
+    host_core=$(dpkg-query -W -f '${Version}' libc6 2>/dev/null || echo 0)
+    floor_core=$(awk -F '\t' '$1 == "libc6" { print $3 }' "$bundle/apt-floor/ubuntu-package-lock.tsv")
+    if [[ -n "$floor_core" ]] && ! dpkg --compare-versions "$host_core" ge "$floor_core"; then
+        repo=apt-floor
+    else
+        repo=apt
+    fi
 else
     repo=apt
 fi
