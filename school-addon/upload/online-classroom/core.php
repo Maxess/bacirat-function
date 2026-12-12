@@ -92,7 +92,8 @@ function cl_config(): array
         || !preg_match('/^[A-Za-z0-9_-]{32,128}$/D', (string)($cfg['api_secret'] ?? ''))) {
         throw new ClassroomError(503, 'شناسه و کلیدهای رسانه در تنظیمات کلاس معتبر نیستند.');
     }
-    $cfg['max_participants'] = max(4, min(60, (int)($cfg['max_participants'] ?? 4)));
+    // 220 leaves room for a 200-participant assembly plus staff; the pilot default stays small.
+    $cfg['max_participants'] = max(4, min(220, (int)($cfg['max_participants'] ?? 4)));
     return $cfg;
 }
 

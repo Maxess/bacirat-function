@@ -347,6 +347,10 @@
             || ((flags & headPage) && rev === current.rev && board.missingPreview?.())
             || (ahead && !head.every((n,i) => n === old?.head[i]))) {
             // Never apply a peer's state. Only wake the authorized HTTPS reader.
+            // Authority and page hints keep the fast read; plain committed ink waits for
+            // the coarser floor below, because a whole class follows every ink hint.
+            if ((flags & headAccess) || ((flags & headLaser) && !board.hasFastLaser?.(person.identity))
+                || ((flags & headPage) && rev === current.rev && board.missingPreview?.())) link.headFast = true;
             link.headWakeAt = Math.min(link.headWakeAt ?? Infinity,now+20);
         }
         link.headSeen = {sid,seq,head:flags & headAccess ? [] : head,at:now};
@@ -370,6 +374,7 @@
         // An expired data path falls back immediately, not at the old recovery timer.
         link.headSeen = null;
         link.headWakeAt = Infinity;
+        link.headFast = false;
         schedulePoll();
     }
 
@@ -1028,6 +1033,7 @@
             active.speakers = [];
             active.headSeen = null;
             active.headWakeAt = Infinity;
+            active.headFast = false;
             stopCamera(active); stopScreen(active);
         }
         admitted = false; inkAt = inkWakeAt = aimAt = checkpointAt = Infinity; inkRetryAt = 0;
@@ -1348,7 +1354,7 @@
         // Keep the pointer visible while it fades, without continuing fast polling for an old snapshot.
         const freshLaser = !board.hasFastLaser?.(view.laser?.by)
             && (view.laser?.points?.at(-1)?.[2] ?? 0) - (inkRead - requestedAt) > 1200;
-        inkAt = inkRead + (view.more ? 85 : (view.moving || view.viewMoving || freshLaser ? 280 : 850)) + Math.random()*(view.more ? 35 : 140);
+        inkAt = inkRead + (view.more ? 85 : (view.moving || view.viewMoving || freshLaser ? 280 : 1600)) + Math.random()*(view.more ? 35 : 140);
     }
     async function poll(boardOnly) {
         if (polling || stopped || permanent || (connecting && !active)) return; // Don't contend with our own open/ticket.
@@ -1361,7 +1367,7 @@
         try {
             // Hints arriving during this read can schedule a follow-up, still rate limited below.
             inkWakeAt = Infinity;
-            if (active) active.headWakeAt = Infinity;
+            if (active) { active.headWakeAt = Infinity; active.headFast = false; }
             const position = {...board.position(), compact:true, wire:boardWire, boardNotice:true, pageWire:1,
                 checkpoint:requestedAt >= checkpointAt || undefined};
             if (boardOnly) {
@@ -1492,7 +1498,7 @@
                 // while keeping a small spread to avoid synchronized requests from a whole class.
                 const interval = pending ? 760 : lobbyWait && state.phase === 'starting' ? 800
                     : lobbyWait && state.phase === 'live' ? 1100
-                    : lobbyWait ? 2200 : quick ? 1900 : hasAccess() ? 3500 : (document.hidden || (!staff && !wanted)) ? 12000 : 4200;
+                    : lobbyWait ? 2200 : quick ? 1900 : hasAccess() ? 4200 : (document.hidden || (!staff && !wanted)) ? 9600 : 4200;
                 const jitter = pending ? 190 : lobbyActive ? 180 : lobbyWait ? 250 : quick ? 270 : 900;
                 statusAt = wanted && !active && !connecting && retryAt > now ? Math.max(now+60,retryAt) : now + interval + Math.random()*jitter;
                 // First recovery is intentionally quick; repeated failures back off even
@@ -1508,7 +1514,10 @@
         const now = performance.now();
         const heartbeat = Math.max(statusRetryAt-now, needsRefresh ? 30 : Math.max(0,statusAt-now));
         const requested = Math.min(boardRecoveryAt(), inkWakeAt, Math.max(aimAt,inkRead+260),
-            Math.max(active?.headWakeAt ?? Infinity,inkRead+260));
+            // Hint-driven committed-ink reads stay coarser than the laser/aim and authority
+            // paths: the lossy pen cues already carry live stroke motion, and a whole class
+            // polls on this floor.
+            Math.max(active?.headWakeAt ?? Infinity,inkRead+(active?.headFast ? 260 : 700)));
         const read = !document.hidden && hasAccess() ? Math.max(0,requested-now,inkRetryAt-now) : Infinity;
         // One reader per tab, so a late ink response cannot undo a newer page or admission state.
         const quick = !needsRefresh && read + 100 < heartbeat;

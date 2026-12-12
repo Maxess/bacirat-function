@@ -81,10 +81,19 @@ class CutRepairTest(unittest.TestCase):
         def verdict(pack, http_fix, tamper=None):
             with tempfile.TemporaryDirectory() as temp:
                 base = Path(temp) / '0.4.23'
-                with ZipFile(ROOT / 'artifacts' / f'baci-classroom-recorder-v0.4.23{pack}.zip') as archive:
-                    for name in archive.namelist():
-                        (base / name).parent.mkdir(parents=True, exist_ok=True)
-                        (base / name).write_bytes(archive.read(name))
+                # What a school can have installed: r3 as shipped, or the as-shipped r4 (r3
+                # plus its own reviewed scheduler, frozen beside the pack). The fresh r4 bundle
+                # folds in both cut fixes and is deliberately refused: it needs no repair.
+                with ZipFile(ROOT / 'artifacts' / 'baci-classroom-recorder-v0.4.23-r3.zip') as archive:
+                    files = {name: archive.read(name) for name in archive.namelist()}
+                if pack == '-r4':
+                    files['recording.py'] = (ROOT / 'artifacts/candidates/cut-r3/recording-0.4.23-r4-as-shipped.py').read_bytes()
+                elif pack == '-fresh':
+                    with ZipFile(ROOT / 'artifacts' / 'baci-classroom-recorder-v0.4.23-r4.zip') as archive:
+                        files = {name: archive.read(name) for name in archive.namelist()}
+                for name, raw in files.items():
+                    (base / name).parent.mkdir(parents=True, exist_ok=True)
+                    (base / name).write_bytes(raw)
                 if http_fix:
                     (base / 'transport.py').write_bytes((ROOT / 'server/recorder/transport.py').read_bytes())
                 if tamper:
@@ -108,6 +117,8 @@ class CutRepairTest(unittest.TestCase):
                               f'{pack} with http_fix={http_fix} must be recognised')
         self.assertEqual(verdict('-r4', True, 'archive.py'), ['archive.py'],
                          'a modified installed module must be refused')
+        self.assertIsNone(verdict('-fresh', False),
+                          'the fresh bundle already carries both cut fixes and needs no repair')
 
     def test_a_tampered_pack_is_refused_before_anything_runs(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -156,20 +167,18 @@ class CutRepairTest(unittest.TestCase):
         repair = (ROOT / 'server' / 'recorder' / 'repair-cut-v0.4.23-r3.py').read_text(encoding='utf-8')
         self.assertIn("'A cut repair or a custom drop-in already exists. Do not apply again.'", repair)
 
-    def test_the_stock_baselines_are_the_two_shipped_releases(self):
+    def test_the_stock_baselines_are_the_reviewed_installs(self):
         import hashlib
         cut = self.cut
         stock = ZipFile(STOCK)
         self.assertTrue(hashlib.sha256(stock.read('capture.py')).hexdigest().startswith(cut.STOCK_CAPTURE))
-        for name in ('-r3', '-r4'):
-            with ZipFile(ROOT / 'artifacts' / f'baci-classroom-recorder-v0.4.23{name}.zip') as archive:
-                digest = hashlib.sha256(archive.read('recording.py')).hexdigest()
-            self.assertTrue(any(digest.startswith(v) for v in cut.STOCK_RECORDING.values()),
-                            f'{name} recording.py is not among the reviewed baselines')
-        # capture.py is identical in all three packs, so one constant covers every install.
-        for name in ('-r3', '-r4'):
-            with ZipFile(ROOT / 'artifacts' / f'baci-classroom-recorder-v0.4.23{name}.zip') as archive:
-                self.assertEqual(hashlib.sha256(archive.read('capture.py')).hexdigest(), hashlib.sha256(stock.read('capture.py')).hexdigest())
+        with ZipFile(ROOT / 'artifacts' / 'baci-classroom-recorder-v0.4.23-r3.zip') as archive:
+            self.assertTrue(hashlib.sha256(archive.read('recording.py')).hexdigest().startswith(cut.STOCK_RECORDING['r3']))
+            # capture.py is identical in the stock packs, so one constant covers every install.
+            self.assertEqual(hashlib.sha256(archive.read('capture.py')).hexdigest(), hashlib.sha256(stock.read('capture.py')).hexdigest())
+        # The as-shipped r4 a school can be running is r3 plus its own reviewed scheduler.
+        as_shipped = (ROOT / 'artifacts/candidates/cut-r3/recording-0.4.23-r4-as-shipped.py').read_bytes()
+        self.assertTrue(hashlib.sha256(as_shipped).hexdigest().startswith(cut.STOCK_RECORDING['r4']))
 
 
 if __name__ == '__main__':

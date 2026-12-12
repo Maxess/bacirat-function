@@ -25,14 +25,18 @@ cl_json_reply(static function (): array {
     $class = cl_classes($s->db, $year)[cl_id($body['class'] ?? null)] ?? throw new ClassroomError(403, 'این کلاس برای حساب تو در دسترس نیست.');
     if ($action === 'book-import') return cl_book_import($s,$cfg,$class,$actor,$body);
     $rpc = static fn(string $method, string $room, array $data): array => cl_rpc($cfg, $room, $method, $data);
-    return cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload) {
+    // One media sample may be fetched before the class lock: the critical section every status
+    // poll shares then never waits on SFU latency. Only status consumes the snapshot; board-sync
+    // would just stall the sampling cadence and ticket keeps the inline fallback.
+    $presence = $action === 'status' ? cl_prime_presence($s, $class, $rpc, time()) : null;
+    return cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload, $presence) {
         $now = time();
         $lesson = cl_active($s, $class['id']);
         $expiredTest = $lesson && cl_is_friday_test($lesson) && cl_lesson_expired($cfg, $lesson, $now);
         if (!cl_access_class($s->db, $class, $actor, cl_friday_window($cfg, $now) !== null)) {
             // A teacher in a demo-only class can trigger retirement at midnight, but never read or rejoin it.
             if ($action === 'status' && $expiredTest && cl_is_staff($actor) && cl_match_transport($lesson, $body)) {
-                try { cl_reconcile($s, $cfg, $class, $lesson, $now, $rpc); }
+                try { cl_reconcile($s, $cfg, $class, $lesson, $now, $rpc, $presence); }
                 catch (ClassroomError $error) { error_log('School classroom: expired demo close not confirmed'); }
             }
             throw new ClassroomError(403, 'این کلاس برای حساب تو در دسترس نیست.');
@@ -55,7 +59,7 @@ cl_json_reply(static function (): array {
             $allowedRole = $lesson['year'] === $class['year'] && cl_can_lesson($lesson, $actor);
             if ($allowedRole && !$expiredTest) $lesson = cl_touch($s, $lesson, $actor, $body, $now);
             $ready = true;
-            try { $lesson = cl_reconcile($s, $cfg, $class, $lesson, $now, $rpc); }
+            try { $lesson = cl_reconcile($s, $cfg, $class, $lesson, $now, $rpc, $presence); }
             catch (ClassroomError $error) {
                 if ($error->status < 500) throw $error;
                 $ready = false; $lesson = cl_active($s, $class['id']);

@@ -67,6 +67,6 @@ sudo bash baci-classroom-vps-offline/install.sh --update-recorder &&
 ### هش بسته‌های اصلی
 
 ```text
-08da383d01c2d96d596e7d0df9e9bc9d751cf5edc8d8d09f020790c8258fa1bc  baci-classroom-recorder-v0.4.23-r4.zip
+a4d8688fb192f03bd213144e30433b2c231acd2c22dbfeaf17d0dbafe50b8e7e  baci-classroom-recorder-v0.4.23-r4.zip
 e984a1c6d9327aee19ad90721775d1865231fd7461068002a6327622fa12a8b1  baci-classroom-site-upgrade-v0.4.27.zip
 ```

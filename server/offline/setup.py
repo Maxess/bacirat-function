@@ -68,12 +68,16 @@ CADDY_ASSET = f'caddy_{CADDY_VERSION}_linux_amd64.tar.gz'
 CHROME_ASSET = BROWSER_TOP + '.zip'
 REC_ASSET = 'baci-classroom-recorder-v0.4.23-r4.zip'
 R3_RECORDING_SHA = 'fe11f7dad4574aeac594cf8d023844d3841de4491b2d933dd865722b01f1f9fa'
+# Reviewed live-capture baselines an installed Recorder can start from before this update:
+# the r3 scheduler, the as-shipped r4 scheduler, and the stock capture.py both shipped with.
+R4_RECORDING_SHA = '14ca45e57ff6a9d78bddfab83f9f0357b57ee2977b8854806edf7fce51eec18e'
+R3_CAPTURE_SHA = '2c9371dd9f6d433d75abece159598054a03504fa477c8cece79d73635b212a38'
 SCHOOL_HTTP_ASSET = 'baci-classroom-recorder-school-http-v0.4.23.py'
 PAYLOAD = {
     media.ASSET: media.SHA256,
     CADDY_ASSET: '5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb',
     CHROME_ASSET: '88817c574c1838a39f88fda0bbd043b4481fd385fb10e92c323e230844d636ce',
-    REC_ASSET: '08da383d01c2d96d596e7d0df9e9bc9d751cf5edc8d8d09f020790c8258fa1bc',
+    REC_ASSET: 'a4d8688fb192f03bd213144e30433b2c231acd2c22dbfeaf17d0dbafe50b8e7e',
     SCHOOL_HTTP_ASSET: '72550ec6cb374a0e86e618e65b84a455fbeb506a7b8cafdf4c5c8e6736c953c4',
 }
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C', 'HOME': '/root'}
@@ -817,20 +821,24 @@ def recorder_update_unit(config, pack):
 
 
 def update_recorder(config, *, check):
-    """Replace only the reviewed r3 scheduler, keeping program path and worker identity."""
+    """Replace the two reviewed live-capture modules, keeping program path and worker identity."""
     need(config.get('recorder_bundle', config.get('version')) in ('1.3.3', '1.3.4', VERSION)
          and config.get('profile') in ('full', 'compact'), 'This update requires a managed VPS with the r3 or r4 Recorder installed.')
     verify_payloads()
     with media.locked_config(not check):
-        path = REC_PROGRAM / 'recording.py'
+        modules = ('recording.py', 'capture.py')
+        reviewed = {'recording.py': (R3_RECORDING_SHA, R4_RECORDING_SHA), 'capture.py': (R3_CAPTURE_SHA,)}
         for folder in (REC, REC_PROGRAM, SYSTEMD):
             managed(folder, stat.S_ISDIR)
         with ZipFile(HERE / 'payload' / REC_ASSET) as pack:
-            wanted = pack.read(path.name).decode()
+            wanted = {name: pack.read(name).decode() for name in modules}
             recorder_update_unit(config, pack)
-        before, file_info = media.read_pilot_file(path, private=False)
-        need(before == wanted or hashlib.sha256(before.encode()).hexdigest() == R3_RECORDING_SHA,
-             'Scheduler differs from the reviewed r3/r4 file; nothing was overwritten.')
+        before, files = {}, {}
+        for name in modules:
+            before[name], files[name] = media.read_pilot_file(REC_PROGRAM / name, private=False)
+        need(all(before[name] == wanted[name] or hashlib.sha256(before[name].encode()).hexdigest() in reviewed[name]
+                 for name in modules),
+             'Recorder module set differs from the reviewed r3/r4 files; nothing was overwritten.')
         keys = json_file(PAIR)
         identity = json_file(SPOOL / 'worker.json')['id']
         need(isinstance(identity, str) and re.fullmatch(r'[a-f0-9]{32}', identity)
@@ -844,21 +852,27 @@ def update_recorder(config, *, check):
         if check or before == wanted:
             print(f'recorder_update={"preflight_ok" if check else "ok"} changed=no restarted=no')
             return
-        backup = REC_PROGRAM / (path.name + '.before-r4-' + secrets.token_hex(6) + '.bak')
-        write(backup, before, 0o600)
-        media.replace_pilot_config(path, before, wanted, file_info, private=False)
+        pending = [name for name in modules if before[name] != wanted[name]]
+        backups = {}
+        for name in pending:
+            backups[name] = REC_PROGRAM / (name + '.before-r4-' + secrets.token_hex(6) + '.bak')
+            write(backups[name], before[name], 0o600)
+        for name in pending:
+            media.replace_pilot_config(REC_PROGRAM / name, before[name], wanted[name], files[name], private=False)
         try:
             run('systemctl', 'restart', RECORDER, timeout=80, label='Recorder restart')
             wait_ready(lambda: program_checks(config), 15, 'Recorder readiness not confirmed after restart.')
         except (Refused, OSError, ValueError, KeyboardInterrupt):
             try:
-                media.replace_pilot_config(path, wanted, before, file_info, private=False)
+                for name in reversed(pending):
+                    media.replace_pilot_config(REC_PROGRAM / name, wanted[name], before[name], files[name], private=False)
                 run('systemctl', 'restart', RECORDER, timeout=80, label='Recorder recovery')
                 wait_ready(lambda: program_checks(config), 15, 'Previous Recorder did not become ready.')
             except (Refused, OSError, ValueError):
-                raise Refused(f'Recorder recovery could not be verified; keep private backup {backup}.') from None
+                raise Refused('Recorder recovery could not be verified; keep private backup '
+                              + ', '.join(str(backups[name]) for name in pending) + '.') from None
             raise Refused('Recorder update failed; previous scheduler and service restored.') from None
-        print(f'recorder_update=ok changed=yes restarted=yes backup={backup}')
+        print('recorder_update=ok changed=yes restarted=yes backup=' + ','.join(str(backups[name]) for name in pending))
 
 
 def addition_preflight(config, requested, worker):

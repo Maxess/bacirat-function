@@ -1085,7 +1085,7 @@ test('malformed, untrusted, old and reliable heads cannot create a fast poll or 
     f.srv.boardNotice=false; f.srv.write=true;
     await f.advance(300);
     assert.equal(f.boards.at(-1)[0].write,true,'a change hint prompts an authorized grant check');
-    await f.advance(1200);
+    await f.advance(2100); // the writer fallback read keeps the coalesced quiet cadence
     assert.ok(readCount(f)>=before+2);
 });
 
@@ -1102,7 +1102,7 @@ test('late page pixels wake HTTPS at the same page and ink head; a lost hint doe
         f.srv.preview=paper;
         if (!drop) rxHead(f,2,{ink:13,flags:4});
         assert.equal(f.boards.at(-1)[0].preview,null,'a data hint contains no pixels or new authority');
-        await f.advance(drop?1050:325);
+        await f.advance(drop?1800:325);
         assert.equal(readCount(f),before+1);
         const [board]=f.boards.at(-1);
         assert.deepEqual([board.rev,board.head,board.preview],[1,13,paper]);
@@ -1125,7 +1125,7 @@ test('legacy, unfocused, multi-writer and unavailable data paths do not rely on 
         if (mode==='sfu-revoked') { rxHead(f,1); f.change('teacher-1',listener); }
         else if (mode!=='old-teacher') rxHead(f,1);
         const before=readCount(f);
-        await f.advance(1150);
+        await f.advance(1900); // hint-free fallback reads coalesce to the quiet cadence
         assert.ok(readCount(f)>before,mode);
         f.visibility(true);
         const boardBefore=f.requests.filter(r=>r.action==='board-sync').length;

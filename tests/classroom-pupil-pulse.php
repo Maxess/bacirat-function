@@ -62,5 +62,20 @@ $observed = ['student-1'=>$pSid];
 $sampled = cl_observe($stored, $observed, [], $now+6, $now+6);
 must(($sampled['active_seconds'] ?? 0) === 0, 'no active time is credited without a supervisor');
 
+// 6) Pulse writes are coalesced per actor: beats inside the window do not rewrite the blob,
+//    but a SID or board-wire capability change is written at once.
+$beat = cl_touch($s, $stored, $student, $bind($stored, $pSid), $now + 1);
+must(($s->get('lesson','L')['pulses']['student-1']['at'] ?? 0) === $now, 'a beat inside the write window is coalesced');
+$beat = cl_touch($s, $beat, $student, $bind($beat, $pSid) + ['wire'=>1], $now + 2);
+must(($s->get('lesson','L')['pulses']['student-1']['at'] ?? 0) === $now + 2
+    && ($s->get('lesson','L')['pulses']['student-1']['board_wire'] ?? false) === true,
+    'a board-wire capability change bypasses the window');
+$beat = cl_touch($s, $beat, $student, $bind($beat, 'PA_' . str_repeat('q',20)), $now + 3);
+must(($s->get('lesson','L')['pulses']['student-1']['at'] ?? 0) === $now + 3
+    && ($s->get('lesson','L')['pulses']['student-1']['sid'] ?? null) === 'PA_' . str_repeat('q',20),
+    'a SID change bypasses the window too');
+$beat = cl_touch($s, $beat, $student, $bind($beat, 'PA_' . str_repeat('q',20)) + ['wire'=>1], $now + 6);
+must(($s->get('lesson','L')['pulses']['student-1']['at'] ?? 0) === $now + 6, 'a stale pulse is rewritten after the window');
+
 echo $fail ? "FAILED $fail\n" : "PASS a pupil pulse survives a teacher outage and keeps the pupil admitted\n";
 exit($fail ? 1 : 0);

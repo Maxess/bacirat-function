@@ -497,9 +497,12 @@ class OfflineSetupTest(unittest.TestCase):
         with ZipFile(ARTIFACTS / setup.REC_ASSET) as candidate, \
                 ZipFile(ARTIFACTS / 'baci-classroom-recorder-v0.4.23-r3.zip') as published:
             self.assertCountEqual(candidate.namelist(), published.namelist())
-            self.assertEqual([n for n in candidate.namelist() if candidate.read(n) != published.read(n)], ['recording.py'])
+            self.assertEqual(sorted(n for n in candidate.namelist() if candidate.read(n) != published.read(n)),
+                             ['capture.py', 'recording.py'])
             self.assertEqual(sha256(published.read('recording.py')).hexdigest(), setup.R3_RECORDING_SHA)
+            self.assertEqual(sha256(published.read('capture.py')).hexdigest(), setup.R3_CAPTURE_SHA)
             self.assertEqual(candidate.read('recording.py'), (ROOT / 'server/recorder/recording.py').read_bytes())
+            self.assertEqual(candidate.read('capture.py'), (ROOT / 'server/recorder/capture.py').read_bytes())
         with ZipFile(ARTIFACTS / build.SITE) as site:
             self.assertCountEqual(site.namelist(), ['baci-plugin-manager-update-v0.1.36.zip',
                 'school-classroom-plugin-v0.4.29.zip', 'START-HERE-fa.txt', 'SHA256SUMS.txt'])
@@ -528,11 +531,13 @@ class OfflineSetupTest(unittest.TestCase):
             pack = ARTIFACTS/setup.REC_ASSET
             (top/'payload'/setup.REC_ASSET).write_bytes(pack.read_bytes())
             with ZipFile(ARTIFACTS/'baci-classroom-recorder-v0.4.23-r3.zip') as old:
-                before = old.read('recording.py')
+                before = {name: old.read(name) for name in ('recording.py', 'capture.py')}
                 (program/'transport.py').write_bytes(old.read('transport.py'))
-            path = program/'recording.py'
-            path.write_bytes(before)
-            path.chmod(0o644)
+            for name, raw in before.items():
+                module = program / name
+                module.write_bytes(raw)
+                module.chmod(0o644)
+            recording = program/'recording.py'
             site, secret, identity = 'https://fixture.example.test/campus', 'a'*64, 'b'*32
             pair, config_path, credential = (top/n for n in ('pair','config','credential'))
             for file, data in ((pair,{'site':site,'recording_secret':secret}),
@@ -547,25 +552,27 @@ class OfflineSetupTest(unittest.TestCase):
                     patch.object(setup.media, 'locked_config', return_value=nullcontext()), \
                     patch.object(setup.media.os, 'fchown'), patch.object(setup, 'recorder_update_unit'), \
                     patch.object(setup, 'recorder_idle') as idle, patch.object(setup, 'run') as command, patch.object(setup, 'wait_ready'):
-                path.write_bytes(before + b'# custom\n')
+                recording.write_bytes(before['recording.py'] + b'# custom\n')
                 with self.assertRaisesRegex(setup.Refused, 'differs'):
                     setup.update_recorder(cfg, check=False)
-                self.assertEqual(path.read_bytes(), before + b'# custom\n')
+                self.assertEqual(recording.read_bytes(), before['recording.py'] + b'# custom\n')
                 idle.assert_not_called()
-                path.write_bytes(before)
+                recording.write_bytes(before['recording.py'])
                 setup.update_recorder(cfg, check=True)
                 command.assert_not_called()
                 self.assertEqual(list(program.glob('*.bak')), [])
                 command.side_effect = [setup.Refused('fixture restart error'), None]
                 with self.assertRaisesRegex(setup.Refused, 'restored'):
                     setup.update_recorder(cfg, check=False)
-                self.assertEqual(path.read_bytes(), before)
+                for name, raw in before.items():
+                    self.assertEqual((program/name).read_bytes(), raw, f'{name} restored on a failed restart')
                 self.assertTrue(all(c.args == ('systemctl','restart',setup.RECORDER) for c in command.call_args_list))
-                self.assertEqual(len(list(program.glob('*.bak'))), 1)
+                self.assertEqual(len(list(program.glob('*.bak'))), 2)
                 command.side_effect = None
                 command.reset_mock()
                 setup.update_recorder(cfg, check=False)
-                self.assertNotEqual(path.read_bytes(), before)
+                self.assertNotEqual(recording.read_bytes(), before['recording.py'])
+                self.assertNotEqual((program/'capture.py').read_bytes(), before['capture.py'])
                 self.assertEqual(command.call_count, 1)
                 setup.update_recorder(cfg, check=False)
                 self.assertEqual(command.call_count, 1, 'already updated, no extra restart')

@@ -347,7 +347,9 @@ class SchedulingTest(unittest.IsolatedAsyncioTestCase):
         worker = DeferredRunner(school,self.root,None,None,None)
         worker.wanted = {A}
         await worker.capture(A)
-        self.assertEqual(calls,[('fault',A,{'reason':'capture'})])
+        # Poll-first scheduling asks the plan before touching an interrupted source. Its purge
+        # supersedes the partial session: capture never restarts over it and blames no stage.
+        self.assertEqual(calls,[('poll',A,{'running':None})])
         await worker.maintain([A])
         self.assertFalse(path.exists())
         old = self.fixture(B)

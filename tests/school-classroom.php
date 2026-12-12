@@ -43,6 +43,19 @@ $tracks = $updates = $broken = [];
 $codec = fn($value) => cl_camera_codec(['enabled_codecs'=>$value]);
 check(!$codec([['mime'=>'audio/opus']]) && $codec([['mime'=>'video/VP8']]) === 'vp8' && $codec([['mime'=>'video/h264']]) === 'h264','actual room capability');
 
+// The room ceiling must admit a 200-participant assembly plus staff while the pilot default stays small.
+$_SERVER['HTTPS'] = 'on';
+$_SERVER['HTTP_HOST'] = 'school.example.test';
+$capacity = static fn(): int => cl_config()['max_participants'];
+$capCfg = ['enabled'=>true, 'site_origin'=>'https://school.example.test', 'signal_url'=>'wss://media.example.test',
+    'room_prefix'=>'test-' . str_repeat('a',20), 'api_key'=>str_repeat('x',24), 'api_secret'=>str_repeat('y',64)];
+foreach ([4=>4, 24=>24, 200=>200, 220=>220, 221=>220, 5000=>220, 0=>4, -5=>4] as $wanted=>$bounded) {
+    $GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['store'=>'mtg_plug_store_' . str_repeat('a',32),
+        'config'=>$capCfg + ['max_participants'=>$wanted]];
+    check($capacity() === $bounded, "room ceiling bounded: $wanted -> $bounded");
+}
+unset($GLOBALS['MTAG_PLUGIN_CONTEXT']);
+
 $peer = static function ($id) use (&$permissions,&$sfuSids,&$tracks,&$broken): array {
     $wire = [];
     foreach ($permissions[$id] as $key=>$value) {

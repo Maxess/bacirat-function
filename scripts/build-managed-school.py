@@ -45,7 +45,12 @@ R1_SHA = '07d51104f5fa7bbfd90d6329931fa0e9d03967b9c8fc617c8fe08f10b4d38cfd'
 R3_RECORDER = f'baci-classroom-recorder-v{RECORDER_VERSION}-r3.zip'
 R3_RECORDER_SHA = '7f5863dd842fbcc3298d0605aa745b517a7e0298baae0c471215ab4df407cd26'
 FRESH_RECORDER = f'baci-classroom-recorder-v{RECORDER_VERSION}-r4.zip'
-FRESH_RECORDER_SHA = '08da383d01c2d96d596e7d0df9e9bc9d751cf5edc8d8d09f020790c8258fa1bc'
+FRESH_RECORDER_SHA = 'a4d8688fb192f03bd213144e30433b2c231acd2c22dbfeaf17d0dbafe50b8e7e'
+# The as-shipped r4 scheduler (r3 plus the reviewed poll-first fixes) is frozen beside the cut
+# repair: it is the r4 baseline a school can have installed, and the repair pack must stay
+# byte-identical while the fresh r4 bundle folds in both cut fixes and needs no repair.
+R4_RECORDING_BASELINE = 'candidates/cut-r3/recording-0.4.23-r4-as-shipped.py'
+R4_RECORDING_BASELINE_SHA = '14ca45e57ff6a9d78bddfab83f9f0357b57ee2977b8854806edf7fce51eec18e'
 SPOOL_CANDIDATE = f'baci-classroom-recorder-v{RECORDER_VERSION}-r5-candidate.zip'
 # The 7:30 part-boundary repair: the two live-capture modules, bound over the installed release.
 CUT_REPAIR = f'baci-classroom-recorder-cut-v{RECORDER_VERSION}-r3.zip'
@@ -160,7 +165,7 @@ def plugin_entries(pdf_archive):
             {'key': 'signal_url', 'type': 'wss', 'label': 'آدرس رسانه (wss://)'},
             {'key': 'api_key', 'type': 'token', 'label': 'شناسهٔ رسانه (API Key)', 'min': 12, 'max': 64},
             {'key': 'api_secret', 'type': 'secret', 'label': 'کلید خصوصی رسانه (API Secret)', 'min': 32, 'max': 128},
-            {'key': 'max_participants', 'type': 'integer', 'min': 4, 'max': 60, 'default': 4, 'label': 'سقف اتصال هر اتاق، شامل دبیر/مسئول (پایلوت: ۴)'},
+            {'key': 'max_participants', 'type': 'integer', 'min': 4, 'max': 220, 'default': 4, 'label': 'سقف اتصال هر اتاق، شامل دبیر/مسئول (پیش‌فرض: ۴؛ تا ۲۲۰ برای گردهمایی ۲۰۰ کاربری)'},
             {'key': 'screen_share', 'type': 'switch', 'label': 'اشتراک سبک صفحه (بدون صدای سیستم)'},
             {'key': 'student_screen_share', 'type': 'switch', 'label': 'اشتراک صفحهٔ دانش‌آموز (با اجازهٔ موردی دبیر؛ نیازمند اشتراک صفحه)'},
             {'key': 'camera_share', 'type': 'switch', 'label': 'وبکم کم‌مصرف (تصویر مربع، با اجازهٔ دبیر)'},
@@ -301,10 +306,15 @@ def recorder_release(output_dir, native_build):
 
 
 def recorder_fresh(output_dir):
-    """Keep the reviewed r3 renderer, media receiver and HTTP client unchanged."""
+    """Keep the reviewed r3 renderer, media receiver and HTTP client unchanged.
+
+    The two live-capture modules travel together: the fresh bundle folds in the reviewed 7:30
+    cut fixes from both capture.py and recording.py, so a fresh install needs no cut repair.
+    """
     with ZipFile(BytesIO(verified_release(R3_RECORDER, R3_RECORDER_SHA))) as r3:
         files = {name: r3.read(name) for name in r3.namelist()}
     files['recording.py'] = (RECORDER_SRC / 'recording.py').read_bytes()
+    files['capture.py'] = (RECORDER_SRC / 'capture.py').read_bytes()
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / FRESH_RECORDER
     write_zip(path, files)
@@ -315,13 +325,17 @@ def recorder_fresh(output_dir):
 def cut_repair(output_dir):
     """Build the reviewed cut repair: two modules plus the pinned maintenance guards.
 
-    One inventory per baseline a school can be running, because r3 and r4 differ from the stock
-    zip in seven reviewed files; a single stock inventory would refuse every real install.
+    One inventory per baseline a school can be running: r3, and the as-shipped r4 (r3 plus its
+    reviewed poll-first scheduler, frozen beside this pack). The fresh r4 bundle folds in both
+    cut fixes and is deliberately not a repair baseline - a fresh install needs no repair. A
+    single stock inventory would refuse every real install, so each baseline is pinned here.
     """
-    inventories = {}
-    for baseline, archive in (('r3', R3_RECORDER), ('r4', FRESH_RECORDER)):
-        with ZipFile(BytesIO(verified_release(archive, R3_RECORDER_SHA if baseline == 'r3' else FRESH_RECORDER_SHA))) as pack:
-            inventories[baseline] = {name: hashlib.sha256(pack.read(name)).hexdigest() for name in pack.namelist()}
+    with ZipFile(BytesIO(verified_release(R3_RECORDER, R3_RECORDER_SHA))) as r3:
+        shared = {name: hashlib.sha256(r3.read(name)).hexdigest() for name in r3.namelist()}
+    recording = (ARTIFACTS / R4_RECORDING_BASELINE).read_bytes()
+    if hashlib.sha256(recording).hexdigest() != R4_RECORDING_BASELINE_SHA:
+        raise ValueError('Expected the unchanged as-shipped r4 scheduler baseline')
+    inventories = {'r3': shared, 'r4': shared | {'recording.py': R4_RECORDING_BASELINE_SHA}}
     maintenance = (RECORDER_SRC / f'upgrade-v{RECORDER_VERSION}.py').read_bytes()
     if hashlib.sha256(maintenance).hexdigest() != MAINTENANCE_SHA:
         raise ValueError('Cut repair requires the already-reviewed 0.4.23 maintenance guards')

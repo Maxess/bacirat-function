@@ -47,7 +47,7 @@ def bench(work, files):
 
 def main():
     base = ROOT/'artifacts'/'baci-classroom-recorder-v0.4.23-r4.zip'
-    assert sha256(base.read_bytes()).hexdigest() == '08da383d01c2d96d596e7d0df9e9bc9d751cf5edc8d8d09f020790c8258fa1bc'
+    assert sha256(base.read_bytes()).hexdigest() == 'a4d8688fb192f03bd213144e30433b2c231acd2c22dbfeaf17d0dbafe50b8e7e'
     count = int(sys.argv[1])
     if count not in (18,256):
         raise ValueError('only bounded synthetic inventory workloads are supported')

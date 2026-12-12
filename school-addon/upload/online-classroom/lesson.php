@@ -11,6 +11,7 @@ const CL_SAMPLE_TTL = 11;
 const CL_SAMPLE_INTERVAL = 3;
 const CL_START_SAMPLE_INTERVAL = 1;
 const CL_PULSE_TTL = 12;
+const CL_PULSE_WRITE = 3;
 const CL_START_SECONDS = 32;
 const CL_MAX_LESSON_SECONDS = 7200;
 const CL_REPEAT_PREFIX = 'repeat-';
@@ -191,7 +192,16 @@ function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, 
     if (cl_match_transport($lesson, $input) && cl_sid($sid) && in_array($lesson['phase'], ['starting','live','waiting-teacher'], true)) {
         $id = $actor['identity'];
         $existing = $lesson['pulses'][$id] ?? null;
-        if (!$existing || $existing['at'] < $now || $existing['sid'] !== $sid) {
+        $flags = cl_board_wire($input)
+            ? ['board_wire'=>true] + (cl_is_staff($actor) && ($input['boardNotice'] ?? null) === true ? ['board_notice'=>true] : [])
+            : [];
+        // Pulse writes are coalesced per actor: at most one lesson-blob write per CL_PULSE_WRITE
+        // seconds, unless the transport SID or the board-wire capability flags change - those
+        // must be visible to the next board-sync at once. Worst staleness stays far inside
+        // CL_PULSE_TTL, so admission and supervision never notice.
+        if (!$existing || $existing['sid'] !== $sid || $existing['at'] <= $now - CL_PULSE_WRITE
+            || (bool)($existing['board_wire'] ?? false) !== (bool)($flags['board_wire'] ?? false)
+            || (bool)($existing['board_notice'] ?? false) !== (bool)($flags['board_notice'] ?? false)) {
             if ($existing && ($existing['at'] < $now - CL_PULSE_TTL || $existing['sid'] !== $sid)) {
                 unset($lesson['pulses'][$id], $lesson['staff'][$id], $lesson['seen'][$id]);
             }
@@ -202,8 +212,7 @@ function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, 
             // cl_observe only ever counts staff it has verified itself. Dropping it while the teacher
             // was away meant cl_entered stopped matching, admission read false, and the pupil's page
             // went back to "connecting to the class" - the exact symptom of a teacher link drop.
-            $lesson['pulses'][$id] = ['sid'=>$sid, 'at'=>$now] + (cl_board_wire($input)
-                ? ['board_wire'=>true] + (cl_is_staff($actor) && ($input['boardNotice'] ?? null) === true ? ['board_notice'=>true] : []) : []);
+            $lesson['pulses'][$id] = ['sid'=>$sid, 'at'=>$now] + $flags;
             if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now) && !cl_is_staff($actor)) {
                 $lesson['outage_since'] ??= $now;
             } elseif (cl_has_staff($lesson, $now)) {
@@ -556,8 +565,53 @@ function cl_retire_transport(ClassroomStore $s, array $cfg, array $lesson, int $
     return $lesson;
 }
 
+/**
+ * Fetch one media sample before the per-class lock is taken, so the short critical section every
+ * polling tab shares never waits on SFU latency. The tiny claim lock stamps last_attempt exactly
+ * like the inline path, which keeps the sampling cadence at one lookup per class per interval
+ * while the fetch itself runs lock-free. Best-effort by design: a busy lock, a changed bell or a
+ * throttled window returns null and cl_reconcile falls back to its inline RPC. Callers that never
+ * consume the snapshot (board-sync) must not prime: the claim alone would stall sampling.
+ */
+function cl_prime_presence(ClassroomStore $s, array $class, callable $rpc, int $now): ?array
+{
+    try {
+        $lesson = cl_active($s, $class['id']);
+        if (!$lesson || $lesson['room'] === null) return null;
+        $id = $lesson['id'];
+        $epoch = cl_epoch($lesson);
+        $claimed = cl_room_lock($s->db, 'presence:class:' . $class['id'], static function () use ($s, $class, $id, $epoch, $now): ?array {
+            $live = cl_active($s, $class['id']);
+            if (!$live || $live['id'] !== $id || cl_epoch($live) !== $epoch) return null;
+            // Mirror the throttle and the sampling preconditions of cl_reconcile so a claim is
+            // never spent on a bell that would not have reached the media server under the lock.
+            $starting = $live['phase'] === 'starting';
+            $interval = $starting && !empty($live['event_received']) ? CL_START_SAMPLE_INTERVAL : CL_SAMPLE_INTERVAL;
+            if ($now - ($live['last_attempt'] ?? 0) < $interval) return null;
+            if ($live['room'] === null || $live['phase'] === 'closing' || $live['phase'] === 'paused') return null;
+            if ($starting ? !array_filter($live['pulses'] ?? [], static fn($pulse, $who) => cl_media_identity($who) && !cl_media_identity($who, true)
+                && $pulse['at'] >= $now - CL_PULSE_TTL, ARRAY_FILTER_USE_BOTH) : empty($live['event_received'])) return null;
+            $live['last_attempt'] = $now;
+            $s->put('lesson', $live['id'], $live);
+            return $live;
+        });
+        if ($claimed === null) return null;
+        $snapshot = ['at'=>$now, 'lesson'=>$id, 'epoch'=>$epoch];
+        try {
+            $peers = [];
+            $observed = cl_room_presence($claimed, $now, $rpc, $peers);
+            return $snapshot + ['observed'=>$observed, 'peers'=>$peers];
+        } catch (ClassroomError $error) {
+            return $snapshot + ['error'=>[$error->status, $error->getMessage()]];
+        }
+    } catch (Throwable $error) {
+        return null; // Priming must never fail a status request; the inline sample remains.
+    }
+}
+
 // Called under the per-class lock. A single sample serves all polling tabs in that room.
-function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesson, int $now, callable $rpc): ?array
+// A snapshot from cl_prime_presence() replaces the inline RPC while it still matches.
+function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesson, int $now, callable $rpc, ?array $presence = null): ?array
 {
     $test = cl_is_friday_test($lesson);
     $valid = $class !== null && $class['year'] === $lesson['year'] && !cl_lesson_expired($cfg, $lesson, $now);
@@ -587,8 +641,13 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
     $starting = $lesson['phase'] === 'starting';
     // A signed, not-yet-admitted start is the only fast path. Steady classes still share one sample per three seconds.
     $interval = $starting && !empty($lesson['event_received']) ? CL_START_SAMPLE_INTERVAL : CL_SAMPLE_INTERVAL;
-    // Don't throttle the first retirement at a bell deadline or an expired startup.
-    if (!$closingNow && !$startTimedOut && $now - ($lesson['last_attempt'] ?? 0) < $interval) {
+    // A sample primed outside the lock applies only to the lesson and transport epoch it was
+    // taken for; anything else falls back to the inline RPC below.
+    $primed = $presence !== null && ($presence['lesson'] ?? null) === $lesson['id']
+        && ($presence['epoch'] ?? null) === cl_epoch($lesson) ? $presence : null;
+    // Don't throttle the first retirement at a bell deadline or an expired startup, and never
+    // throttle away a sample this request already fetched outside the lock.
+    if ($primed === null && !$closingNow && !$startTimedOut && $now - ($lesson['last_attempt'] ?? 0) < $interval) {
         if ($priorPhase !== $lesson['phase']) $s->put('lesson', $lesson['id'], $lesson); // cl_touch already saved the pulse.
         return $lesson;
     }
@@ -602,7 +661,11 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
     if (cl_room_class($cfg, $lesson['room']) !== $lesson['class_id']) throw new LogicException('Invalid owned room record');
     $lesson['last_attempt'] = $now;
     $peers = [];
-    try { $observed = cl_room_presence($lesson, $now, $rpc, $peers); }
+    try {
+        if ($primed !== null && isset($primed['error'])) throw new ClassroomError((int)$primed['error'][0], (string)$primed['error'][1]);
+        if ($primed !== null) [$observed, $peers] = [$primed['observed'], $primed['peers']];
+        else $observed = cl_room_presence($lesson, $now, $rpc, $peers);
+    }
     catch (ClassroomError $error) {
         if ($starting) {
             // Keep the journaled room during a transient first lookup. No one has been admitted yet.
