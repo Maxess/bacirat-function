@@ -120,7 +120,8 @@ test('compact reads update the roster, class grants and page commands on a prese
     const before=f.requests.length;
     f.srv.navigate=true;
     await f.time();
-    assert.deepEqual(f.requests.slice(before).map(r=>r.action), ['board-sync'], 'handoff is received before the next status');
+    assert.deepEqual(f.requests.slice(before).map(r=>r.action), ['status'],
+        'an unhinted handoff lands on the next compact read; status carries the board too');
     assert.ok(!grant.hidden && !grant.disabled && !pen(2).hidden, 'class and individual grants follow the same authority');
     await f.boardSend('board-page',{board:1,doc:null,page:1});
     assert.equal(f.requests.at(-1).action,'board-page');
@@ -1006,7 +1007,7 @@ test('periodic board checkpoints ride existing sync/status while deltas continue
     await f.time(); await f.time();
     await f.advance(11900);
     assert.ok(!f.requests.some(r=>r.checkpoint));
-    await f.advance(1600);
+    await f.advance(4200); // a quiet board rides the status heartbeat past the 12 s snapshot mark
     const req=f.requests.find(r=>r.checkpoint===true);
     assert.ok(req); assert.equal(req.wire,1); assert.equal(req.board,1); assert.equal(req.ink,0);
 });
@@ -1085,7 +1086,7 @@ test('malformed, untrusted, old and reliable heads cannot create a fast poll or 
     f.srv.boardNotice=false; f.srv.write=true;
     await f.advance(300);
     assert.equal(f.boards.at(-1)[0].write,true,'a change hint prompts an authorized grant check');
-    await f.advance(2100); // the writer fallback read keeps the coalesced quiet cadence
+    await f.advance(5300); // the writer fallback rides the coalesced status heartbeat
     assert.ok(readCount(f)>=before+2);
 });
 
@@ -1125,7 +1126,7 @@ test('legacy, unfocused, multi-writer and unavailable data paths do not rely on 
         if (mode==='sfu-revoked') { rxHead(f,1); f.change('teacher-1',listener); }
         else if (mode!=='old-teacher') rxHead(f,1);
         const before=readCount(f);
-        await f.advance(1900); // hint-free fallback reads coalesce to the quiet cadence
+        await f.advance(5300); // hint-free fallback reads ride the coalesced status heartbeat
         assert.ok(readCount(f)>before,mode);
         f.visibility(true);
         const boardBefore=f.requests.filter(r=>r.action==='board-sync').length;

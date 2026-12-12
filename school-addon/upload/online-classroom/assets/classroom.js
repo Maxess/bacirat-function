@@ -366,7 +366,8 @@
             || performance.now()-hint.at >= headTTL || !headOf(view).every((n,i) => n === hint.head[i])) return inkAt;
         // Split idle wake-ups across tabs. A periodic authoritative read is
         // still needed for a missed final hint, handoff or newly granted writer.
-        return Math.max(inkAt, Math.min(inkRead + headRecovery + (active.headJitter ??= Math.random()*180), hint.at + headTTL));
+        const recovery = Math.min(inkRead + headRecovery + (active.headJitter ??= Math.random()*180), hint.at + headTTL);
+        return inkAt === Infinity ? recovery : Math.max(inkAt, recovery);
     }
 
     function forgetBoardHead(link, person) {
@@ -1354,7 +1355,13 @@
         // Keep the pointer visible while it fades, without continuing fast polling for an old snapshot.
         const freshLaser = !board.hasFastLaser?.(view.laser?.by)
             && (view.laser?.points?.at(-1)?.[2] ?? 0) - (inkRead - requestedAt) > 1200;
-        inkAt = inkRead + (view.more ? 85 : (view.moving || view.viewMoving || freshLaser ? 280 : 1600)) + Math.random()*(view.more ? 35 : 140);
+        // A quiet board rides the next status heartbeat: status answers carry result.board too,
+        // so a whole class no longer polls board-sync on an idle floor. Dedicated board reads
+        // stay for activity, a page still waiting for its preview, and the hint/wakeup channels.
+        const busy = view.more || view.moving || view.viewMoving || freshLaser || board.waitingForPreview?.();
+        inkAt = busy
+            ? inkRead + (view.more ? 85 : (view.moving || view.viewMoving || freshLaser ? 280 : 1600)) + Math.random()*(view.more ? 35 : 140)
+            : Infinity;
     }
     async function poll(boardOnly) {
         if (polling || stopped || permanent || (connecting && !active)) return; // Don't contend with our own open/ticket.
