@@ -684,13 +684,17 @@ class ReferencePoolTest(unittest.TestCase):
 
     def test_frozen_addon_plans_against_both_pools_under_the_frozen_pin(self):
         apt = (OFFLINE / 'apt-local.sh').read_text()
-        frozen = apt[apt.index('if [[ "$no_upgrades" == true'):apt.index('export APT_CONFIG')]
-        self.assertIn('apt-floor', frozen)
-        self.assertIn('> "$work/sources.list"', frozen)
-        self.assertIn('>> "$work/sources.list"', frozen)
-        self.assertEqual(frozen.count('file:%s/apt ./'), 2)
-        self.assertIn('file:%s/apt-floor ./', frozen)
-        self.assertNotIn('--allow-downgrades', frozen)
+        self.assertIn('apt-floor', apt)
+        self.assertIn('> "$work/sources.list"', apt)
+        self.assertIn('>> "$work/sources.list"', apt)
+        self.assertEqual(apt.count('file:%s/apt ./'), 2)
+        self.assertIn('file:%s/apt-floor ./', apt)
+        self.assertIn('passes=(current era)', apt)
+        self.assertIn('Pin-Priority: 1002', apt)
+        self.assertIn('Pin-Priority: 1001', apt)
+        self.assertIn('$work/era.pref', apt)
+        self.assertIn('if (!(name in held))', apt)
+        self.assertNotIn('--allow-downgrades', apt)
 
 
 if __name__ == '__main__':

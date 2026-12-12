@@ -69,19 +69,56 @@ if [[ "$no_upgrades" == true ]]; then
     ' > "$work/frozen.pref"
     args=(-o "Dir::Etc::preferences=$work/frozen.pref" --no-upgrade)
 fi
-# Let the *simulation only* describe removals. APT --no-remove can refuse
-# before emitting the Remv lines, which hides the reason on a provider image.
-if ! "${offline[@]}" -q --simulate -o Debug::pkgProblemResolver=true "${args[@]}" install "${goals[@]}" > "$work/plan" 2>&1; then
-    tail -60 "$work/plan" >&2
-    printf 'apt_plan=unresolved (no package install was attempted)\n' >&2
-    exit 1
+# The frozen plan tries the current pool first and then an era-biased fallback
+# over the floor pool. APT never backtracks package versions on its own, so on a
+# hybrid host (the dated base plus today's targeted updates) the preferred
+# candidate for each missing package must already be the one whose exact family
+# matches the installed era. Both passes freeze installed versions: no upgrade,
+# no base movement, and no candidates a host's era cannot take.
+passes=(current)
+if [[ "$no_upgrades" == true && -s "$bundle/apt-floor/Packages" ]]; then
+    cp "$work/frozen.pref" "$work/era.pref"
+    dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\n' | awk -F '\t' '
+        $1 == "installed" {sub(/:amd64$/, "", $2); print $2}
+    ' > "$work/installed.names"
+    awk '
+        NR == FNR { held[$1] = 1; next }
+        /^Package: / { name = $2 }
+        /^Version: / { if (!(name in held)) printf "Package: %s\nPin: version %s\nPin-Priority: 1002\n\n", name, $2 }
+    ' "$work/installed.names" "$bundle/apt-floor/Packages" >> "$work/era.pref"
+    passes=(current era)
 fi
 conflicts='^(Remv |Purg |The following (packages will be DOWNGRADED|held packages will be changed):)'
-if grep -Eq "$conflicts" "$work/plan" || { [[ "$no_upgrades" == true ]] && grep -Eq '^Inst [^ ]+ \[' "$work/plan"; }; then
+plan_ok=false last_rc=0
+for pass in "${passes[@]}"; do
+    if [[ "$pass" == era ]]; then
+        pass_args=(-o "Dir::Etc::preferences=$work/era.pref" --no-upgrade)
+    else
+        pass_args=("${args[@]}")
+    fi
+    # Let the *simulation only* describe removals. APT --no-remove can refuse
+    # before emitting the Remv lines, which hides the reason on a provider image.
+    if "${offline[@]}" -q --simulate -o Debug::pkgProblemResolver=true "${pass_args[@]}" install "${goals[@]}" > "$work/plan" 2>&1; then
+        last_rc=0
+        if ! grep -Eq "$conflicts" "$work/plan" && { [[ "$no_upgrades" != true ]] || ! grep -Eq '^Inst [^ ]+ \[' "$work/plan"; }; then
+            plan_ok=true
+            args=("${pass_args[@]}")
+            break
+        fi
+    else
+        last_rc=$?
+    fi
+done
+if [[ "$plan_ok" != true ]]; then
+    tail -60 "$work/plan" >&2
     grep -E '^(Remv |Purg |Broken |Inst [^ ]+ \[|The following)' "$work/plan" >&2
-    printf '%s\n' 'apt_plan=blocked (no package install was attempted).' \
-        'The bundle cannot be installed with the current Ubuntu package versions without a removal, downgrade, held change or disallowed upgrade.' \
-        'Do not force the resolver. Use a compatible stock Ubuntu image or resolve the specific package versions with your provider.' >&2
+    if (( last_rc != 0 )); then
+        printf 'apt_plan=unresolved (no package install was attempted)\n' >&2
+    else
+        printf '%s\n' 'apt_plan=blocked (no package install was attempted).' \
+            'The bundle cannot be installed with the current Ubuntu package versions without a removal, downgrade, held change or disallowed upgrade.' \
+            'Do not force the resolver. Use a compatible stock Ubuntu image or resolve the specific package versions with your provider.' >&2
+    fi
     exit 1
 fi
 if [[ "$check_only" == true ]]; then
