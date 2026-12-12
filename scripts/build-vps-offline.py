@@ -24,7 +24,7 @@ spec.loader.exec_module(setup)
 
 BUNDLE = 'baci-classroom-vps-offline'
 NAME = f'{BUNDLE}-v{setup.VERSION}-ubuntu24.04-amd64'
-SITE = 'baci-classroom-site-upgrade-v0.4.29.zip'
+SITE = 'baci-classroom-site-upgrade-v0.4.43.zip'
 ARCHIVE = 'https://archive.ubuntu.com/ubuntu/'
 
 
@@ -206,6 +206,7 @@ def main():
         shutil.copyfile(OFFLINE / 'START-HERE-fa.md', bundle / 'START-HERE-fa.md')
         shutil.copyfile(ROOT / 'server/install.py', bundle / 'vps_media.py')
         shutil.copyfile(ROOT / 'server/admission.py', bundle / 'admission.py')
+        shutil.copyfile(ROOT / 'server/metrics.py', bundle / 'metrics.py')
         print('Fetching pinned application binaries, headless browser and hashed wheels…', flush=True)
         origins = non_deb(bundle)
         print('Resolving the signed Ubuntu binary and corresponding source closure…', flush=True)
