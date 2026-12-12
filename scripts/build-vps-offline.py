@@ -187,6 +187,27 @@ def unpack_reference_sources(reference, sources, source_set):
     return kept
 
 
+def family_zone(roots, controls):
+    """Undirected same-version Depends edges: Debian binary families (glib, dbus, python)."""
+    edges = {name: set() for name in controls}
+    for name, (version, control) in controls.items():
+        for field in ('Depends', 'Pre-Depends'):
+            for item in control.get(field, '').split(','):
+                for piece in (part.strip() for part in item.split('|')):
+                    match = re.fullmatch(r'([a-z0-9.+-]+) \(= ([^ )]+)\)', piece)
+                    if match and match.group(2) == version and match.group(1) in edges:
+                        edges[name].add(match.group(1))
+                        edges[match.group(1)].add(name)
+    zone, stack = set(), list(roots)
+    while stack:
+        name = stack.pop()
+        if name in zone or name not in edges:
+            continue
+        zone.add(name)
+        stack.extend(edges[name])
+    return zone
+
+
 def apt_bundle(work, bundle, sources, reference_bundle, reference_source):
     repo = bundle / 'apt'
     pool = repo / 'pool'
@@ -204,14 +225,23 @@ def apt_bundle(work, bundle, sources, reference_bundle, reference_source):
         env = apt_environment(apt)
         # An empty dpkg status avoids accidentally relying on anything installed on CI (including dev libraries).
         run('apt-get', '-qy', '--download-only', '--no-remove', 'install', *missing, env=env)
+        controls = {}
         for archive in sorted((apt / 'archives').glob('*.deb')):
-            fields = run('dpkg-deb', '-f', archive, text=True, capture_output=True).rstrip()
-            name, arch, version = (Parser().parsestr(fields)[x] for x in ('Package', 'Architecture', 'Version'))
-            filename = f'{name}_{arch}.deb'
+            control = Parser().parsestr(run('dpkg-deb', '-f', archive, text=True, capture_output=True).rstrip())
+            controls[control['Package']] = (control['Version'], control, archive)
+        # Only the families move to their coherent snapshot. Everything else keeps the
+        # reviewed era bytes: base packages must not drift or the reference sources
+        # stop corresponding to the shipped binaries.
+        zone = family_zone(missing, {name: (version, control) for name, (version, control, _) in controls.items()})
+        for name, (version, control, archive) in controls.items():
+            filename = f'{name}_{control["Architecture"]}.deb'
             current = pool / filename
+            if current.exists() and name not in zone:
+                archive.unlink()
+                continue
             if current.exists():
                 existing = run('dpkg-deb', '-f', current, '-Version', text=True, capture_output=True).strip()
-                if not sp.run(['dpkg', '--compare-versions', version, 'gt', existing]).returncode:
+                if sp.run(['dpkg', '--compare-versions', version, 'gt', existing]).returncode:
                     current.unlink()
                 else:
                     archive.unlink()

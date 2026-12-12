@@ -679,6 +679,22 @@ class ReferencePoolTest(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in sources.iterdir()), ['alpha_1.0.dsc', 'alpha_1.0.tar.xz'])
             self.assertEqual((sources / 'alpha_1.0.tar.xz').read_bytes(), b'alpha-tar')
 
+    def test_family_zone_follows_same_version_dependencies_both_ways(self):
+        def control(version, depends):
+            return (version, {'Depends': depends})
+        controls = {
+            'gir': control('2.80.0-2', 'libglib2.0-0t64 (= 2.80.0-2)'),
+            'libglib2.0-0t64': control('2.80.0-2', 'libffi8 (>= 3.4)'),
+            'libffi8': control('3.4.4-1', 'libc6 (>= 2.34)'),
+            'python3.12': control('3.12.3-2', 'libpython3.12t64 (= 3.12.3-2)'),
+            'libpython3.12t64': control('3.12.3-2', 'libc6 (>= 2.35)'),
+            'libc6': control('2.39-1', ''),
+        }
+        self.assertEqual(build.family_zone(['gir'], controls), {'gir', 'libglib2.0-0t64'})
+        self.assertEqual(build.family_zone(['libpython3.12t64'], controls),
+                         {'python3.12', 'libpython3.12t64'})
+        self.assertEqual(build.family_zone(['libc6'], controls), {'libc6'})
+
 
 if __name__ == '__main__':
     unittest.main()
