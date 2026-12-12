@@ -178,22 +178,27 @@ WantedBy=multi-user.target
 '''
 
 
-def sfu_unit_config(*, legacy=False, one_core=False, network_online=False):
+def sfu_unit_config(*, legacy=False, one_core=False, network_online=False, oom=True):
     description = 'School classroom LiveKit audio SFU' if legacy else 'School classroom LiveKit SFU'
     # The pinned release's Go runtime sizes its scheduler. Remove even a pin
     # inherited from the systemd manager, without touching the CPU allocation.
     environment = 'Environment=GOMAXPROCS=1\n' if one_core else 'UnsetEnvironment=GOMAXPROCS\n'
     text = unit(description, f'{APP}/livekit-server --config {CFG}/livekit.yaml', environment=environment)
+    if oom:
+        # Presence must outlive memory pressure on the weakest boxes: the OOM killer
+        # then prefers the film renderer (score 400) and recording over live classes.
+        text = text.replace('RestartSec=3\n', 'RestartSec=3\nOOMScoreAdjust=-250\n', 1)
     return text.replace('After=network.target\n', 'Wants=network-online.target\nAfter=network-online.target\n', 1) if network_online else text
 
 
 def stock_sfu_unit(text):
-    if text == sfu_unit_config(network_online=True):
+    if text in (sfu_unit_config(network_online=True), sfu_unit_config(network_online=True, oom=False)):
         return False, False  # The offline installer waits for its assigned UDP address.
     for legacy in (False, True):
         for one_core in (False, True):
-            if text == sfu_unit_config(legacy=legacy, one_core=one_core):
-                return legacy, one_core
+            for oom in (False, True):
+                if text == sfu_unit_config(legacy=legacy, one_core=one_core, oom=oom):
+                    return legacy, one_core
     raise ValueError('This is not the pilot systemd unit; automatic restart refused')
 
 

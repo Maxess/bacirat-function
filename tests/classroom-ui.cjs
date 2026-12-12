@@ -456,6 +456,20 @@ test('board reads speed up while writing without renewing the full heartbeat or 
 });
 
 
+test('a long calm stretch earns a slower heartbeat and board activity snaps it back', async()=>{
+    const f=fixture(false); f.srv.phase='live';
+    await f.time(); await f.time();
+    await f.status(); await f.status(); await f.status(); // three fully calm responses
+    let before=f.requests.filter(r=>r.action==='status').length;
+    await f.advance(5300);
+    assert.equal(f.requests.filter(r=>r.action==='status').length,before,
+        'the calm heartbeat stretches past the 4.2 s floor, still inside the 12 s pulse TTL');
+    f.srv.moving=true; await f.status();
+    before=f.requests.filter(r=>r.action==='status').length;
+    await f.advance(5300);
+    assert.ok(f.requests.filter(r=>r.action==='status').length>before,'board activity snaps the heartbeat back');
+});
+
 test('lesson wake policy is read by pupils and only changed through a confirmed, bound teacher request',async()=>{
     const pupil=fixture(false); pupil.srv.phase='live'; await pupil.time(); await pupil.time();
     assert.deepEqual(pupil.wakeStates.at(-1),[true,'live',false,false]);
@@ -1007,7 +1021,7 @@ test('periodic board checkpoints ride existing sync/status while deltas continue
     await f.time(); await f.time();
     await f.advance(11900);
     assert.ok(!f.requests.some(r=>r.checkpoint));
-    await f.advance(4200); // a quiet board rides the status heartbeat past the 12 s snapshot mark
+    await f.advance(5300); // a quiet board rides the status heartbeat past the 12 s snapshot mark
     const req=f.requests.find(r=>r.checkpoint===true);
     assert.ok(req); assert.equal(req.wire,1); assert.equal(req.board,1); assert.equal(req.ink,0);
 });
@@ -1126,7 +1140,7 @@ test('legacy, unfocused, multi-writer and unavailable data paths do not rely on 
         if (mode==='sfu-revoked') { rxHead(f,1); f.change('teacher-1',listener); }
         else if (mode!=='old-teacher') rxHead(f,1);
         const before=readCount(f);
-        await f.advance(5300); // hint-free fallback reads ride the coalesced status heartbeat
+        await f.advance(6800); // hint-free fallback reads ride the coalesced status heartbeat
         assert.ok(readCount(f)>before,mode);
         f.visibility(true);
         const boardBefore=f.requests.filter(r=>r.action==='board-sync').length;

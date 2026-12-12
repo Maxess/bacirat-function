@@ -27,6 +27,15 @@ class CpuProbeTest(unittest.TestCase):
         self.assertEqual(installer.stock_sfu_unit(fresh), (False, False))
         self.assertEqual(installer.stock_sfu_unit(installer.sfu_unit_config(one_core=True)), (False, True))
 
+    def test_the_sfu_outlives_memory_pressure_and_old_units_stay_restartable(self):
+        fresh = installer.sfu_unit_config()
+        self.assertIn('\nOOMScoreAdjust=-250\n', fresh,
+                      'the presence path is the last thing the OOM killer may take')
+        self.assertNotIn('\nOOMScoreAdjust=', installer.sfu_unit_config(oom=False))
+        self.assertEqual(installer.stock_sfu_unit(installer.sfu_unit_config(oom=False)), (False, False))
+        self.assertEqual(installer.stock_sfu_unit(installer.sfu_unit_config(network_online=True, oom=False)), (False, False))
+        self.assertEqual(installer.stock_sfu_unit(installer.sfu_unit_config(one_core=True, oom=True)), (False, True))
+
     def test_reads_build_record_without_a_go_toolchain_or_execution(self):
         def field(data):
             self.assertLess(len(data), 128)

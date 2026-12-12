@@ -180,6 +180,7 @@
     const offline = () => window.navigator?.onLine === false;
     const since = () => performance.now();
     let statusAt = 0, inkAt = Infinity, inkWakeAt = Infinity, aimAt = Infinity, inkRead = 0, inkRetryAt = 0, checkpointAt = Infinity;
+    let calmPolls = 0, boardBusy = true;
     let peopleKey = '', peopleRows = new Map(), speakersKey = '', slotKey = null;
     const cameraTiles = new Map();
     const cameraPreview = el('camera-preview'), previewVideo = el('camera-preview-video');
@@ -1335,13 +1336,14 @@
     }
 
     function receiveBoard(view, local, requestedAt) {
-        if (!view) return;
+        if (!view) { boardBusy = true; return; }
         // File/page commands and pupil permissions must use the same fresh authority
         // as the board toolbar, including a handoff received between status polls.
         const presenterChanged = staff && (view.navigate === true) !== (state.board?.navigate === true);
         if (board.sync(view, local, requestedAt) === false) {
             delete state.board; // Never authorize cues or page controls from a rejected delta.
             inkWakeAt = performance.now()+100;
+            boardBusy = true;
             return;
         }
         state.board = view;
@@ -1362,6 +1364,7 @@
         inkAt = busy
             ? inkRead + (view.more ? 85 : (view.moving || view.viewMoving || freshLaser ? 280 : 1600)) + Math.random()*(view.more ? 35 : 140)
             : Infinity;
+        boardBusy = !!busy || presenterChanged;
     }
     async function poll(boardOnly) {
         if (polling || stopped || permanent || (connecting && !active)) return; // Don't contend with our own open/ticket.
@@ -1467,6 +1470,11 @@
                     openSlot(regularChoices[0].id);
                 }
             }
+            // A stretch of fully calm responses earns a longer heartbeat; anything else
+            // (board activity, chat, outage, phase/epoch change) snaps it back.
+            calmPolls = !boardBusy && !result.chat?.length && !result.outage
+                && result.phase === prior.phase && result.epoch === prior.epoch && result.lesson === prior.lesson
+                ? calmPolls + 1 : 0;
         } catch (error) {
             if (captured !== flow || stopped) return;
             if (boardOnly) {
@@ -1484,6 +1492,7 @@
             // Fail closed on content and publishing, but don't send 'leave' or churn the
             // media SID on a single lost school response. Only a fresh status can readmit.
             statusFailures++;
+            calmPolls = 0;
             statusRetryAt = performance.now() + Math.min(20000, 600 * 2 ** Math.min(6, statusFailures-1)) * (1+Math.random()*.45);
             if (offline()) siteIssue.text = 'مرورگر قطع شبکه را گزارش می‌کند و پاسخ سایت مدرسه نرسید.';
             suspendActivity();
@@ -1501,11 +1510,13 @@
                 const lobbyWait = !staff && wanted && !active && !connecting && !dormant && !document.hidden;
                 const lobbyActive = lobbyWait && ['starting','live'].includes(state.phase);
                 const quick = (active || connecting || (wanted && state.phase === 'starting')) && (staff || !hasAccess());
-                // Shorten the idle lobby interval so a newly started bell is noticed sooner,
-                // while keeping a small spread to avoid synchronized requests from a whole class.
+                // A long calm stretch (nothing to show, nothing changed) stretches the heartbeat
+                // a little further; any board activity, chat, outage or phase change snaps it
+                // back. The stretch stays well inside the 12 s pulse TTL.
                 const interval = pending ? 760 : lobbyWait && state.phase === 'starting' ? 800
                     : lobbyWait && state.phase === 'live' ? 1100
-                    : lobbyWait ? 2200 : quick ? 1900 : hasAccess() ? 4200 : (document.hidden || (!staff && !wanted)) ? 9600 : 4200;
+                    : lobbyWait ? 2200 : quick ? 1900 : hasAccess() ? (calmPolls >= 3 ? 5600 : 4200)
+                    : (document.hidden || (!staff && !wanted)) ? 9600 : 4200;
                 const jitter = pending ? 190 : lobbyActive ? 180 : lobbyWait ? 250 : quick ? 270 : 900;
                 statusAt = wanted && !active && !connecting && retryAt > now ? Math.max(now+60,retryAt) : now + interval + Math.random()*jitter;
                 // First recovery is intentionally quick; repeated failures back off even

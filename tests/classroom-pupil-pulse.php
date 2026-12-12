@@ -77,5 +77,19 @@ must(($s->get('lesson','L')['pulses']['student-1']['at'] ?? 0) === $now + 3
 $beat = cl_touch($s, $beat, $student, $bind($beat, 'PA_' . str_repeat('q',20)) + ['wire'=>1], $now + 6);
 must(($s->get('lesson','L')['pulses']['student-1']['at'] ?? 0) === $now + 6, 'a stale pulse is rewritten after the window');
 
+// 7) The common heartbeat path only touches the actor's own tiny pulse row, never the shared
+//    lesson row: a concurrent structural change survives the next beat, and the storage keeps
+//    the live pulses beside the lesson instead of inside it.
+$beat = cl_touch($s, $beat, $student, $bind($beat, 'PA_' . str_repeat('q',20)) + ['wire'=>1], $now + 10);
+$concurrent = $s->get('lesson','L');
+$concurrent['deadline'] = 42;
+$s->put('lesson','L',$concurrent);
+cl_touch($s, $beat, $student, $bind($beat, 'PA_' . str_repeat('q',20)) + ['wire'=>1], $now + 15);
+$stored = $s->get('lesson','L');
+must(($stored['deadline'] ?? null) === 42, 'a plain heartbeat never rewrites the shared lesson row');
+must(($stored['pulses']['student-1']['at'] ?? 0) === $now + 15, 'the beat still lands in its own pulse row');
+must(($s->rows('pulse:L', 10)['student-1']['at'] ?? 0) === $now + 15, 'the pulse row carries the live beat');
+must($s->rows('lesson', 1, 'K')['L']['pulses']['student-1'] === null, 'the lesson row keeps only placeholders');
+
 echo $fail ? "FAILED $fail\n" : "PASS a pupil pulse survives a teacher outage and keeps the pupil admitted\n";
 exit($fail ? 1 : 0);

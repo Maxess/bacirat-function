@@ -9,22 +9,48 @@ final class ClassroomStore
         if (!preg_match('/^mtg_plug_store_[a-f0-9]{32}$/D', $table)) throw new LogicException('Unowned classroom table');
     }
 
+    /** Per-actor pulse rows live beside the lesson so heartbeats never rewrite the shared blob. */
+    private const PULSE = 'pulse:';
+
     public function get(string $bucket, string $id): ?array
     {
         $value = cl_query($this->db, "SELECT payload FROM `$this->table` WHERE bucket=? AND item=?", [$bucket, $id])->fetchColumn();
-        return $value === false ? null : json_decode($value, true, 32, JSON_THROW_ON_ERROR);
+        if ($value === false) return null;
+        $row = json_decode($value, true, 32, JSON_THROW_ON_ERROR);
+        if ($bucket === 'lesson') $row['pulses'] = array_replace($row['pulses'] ?? [], $this->rows(self::PULSE . $id, 1000));
+        return $row;
     }
 
     public function put(string $bucket, string $id, array $value): void
     {
+        // The lesson keeps its pulses in per-actor rows: a class of pupils then touches only
+        // their own tiny row on every status instead of rewriting and row-locking the whole
+        // lesson blob. The view above stays unchanged; an absent 'pulses' key still replaces
+        // them all, exactly like a whole-row write always did.
+        $pulses = null;
+        if ($bucket === 'lesson') {
+            $pulses = $value['pulses'] ?? [];
+            // Keep every key (as a null placeholder) so reads refill the map in its original
+            // order and a get/put round-trip stays exactly the view it always was.
+            $value['pulses'] = array_map(static fn($_) => null, $pulses);
+        }
         $payload = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         $upsert = $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite'
             ? 'ON CONFLICT(bucket,item) DO UPDATE SET payload=excluded.payload' : 'ON DUPLICATE KEY UPDATE payload=VALUES(payload)';
         cl_query($this->db, "INSERT INTO `$this->table` (bucket,item,payload) VALUES (?,?,?) $upsert", [$bucket, $id, $payload]);
+        if ($pulses === null) return;
+        $current = $this->rows(self::PULSE . $id, 1000);
+        foreach ($pulses as $actor => $pulse) {
+            if (($current[$actor] ?? null) !== $pulse) $this->put(self::PULSE . $id, (string)$actor, $pulse);
+        }
+        foreach ($current as $actor => $pulse) {
+            if (!array_key_exists($actor, $pulses)) $this->delete(self::PULSE . $id, $actor);
+        }
     }
 
     public function delete(string $bucket, ?string $id = null): void
     {
+        if ($bucket === 'lesson' && $id !== null) $this->delete(self::PULSE . $id);
         cl_query($this->db, "DELETE FROM `$this->table` WHERE bucket=?" . ($id === null ? '' : ' AND item=?'),
             $id === null ? [$bucket] : [$bucket, $id]);
     }

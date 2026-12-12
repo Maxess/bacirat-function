@@ -202,8 +202,10 @@ function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, 
         if (!$existing || $existing['sid'] !== $sid || $existing['at'] <= $now - CL_PULSE_WRITE
             || (bool)($existing['board_wire'] ?? false) !== (bool)($flags['board_wire'] ?? false)
             || (bool)($existing['board_notice'] ?? false) !== (bool)($flags['board_notice'] ?? false)) {
+            $structural = false;
             if ($existing && ($existing['at'] < $now - CL_PULSE_TTL || $existing['sid'] !== $sid)) {
                 unset($lesson['pulses'][$id], $lesson['staff'][$id], $lesson['seen'][$id]);
+                $structural = true;
             }
             // Stamp the start of a teacher outage instead of closing the bell at once. Pupils keep
             // the room and the board for the grace window; the decision is made in cl_reconcile.
@@ -214,13 +216,26 @@ function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, 
             // went back to "connecting to the class" - the exact symptom of a teacher link drop.
             $lesson['pulses'][$id] = ['sid'=>$sid, 'at'=>$now] + $flags;
             if ($lesson['phase'] === 'live' && !cl_has_staff($lesson, $now) && !cl_is_staff($actor)) {
-                $lesson['outage_since'] ??= $now;
+                if (!isset($lesson['outage_since'])) {
+                    $lesson['outage_since'] = $now;
+                    $structural = true;
+                }
             } elseif (cl_has_staff($lesson, $now)) {
                 // A returning supervisor clears every outage marker; the bell continues, no cut, no new film.
-                unset($lesson['outage_since'], $lesson['outage_students_out'],
-                    $lesson['outage_evicted'], $lesson['outage_film_cut'], $lesson['outage_notice']);
+                foreach (['outage_since', 'outage_students_out', 'outage_evicted',
+                          'outage_film_cut', 'outage_notice'] as $marker) {
+                    if (array_key_exists($marker, $lesson)) {
+                        unset($lesson[$marker]);
+                        $structural = true;
+                    }
+                }
             }
-            $s->put('lesson', $lesson['id'], $lesson);
+            // The heartbeat's common path only moves this actor's pulse timestamp, and that lives
+            // in its own tiny row: a whole class no longer rewrites and row-locks the shared lesson
+            // blob on every status. Structural changes (stale-SID cleanup, outage bookkeeping)
+            // still save the lesson row itself.
+            $s->put('pulse:' . $lesson['id'], $id, $lesson['pulses'][$id]);
+            if ($structural) $s->put('lesson', $lesson['id'], $lesson);
         }
     }
     return $lesson;
