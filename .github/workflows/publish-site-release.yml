@@ -1,41 +1,48 @@
 name: Publish site upgrade release
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Existing site release tag, e.g. site-v0.4.43'
-        required: true
+  push:
+    paths:
+      - .github/workflows/publish-site-release.yml
+      - artifacts/SHA256SUMS-v*.txt
 permissions:
   contents: write
 jobs:
   attach:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ inputs.tag }}
           persist-credentials: false
-      - name: Attach the committed, checksummed site packages to their release
+      - name: Attach the committed, checksummed site packages to their matching release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          version=${TAG#site-}
-          sums="artifacts/SHA256SUMS-$version.txt"
-          test -f "$sums"
-          # The release only ever receives the exact bytes already reviewed in the repository.
-          (cd artifacts && sha256sum --strict -c "SHA256SUMS-$version.txt")
-          assets=()
-          while read -r _ name; do assets+=("artifacts/$name"); done < "$sums"
-          assets+=("docs/baci-classroom-site-$version.fa.txt")
-          for asset in "${assets[@]}"; do
-            for attempt in 1 2 3 4; do
-              gh release upload "$TAG" "$asset" --clobber && break
-              sleep 5
+          # Idempotent and self-healing: for every checksummed site inventory whose
+          # release tag already exists, attach exactly the reviewed repository bytes.
+          shopt -s nullglob
+          for sums in artifacts/SHA256SUMS-v*.txt; do
+            version=$(basename "$sums" .txt); version=${version#SHA256SUMS-}
+            tag="site-$version"
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              echo "No release $tag yet; nothing to attach for $version."
+              continue
+            fi
+            (cd artifacts && sha256sum --strict -c "SHA256SUMS-$version.txt")
+            assets=()
+            while read -r _ name; do assets+=("artifacts/$name"); done < "$sums"
+            guide="docs/baci-classroom-site-$version.fa.txt"
+            test -f "$guide" && assets+=("$guide")
+            for asset in "${assets[@]}"; do
+              attached=no
+              for attempt in 1 2 3 4; do
+                if gh release upload "$tag" "$asset" --clobber; then attached=yes; break; fi
+                sleep 5
+              done
+              test "$attached" = yes
+              gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fxq "$(basename "$asset")"
             done
-            gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$(basename "$asset")"
+            echo "Published assets for $tag:"
+            gh release view "$tag" --json assets --jq '.assets[].name'
           done
-          echo "Published assets for $TAG:"
-          gh release view "$TAG" --json assets --jq '.assets[].name'
