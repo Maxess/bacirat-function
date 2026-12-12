@@ -169,6 +169,8 @@ def unpack_reference_floor(reference, floor):
         if not row or row[0] != arch or sha(floor / 'pool' / filename) != row[2]:
             raise ValueError(f'Reference pool file does not match its lock: {filename}')
     (floor / 'Packages').write_bytes(index)
+    (floor / 'ubuntu-package-lock.tsv').write_text(
+        LOCK_HEADER + ''.join('\t'.join((name, *row)) + '\n' for name, row in sorted(lock.items())))
 
 
 def unpack_reference_sources(reference, sources, source_set):
