@@ -1,12 +1,12 @@
 {
-  "artifact_sha256": "65b2fc6e74b6b6f71245fd8a5e0ebaa22f770d1d2cca341dbd59c00516b41efb",
-  "checksums_sha256": "25558b8eb3d1ec47069b4927c1dc2964ef9170276d664ec53faa5013b22dd01d",
-  "commit": "14ac3c6c7b2d90f620f60a0b72f3ed3edf04b138",
-  "entry_commit": "d7f444c6fbedb4d86bc5f4da406af607f34c55ab",
-  "entry_run_id": 49084182540,
-  "installer_sha256": "3fbb5da17436ebde5605a2e6b76baca2976f878fdd1022c47e3bac1beec3272f",
-  "run_id": 49044298339,
-  "setup_commit": "e3581d0ea628ed0319b8018c5cd9372ce4836d5f",
-  "setup_run_id": 49047861558,
-  "version": "1.3.6"
+  "artifact_sha256": "c5730f26ed03752f9c43ad8168274cf8b0b9147bcec0f135ae80df5ab2616863",
+  "checksums_sha256": "8294dc2b5a0a46c9658f43e5e9a1ce7c9dfa269e32d607ec411760cc21b5a0f5",
+  "commit": "4e1b50426268416dac5a30d69d73910355489091",
+  "entry_commit": "4e1b50426268416dac5a30d69d73910355489091",
+  "entry_run_id": 49100149354,
+  "installer_sha256": "8a22858afb70566006cfe40b02c84ae264c1218ca0e71acb0b814aac5153804a",
+  "run_id": 49100149226,
+  "setup_commit": "0000000000000000000000000000000000000000",
+  "setup_run_id": 0,
+  "version": "1.3.7"
 }

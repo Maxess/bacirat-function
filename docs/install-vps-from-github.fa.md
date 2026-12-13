@@ -1,4 +1,4 @@
-# نصب تازهٔ Baci VPS ۱٫۳٫۶ — کلاس زنده، ضبط و ارسال فیلم
+# نصب تازهٔ Baci VPS ۱٫۳٫۷ — کلاس زنده، ضبط و ارسال فیلم
 
 **مسیر پیشنهادی: Ubuntu 24.04 LTS amd64 تازه، ۱ GiB RAM یا بیشتر، یک فرمان نصب.** ضبط در حالت پیش‌فرض نصب می‌شود. اصلاح تیک‌تیک وسط صحبت در فیلم و اصلاح ۴۰۳ شناخته‌شدهٔ Recorder داخل خود بسته‌اند؛ فایل پایتون یا اجرای وصلهٔ r2 جداگانه لازم نیست. این نسخه **ارتقای درجا برای VPS دارای ضبط نیست** و فیلم‌های قبلی را تغییر نمی‌دهد. VPS فعلی و داده‌های مدرسه را برای نصب تازه ریست یا پاک نکن.
 
@@ -9,7 +9,7 @@
 - **ساعت VPS باید با NTP همگام بماند** (همگام‌سازی پیش‌فرض Ubuntu با `systemd-timesyncd` کافی است؛ `timedatectl` باید `synchronized: yes` نشان دهد). امضا و توکن‌های رویداد رسانه بازه‌ای حدود ۵ دقیقه‌ای دارند؛ اگر ساعت VPS و هاست مدرسه بیش از ۵ دقیقه اختلاف کنند، رویدادهای وب‌هوک با `403` رد می‌شوند و اتاق و ضبط به‌درستی بسته نمی‌شود. زمان‌بندی بخش‌های ۷:۳۰ دقیقه‌ای ضبط، تأخیر ارسال و پاک‌سازی دوره‌ای نیز به ساعت همین VPS وابسته‌اند.
 - در فایروال ارائه‌دهنده و VPS، **`443/TCP`** برای HTTPS، **`7882/UDP`** برای رسانه و **`7881/TCP`** برای مسیر جایگزین رسانه قابل‌دسترسی باشند. پورت ۸۰ لازم نیست؛ `7880` و `7883` خصوصی بمانند. نصب‌گر فایروال و DNS را تغییر نمی‌دهد.
 
-از [انتشار ۱٫۳٫۶](https://github.com/Maxess/bacirat-function/releases/tag/vps-offline-v1.3.6) این فایل‌ها را بگیر: [آرشیو نصب](https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.6/baci-classroom-vps-offline-v1.3.6-ubuntu24.04-amd64.tar.gz)، [اسکریپت نصب](https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.6/install-vps.sh) و [فایل هش‌ها](https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.6/baci-classroom-vps-offline-v1.3.6-ubuntu24.04-amd64-SHA256SUMS.txt). فایل‌های `ubuntu-source` برای نصب لازم نیستند. [ZIP همراه سایت ۰٫۴٫۴۳](https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.6/baci-classroom-site-upgrade-v0.4.43.zip) را هم بگیر؛ داخل آرشیو نصب هم هست.
+از [انتشار ۱٫۳٫۷](https://github.com/Maxess/bacirat-function/releases/tag/vps-offline-v1.3.7) این فایل‌ها را بگیر: [آرشیو نصب](https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.7/baci-classroom-vps-offline-v1.3.7-ubuntu24.04-amd64.tar.gz)، [اسکریپت نصب](https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.7/install-vps.sh) و [فایل هش‌ها](https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.7/baci-classroom-vps-offline-v1.3.7-ubuntu24.04-amd64-SHA256SUMS.txt). فایل‌های `ubuntu-source` برای نصب لازم نیستند. [ZIP همراه سایت ۰٫۴٫۴۴](https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.7/baci-classroom-site-upgrade-v0.4.44.zip) را هم بگیر؛ داخل آرشیو نصب هم هست.
 
 ## ۲. نصب مستقیم از انتشار روی VPS تازه
 
@@ -18,8 +18,8 @@
 ```bash
 work=$(mktemp -d) && cd "$work" &&
   curl --disable -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
-    --connect-timeout 12 --max-time 30 https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.6/install-vps.sh -o install-vps.sh &&
-  printf '%s  %s\n' 'a62cb1dc77766237d72564ff882c4d9850187a248abeb5e352c661051a7e504d' install-vps.sh | sha256sum --strict --check &&
+    --connect-timeout 12 --max-time 30 https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v1.3.7/install-vps.sh -o install-vps.sh &&
+  printf '%s  %s\n' '056e187903986b0232598e8f7455f231b4887386dfa97feaf47801a63367b4be' install-vps.sh | sha256sum --strict --check &&
   bash ./install-vps.sh
 ```
 
@@ -31,8 +31,8 @@ work=$(mktemp -d) && cd "$work" &&
 
 ```bash
 cd ~/baci-vps-135
-ls -l -- install-vps.sh baci-classroom-vps-offline-v1.3.6-ubuntu24.04-amd64.tar.gz baci-classroom-vps-offline-v1.3.6-ubuntu24.04-amd64-SHA256SUMS.txt
-sha256sum --strict --check --ignore-missing baci-classroom-vps-offline-v1.3.6-ubuntu24.04-amd64-SHA256SUMS.txt
+ls -l -- install-vps.sh baci-classroom-vps-offline-v1.3.7-ubuntu24.04-amd64.tar.gz baci-classroom-vps-offline-v1.3.7-ubuntu24.04-amd64-SHA256SUMS.txt
+sha256sum --strict --check --ignore-missing baci-classroom-vps-offline-v1.3.7-ubuntu24.04-amd64-SHA256SUMS.txt
 ```
 
 اگر `ls` فایل را پیدا نکرد، مسیر یا انتقال فایل را بررسی کن و ادامه نده. برای اسکریپت و آرشیو هر دو باید `OK` ببینی. در PowerShell می‌توانی از `Get-FileHash -Algorithm SHA256` استفاده کنی. سپس در همان پوشه:
@@ -51,7 +51,7 @@ bash ./install-vps.sh
 
 ## ۳. مدرسه و گروه را وصل کن و یک زنگ واقعیِ آزمایشی بگیر
 
-1. ZIP همراه سایت را روی رایانه باز کن و برای نصب **مدیر افزونه‌ها ۰٫۱٫۵۴ و کلاس مجازی ۰٫۴٫۴۳** مراحل «START-HERE-fa.txt» را دنبال کن. برای سایت موجود، بکاپ بگیر و فقط بعد از اتمام کلاس‌ها و خالی شدن صف ضبط و اعلان «آماده‌سازی ارتقا (حفظ داده و کنترل صف)» را بزن. سپس به «تنظیمات دیگر ← افزونه‌ها ← کلاس مجازی ← اتصال یک‌مرحله‌ای VPS جدید» برو. فایل `Baci-VPS-pairing.json` را **فقط در فرم HTTPS مدیر کل همان مدرسه** وارد کن و کلاس و ضبط را فعال کن. اگر فایل صادر نشده، با حساب SSH خودت `sudo baci-vps export` را بزن؛ فایل موجود بازنویسی نمی‌شود. فایل اتصال، کلید PEM و توکن ربات را در چت، وب‌ریشه یا گزارش خطا نگذار.
+1. ZIP همراه سایت را روی رایانه باز کن و برای نصب **مدیر افزونه‌ها ۰٫۱٫۵۵ و کلاس مجازی ۰٫۴٫۴۴** مراحل «START-HERE-fa.txt» را دنبال کن. برای سایت موجود، بکاپ بگیر و فقط بعد از اتمام کلاس‌ها و خالی شدن صف ضبط و اعلان «آماده‌سازی ارتقا (حفظ داده و کنترل صف)» را بزن. سپس به «تنظیمات دیگر ← افزونه‌ها ← کلاس مجازی ← اتصال یک‌مرحله‌ای VPS جدید» برو. فایل `Baci-VPS-pairing.json` را **فقط در فرم HTTPS مدیر کل همان مدرسه** وارد کن و کلاس و ضبط را فعال کن. اگر فایل صادر نشده، با حساب SSH خودت `sudo baci-vps export` را بزن؛ فایل موجود بازنویسی نمی‌شود. فایل اتصال، کلید PEM و توکن ربات را در چت، وب‌ریشه یا گزارش خطا نگذار.
 2. Cron ‏**CLI روی هاست مدرسه** هر دقیقه برقرار باشد. نمونه برای زیرمسیر `/baci`: `/usr/bin/php /home/CPUSER/public_html/baci/plugins/school-plugins.php classroom-job /baci`. مسیرها را با مقدار واقعی عوض کن؛ برای سایت ریشه‌نشین آرگومان آخر را حذف کن. اگر سایت سالم است آن را از نو نصب نکن. برای هاست خالی، فقط بخش‌های مربوط به سایت و Cron در [راهنمای سایت پایه](https://github.com/Maxess/bacirat-function/blob/bd832cb6ea00dbf123985b1023273046c8999133/server/offline/README-fa.md) را دنبال کن، نه دستور VPS قدیمی آن را.
 3. ربات **بله یا روبیکا** را در سایت و گروه آزمایشی ثبت کن، اجازهٔ ارسال ویدیو بده و در «گروه‌های پیام‌رسان و ضبط کلاس» همان گروه را به کلاس پیوند بده. سایت و VPS باید به API پیام‌رسان برسند. روبیکا برای آپلود از میزبان فایل هم استفاده می‌کند.
 4. `sudo baci-vps doctor --online --wait` را روی VPS بزن. `school_webhook=ok` و `school_recorder=ready` را ببین. این بررسی فقط‌خواندنی است؛ وقتی مدرسه هنوز heartbeat معتبر همان Recorder را ندارد، خروجی موفق نمی‌دهد. `/healthz` از یک شبکهٔ دیگر باید HTTPS معتبر نشان بدهد؛ به‌تنهایی پخش یا تحویل فیلم را ثابت نمی‌کند.
@@ -66,7 +66,7 @@ bash ./install-vps.sh
 | نشانه | کار بعدی |
 |---|---|
 | دانلود یا SHA-256 ناموفق | همان آرشیو را دوباره بگیر یا با SFTP منتقل کن. از آرشیو با هش نامطابق استفاده نکن. |
-| `apt_plan=blocked` / حذف بسته لازم است | حذف اجباری یا downgrade نکن. ۱٫۳٫۶ اصلاح سازگاری Noble GA را دارد؛ ۱٫۳٫۰ را دوباره امتحان نکن. فقط سطرهای تعارض بدون کلید را گزارش کن. [جزئیات APT](https://github.com/Maxess/bacirat-function/blob/a93202389d472d4ef4a21dfed43f80cb1899bb86/docs/vps-noble-dependencies.fa.md) |
+| `apt_plan=blocked` / حذف بسته لازم است | حذف اجباری یا downgrade نکن. ۱٫۳٫۶ به بعد اصلاح سازگاری Noble GA را دارد؛ ۱٫۳٫۰ را دوباره امتحان نکن. فقط سطرهای تعارض بدون کلید را گزارش کن. [جزئیات APT](https://github.com/Maxess/bacirat-function/blob/a93202389d472d4ef4a21dfed43f80cb1899bb86/docs/vps-noble-dependencies.fa.md) |
 | DNS، TLS، پورت یا مسیر رسانه | رکورد A، ساعت، زنجیرهٔ معتبر، ورودی‌های فایروال پنل/VPS و شبکهٔ کاربران را بررسی کن. TCP رسانه جای ۴۴۳ نیست. |
 | `reason=http_403` | فعال‌بودن ضبط، اتصال همان مدرسه و قانون میزبانی مسیر احرازشدهٔ ضبط را بررسی کن. مشکل هویت HTTP شناخته‌شده در ۱٫۳٫۶ رفع شده؛ هر ۴۰۳ همین علت را ندارد. |
 | `reason=local_pairing_mismatch`، `paired_waiting_for_heartbeat` یا `another_worker` | فقط وضعیت و لاگ مختصر بدون کلید را بررسی کن؛ جفت‌سازی، صف یا فایل‌های ضبط قبلی را پاک نکن. |

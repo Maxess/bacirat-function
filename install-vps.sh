@@ -6,8 +6,8 @@ unset BASH_ENV ENV CDPATH TAR_OPTIONS
 umask 077
 
 # This pin names the exact archive that passed the packaged classroom rehearsal.
-readonly VERSION=1.3.6
-readonly SHA256=3fbb5da17436ebde5605a2e6b76baca2976f878fdd1022c47e3bac1beec3272f
+readonly VERSION=1.3.7
+readonly SHA256=8a22858afb70566006cfe40b02c84ae264c1218ca0e71acb0b814aac5153804a
 readonly BUNDLE=baci-classroom-vps-offline
 readonly ARCHIVE="${BUNDLE}-v${VERSION}-ubuntu24.04-amd64.tar.gz"
 readonly URL="https://github.com/Maxess/bacirat-function/releases/download/vps-offline-v${VERSION}/${ARCHIVE}"
