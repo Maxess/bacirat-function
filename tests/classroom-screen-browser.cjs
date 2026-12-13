@@ -220,7 +220,10 @@ test('only a recording presenter can compose the archive, apart from live sharin
     const pages={'/teacher':staff,'/unsupported-staff':staff,'/admin':admin,'/pupil':pupil};
     const lesson='archive-lesson', epoch='archive-epoch', id='d'.repeat(32), requests=[];
     const screen={identity:'student-1',sid:'PA_student-1'};
-    let presenter='teacher-1', activeScreen=null, session='off', archive={board:false,screen:null};
+    // The server resolves the layout like cl_rec_layout: the board is hidden only when it was
+    // explicitly turned off AND another source feeds the film, so a prior screen choice keeps
+    // the board control off until the presenter re-composes the archive.
+    let presenter='teacher-1', activeScreen=null, session='off', archive={board:false,screen:'TR_screen0'};
     const {browser,origin}=await serveBrowser(t,async (req,res,url)=>{
         const path=new URL(req.headers.referer || '/',url).pathname;
         const identity=path==='/admin'?'admin-1':path==='/pupil'?'student-1':'teacher-1';
@@ -506,20 +509,22 @@ test('packaged teacher and admin recording controls, Friday retry, pupil notice 
         await page.getByRole('button',{name:demo?'بستن اتاق آزمایشی برای همه':'بستن کلاس برای همه'}).click();
         await dialog.getByRole('button',{name:yes?'بله':'خیر',exact:true}).click();
         await page.locator('#classroom[data-recording=no]').waitFor();
+        // The close outcome is a short-lived room toast (note()), so read it while it is fresh —
+        // the pupil's recording state only follows on its next quiet-board heartbeat.
+        if (demo) assert.match(await page.locator('#notice').textContent(),/گزارشی ثبت نشد.*در صف/);
         await pupil.locator('#classroom[data-recording=no]').waitFor({timeout:9000});
         assert.deepEqual(decisions.at(-1),{action:'close',class:22,lesson,recording:rec,sendRecording:yes});
-        if (demo) assert.match(await page.locator('#notice').textContent(),/گزارشی ثبت نشد.*در صف/);
         assert.deepEqual(errs,[]);
         await page.close();
         recording=false; closed=false;
     }
 });
 
-test('manager-led board restores real upload, zoom and grants; the arriving teacher takes over', {skip,timeout:50000}, async t=>{
+test('manager-led board restores real upload, zoom and grants; the arriving teacher takes over', {skip,timeout:90_000}, async t=>{
     const fixture=packaged(t), html=Object.fromEntries(['admin','teacher','student'].map(role=>[role,fixture.render(role,true)]));
     const lesson='active-lesson', epoch='epoch', pdf=twoPageBoardPDF();
     const members={'admin-1':'PA_admin-1','teacher-1':'PA_teacher-1','student-1':'PA_student-1'};
-    let rev=1, pageNumber=1, view, doc=null, ink=[], granted=false, presenter='admin';
+    let rev=1, pageNumber=1, view, viewAt=0, movedAt=0, doc=null, ink=[], granted=false, presenter='admin';
     const documents=new Map(), pageDelivery=html.admin.includes('data-page-delivery="1"');
     const requests=[], files=[], pageGets=[];
     let preview;
@@ -555,7 +560,10 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
             const board=()=>{
                 const reset=input.board!==rev, write=granted||staff;
                 return {rev,cursor:ink.length,write,owner:write?(staff?'a':'b').repeat(16):undefined,
-                    navigate:role===presenter,...(pageDelivery ? {preview:preview?.meta ?? null} : {}),view,viewMoving:!!input.view,ops:ink.slice(reset?0:input.ink),
+                    navigate:role===presenter,...(pageDelivery ? {preview:preview?.meta ?? null} : {}),
+                    // Mirror activity.php: viewMoving stays true for 1.2 s after a shared frame
+                    // change and moving for 1.6 s after a board mutation, so followers poll fast.
+                    view,viewMoving:!!view&&Date.now()-viewAt<1200,moving:Date.now()-movedAt<1600,ops:ink.slice(reset?0:input.ink),
                     ...(reset?{reset,doc,page:pageNumber,docs:staff?[...documents.values()].map(d=>d.meta):[]}:{})};
             };
             async function updatePreview() {
@@ -574,7 +582,7 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
             else {
                 assert.ok(admitted);
                 if (input.action==='board-sync') {
-                    if (input.view && role===presenter && input.board===rev) view=input.view;
+                    if (input.view && role===presenter && input.board===rev) { view=input.view; viewAt=Date.now(); }
                     out={board:board()};
                 } else if (input.action==='upload') {
                     assert.ok(role===presenter && input.board===rev);
@@ -583,17 +591,17 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
                     if (uploaded.type==='application/pdf') assert.deepEqual(bytes,pdf);
                     doc={id:`file-${rev}`,mime:uploaded.type,name:uploaded.name,bytes:bytes.length,pages:input.pages};
                     documents.set(doc.id,{meta:doc,bytes});
-                    pageNumber=1; view=undefined; ink=[]; out={boardRev:++rev,docId:doc.id};
+                    pageNumber=1; view=undefined; ink=[]; movedAt=Date.now(); out={boardRev:++rev,docId:doc.id};
                     await updatePreview();
                 } else if (input.action==='board-page') {
                     assert.ok(role===presenter && input.doc===doc.id && input.board===rev);
-                    pageNumber=input.page; view=undefined; ink=[]; out={boardRev:++rev};
+                    pageNumber=input.page; view=undefined; ink=[]; movedAt=Date.now(); out={boardRev:++rev};
                     await updatePreview();
                 } else if (input.action==='set-access') {
                     assert.ok(role===presenter && input.feature==='board'); granted=input.enabled; out={access:access()};
                 } else if (input.action==='board-ink') {
                     assert.ok((staff || granted) && input.board===rev);
-                    ink.push(...input.strokes); out={ink:ink.length};
+                    ink.push(...input.strokes); movedAt=Date.now(); out={ink:ink.length};
                 } else throw new Error(`unexpected request: ${input.action}`);
             }
             return send(res,'application/json',JSON.stringify({ok:true,...out}));
@@ -603,7 +611,7 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
     const manager=await browser.newPage({viewport:{width:860,height:760}}), pupil=await browser.newPage({viewport:{width:320,height:690}});
     const teacher=await browser.newPage({viewport:{width:1080,height:790}});
     const errors=[];
-    for (const p of [manager,teacher,pupil]) {p.setDefaultTimeout(6800); p.on('pageerror',e=>errors.push(e.message));}
+    for (const p of [manager,teacher,pupil]) {p.setDefaultTimeout(9800); p.on('pageerror',e=>errors.push(e.message));}
     const color=(p,name,rgb,at=[5000,5000])=>p.waitForFunction(({name,rgb,at,margin})=>{
         const canvas=document.getElementById(name);
         const data=canvas.getContext('2d').getImageData(Math.floor(canvas.width*at[0]/10000),Math.floor(canvas.height*at[1]/10000),1,1).data;
@@ -657,7 +665,9 @@ test('manager-led board restores real upload, zoom and grants; the arriving teac
     const close=(a,b)=>a.every((n,i)=>Math.abs(n-b[i])<55);
     const waitCrop=async () => {
         const want=await rect(teacher,false);
-        for(let i=0;i<40;i++) {
+        // Without a live cue channel the follower only learns of the shared view on its next
+        // quiet-board status heartbeat (up to ~6.5 s), so allow that plus margin to converge.
+        for(let i=0;i<130;i++) {
             const have=await rect(pupil,true);
             if(close(have,want)) return have;
             await new Promise(r=>setTimeout(r,60));

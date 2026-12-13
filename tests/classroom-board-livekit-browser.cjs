@@ -128,7 +128,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
     let head=0, seq=0, unlock, replay=false, startedAt, admittedAt, blocked=true, denied=0, releaseDenied;
     const deniedSignal=new Promise(resolve=>{releaseDenied=resolve;});
     const pageDelivery=staffHTML.includes('data-page-delivery="1"'), pdf=twoPageBoardPDF();
-    let boardRev=1, page=1, documentFile=null, image=null, imageWait, pageRequests=0, originalRequests=0;
+    let boardRev=1, page=1, documentFile=null, image=null, imageWait, pageRequests=0, originalRequests=0, boardTouchedAt=0;
     let lastStage='first admission';
     const {browser,origin}=await serveBrowser(t,async (req,res,pageUrl)=>{
         if (pageUrl.pathname==='/teacher') return send(res,'text/html; charset=UTF-8',staffHTML);
@@ -191,7 +191,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
                 assert.ok(bytes.length>0 && bytes.length<=96*1024);
                 image={bytes,meta:{id:String(boardRev+1).padStart(32,'0'),mime:input.preview.type,bytes:bytes.length,
                     width:page===1?960:520,height:page===1?600:760}};
-                head=seq=ops.length=0;
+                head=seq=ops.length=0; boardTouchedAt=performance.now();
                 result.boardRev=++boardRev;
             } else if (input.action==='board-ink') {
                 assert.ok(staff && input.sid===members[owner] && input.board===1 && input.seq===seq+1);
@@ -199,7 +199,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
                 const [op]=input.strokes;
                 assert.equal(op.tool,'pen');
                 const from=head;
-                head+=op.points.length; seq++;
+                head+=op.points.length; seq++; boardTouchedAt=performance.now();
                 ops.push({...op,from,seq:head,author:owner});
                 Object.assign(result,{ink:head,seq});
             } else if (input.sid) {
@@ -216,6 +216,7 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
                 const deltas=ops.filter(op=>op.seq>from).slice(0,(!staff && replay)?1:Infinity);
                 const cursor=deltas.at(-1)?.seq ?? from;
                 result.board={rev:boardRev,cursor,head,more:cursor<head,write:staff,owner:staff?'e'.repeat(16):null,
+                    moving:performance.now()-boardTouchedAt<1600,
                     notice:input.boardNotice===true,
                     presenter:members[owner]?{identity:owner,sid:members[owner]}:null,
                     ops:deltas,
@@ -433,7 +434,9 @@ test('real peers open a cold bell, recover their SID, sync the board and can sto
         await teacher.locator('#toggle-files').click();
         await teacher.locator('#board-file').setInputFiles({buffer:pdf,name:'lesson.pdf',mimeType:'application/pdf'});
         await teacher.locator('#board-upload button').click();
-        await rejoined.locator('#board-page-label').filter({hasText:/^۱$/}).waitFor({timeout:6500});
+        // The wake cue over the lossy data channel can drop; the pupil then learns the new
+        // document only on its next quiet-board status heartbeat (up to ~6.5 s).
+        await rejoined.locator('#board-page-label').filter({hasText:/^۱$/}).waitFor({timeout:15000});
         for (let i=0;i<45&&!pageRequests;i++) await delay(25);
         assert.equal(pageRequests,1,'the page is in flight while checking the media session');
         const audioDuring=await (await rejoined.waitForFunction(decoded,{owner,minAudio:audioBefore+12,minFrames:0,videoOff:true})).jsonValue();

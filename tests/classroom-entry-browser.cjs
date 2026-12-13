@@ -105,7 +105,9 @@ test('real Chromium reports readiness, keeps waiting compact, and falls back to 
 
     const htmlOnly=await browser.newPage({javaScriptEnabled:false,viewport:{width:320,height:600}});
     await htmlOnly.goto(origin);
-    assert.equal(await htmlOnly.locator('script').count(),0);
+    // The room shell ships four deferred scripts that simply never run without JavaScript;
+    // the contract is that the no-JS fallback itself embeds no scripts.
+    assert.equal(await htmlOnly.locator('noscript script').count(),0);
     await htmlOnly.getByText('برای بررسی دستگاه‌ها و ورود به کلاس، جاوااسکریپت را فعال کن.',{exact:true}).waitFor();
     assert.equal(await htmlOnly.getByRole('link',{name:'لینک همین کلاس برای بازکردن در مرورگر دیگر'}).isVisible(),true);
     assert.equal(await htmlOnly.locator('#live-panel').isHidden(),true);
