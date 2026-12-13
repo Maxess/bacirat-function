@@ -28,7 +28,12 @@ function packaged(t) {
             send(res,mime[extname(name)],readFileSync(join(work,name)),headers); return true;
         }
         if (route === 'pdf' && /^(cmaps|standard_fonts|wasm|iccs|runtime)\/[A-Za-z0-9_.-]+$/.test(name)) {
-            send(res,mime[extname(name)] || 'application/octet-stream',execFileSync('unzip',['-p',join(work,'assets/pdf-resources.zip'),name],{maxBuffer:4*1024*1024}),headers);
+            // Windows runners have no unzip(1); read the entry through python's zipfile there.
+            const pdfArchive=join(work,'assets/pdf-resources.zip');
+            const bytes=process.platform==='win32'
+                ? execFileSync('python',['-c','import zipfile,sys;sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))',pdfArchive,name],{maxBuffer:4*1024*1024})
+                : execFileSync('unzip',['-p',pdfArchive,name],{maxBuffer:4*1024*1024});
+            send(res,mime[extname(name)] || 'application/octet-stream',bytes,headers);
             return true;
         }
         if (/^\/assets\/fonts\/screen\/Vazirmatn-(Regular|Bold)\.woff2$/.test(url.pathname)) {
