@@ -1,5 +1,6 @@
 name: Packaged classroom entry and board over actual WebRTC
 # The release rehearsal for the packaged site: real peers over WebRTC in a browser.
+# Failing page assertions here are retried before they gate the release manifest.
 on:
   workflow_dispatch:
   push:
