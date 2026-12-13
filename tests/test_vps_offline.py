@@ -578,6 +578,77 @@ class OfflineSetupTest(unittest.TestCase):
                 setup.update_recorder(cfg, check=False)
                 self.assertEqual(command.call_count, 1, 'already updated, no extra restart')
 
+    def test_capacity_update_keeps_the_metrics_program_readable_and_defers_edge_reload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            top = Path(folder).resolve()
+            app, cfg_dir, systemd = top/'app', top/'cfg', top/'systemd'
+            for path in (app, cfg_dir, systemd):
+                path.mkdir()
+            (cfg_dir/'admission.json').write_text('{"school_origin": "https://school.fixture.test", '
+                                                  '"api_key": "a", "api_secret": "b"}\n')
+            caddy = cfg_dir/'Caddyfile'
+            old_caddy = setup.media.caddy_config('class.fixture.test', 'https://school.fixture.test')
+            old_caddy = old_caddy.replace('    handle /capacity {\n        reverse_proxy 127.0.0.1:7884\n    }\n', '')
+            self.assertNotIn('/capacity', old_caddy, 'the fixture must mimic a pre-capacity install')
+            caddy.write_text(old_caddy)
+            deployment = {'school_origin': 'https://school.fixture.test', 'api_key': 'a'*13, 'api_secret': 'b'*32}
+
+            def harness(reload_ok, public_ok):
+                commands, urls = [], []
+                def fake_run(command, **kw):
+                    commands.append(command)
+                    if command[:2] == ['systemctl', 'reload'] and not reload_ok:
+                        raise subprocess.CalledProcessError(1, command)
+                    return subprocess.CompletedProcess(command, 0)
+                def fake_probe(_deployment, url):
+                    urls.append(url)
+                    if url.startswith('https://') and not public_ok:
+                        raise ValueError('probe refused')
+                    return {'cpu': {'count': 2}, 'mem': {'available': 4096}}
+                shell = Mock(run=fake_run, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError)
+                return commands, urls, shell, fake_probe
+
+            def run_capacity(apply, verify, shell, probe):
+                args = Mock(apply=apply, verify=verify, restart=False)
+                with patch.multiple(setup.media, APP=app, CFG=cfg_dir, SYSTEMD=systemd, subprocess=shell), \
+                        patch.object(setup.media, 'require_media_sudo'), \
+                        patch.object(setup.media, 'pilot_deployment', return_value=deployment), \
+                        patch.object(setup.media, 'probe_capacity', side_effect=probe), \
+                        patch.object(setup.media, 'locked_config', return_value=nullcontext()), \
+                        patch.object(setup.media.os, 'fchown'), redirect_stdout(StringIO()) as out:
+                    setup.media.configure_capacity(args)
+                return out.getvalue()
+
+            unit_path = systemd/'school-classroom-metrics.service'
+            # A public probe failure with a working reload is a real failure: roll everything
+            # back, including a freshly created unit.
+            commands, urls, shell, probe = harness(reload_ok=True, public_ok=False)
+            with self.assertRaisesRegex(ValueError, 'not completed'):
+                run_capacity(True, True, shell, probe)
+            self.assertFalse((app/'metrics.py').exists(), 'metrics program removed on rollback')
+            self.assertFalse(unit_path.exists(), 'fresh unit removed on rollback')
+            self.assertNotIn('/capacity', caddy.read_text())
+            # A managed edge unit without reload support must not roll back: keep the change,
+            # probe only locally, and defer the public check to a manual edge restart.
+            commands, urls, shell, probe = harness(reload_ok=False, public_ok=True)
+            text = run_capacity(True, True, shell, probe)
+            script = app/'metrics.py'
+            self.assertEqual(script.read_bytes(), (ROOT/'server'/'metrics.py').read_bytes())
+            self.assertEqual(script.stat().st_mode & 0o777, 0o644,
+                             'the service user must be able to read its own program file')
+            self.assertTrue(unit_path.exists())
+            self.assertIn('/capacity', caddy.read_text())
+            self.assertEqual(urls, ['http://127.0.0.1:7884/capacity'], 'public probe deferred without a reload')
+            self.assertIn('capacity_probe_public=deferred', text)
+            self.assertEqual([c for c in commands if c[:2] == ['systemctl', 'reload']],
+                             [['systemctl', 'reload', 'caddy'], ['systemctl', 'reload', 'school-classroom-https.service']])
+            # Read-only verification reports both probes; a missing public route is not fatal.
+            commands, urls, shell, probe = harness(reload_ok=False, public_ok=False)
+            text = run_capacity(False, True, shell, probe)
+            self.assertIn('capacity_probe=ok', text)
+            self.assertIn('capacity_probe_public=not_ready', text)
+            self.assertEqual(len(urls), 2)
+
     def test_historical_pairing_is_frozen(self):
         pairing = ARTIFACTS / 'baci-classroom-site-pairing-v0.1.31.zip'
         self.assertEqual(sha256(pairing.read_bytes()).hexdigest(),

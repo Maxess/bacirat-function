@@ -776,6 +776,11 @@ def configure_capacity(args):
             if args.verify:
                 result = probe_capacity(deployment, 'http://127.0.0.1:7884/capacity')
                 print('capacity_probe=ok cpu=%d mem_available=%d' % (result['cpu']['count'], result['mem']['available']))
+                try:
+                    probe_capacity(deployment, 'https://' + caddy_wanted.split(' {', 1)[0] + '/capacity')
+                    print('capacity_probe_public=ok')
+                except (ValueError, OSError) as error:
+                    print(f'capacity_probe_public=not_ready ({error})')
             print(f'capacity_metrics={state} change_needed={"no" if state == "yes" else "yes"} applied=no restarted=no')
             return
         if state == 'yes':
@@ -799,7 +804,9 @@ def configure_capacity(args):
             print('backup=' + ','.join(str(path) for path in backups), flush=True)
         previous = (current_script, unit_before, unit_info, caddy_before, caddy_info)
         try:
-            write_private(script_path, script_source.read_text(encoding='utf-8'), mode=0o600)
+            # Root-owned 0644 like the fresh install: the service runs as the
+            # media account and must be able to read its own program file.
+            write_private(script_path, script_source.read_text(encoding='utf-8'), mode=0o644)
             if unit_change:
                 if unit_info is None:
                     write_private(unit_path, unit_wanted, mode=0o644)
@@ -810,28 +817,39 @@ def configure_capacity(args):
             subprocess.run(['systemctl', 'daemon-reload'], check=True)
             subprocess.run(['systemctl', 'enable', '--now', f'{NAME}-metrics.service'], check=True,
                            stdout=subprocess.DEVNULL)
-            try:  # Pick up the new /capacity route; a missing edge unit is the guide's manual step.
+            reloaded = False
+            try:  # Pick up the new /capacity route; managed edge units may not support reload.
                 subprocess.run(['systemctl', 'reload', 'caddy'], check=True, stdout=subprocess.DEVNULL)
+                reloaded = True
             except (OSError, subprocess.SubprocessError):
                 try:
                     subprocess.run(['systemctl', 'reload', 'school-classroom-https.service'], check=True,
                                    stdout=subprocess.DEVNULL)
+                    reloaded = True
                 except (OSError, subprocess.SubprocessError):
-                    print('caddy_reload=manual (reload the HTTPS edge to publish /capacity)')
+                    print('caddy_reload=manual (restart the HTTPS edge in a quiet window to publish /capacity)')
             if args.verify:
                 result = probe_capacity(deployment, 'http://127.0.0.1:7884/capacity')
                 print('capacity_probe=ok cpu=%d mem_available=%d' % (result['cpu']['count'], result['mem']['available']))
-                probe_capacity(deployment, 'https://' + caddy_wanted.split(' {', 1)[0] + '/capacity')
-                print('capacity_probe_public=ok')
+                if reloaded:
+                    probe_capacity(deployment, 'https://' + caddy_wanted.split(' {', 1)[0] + '/capacity')
+                    print('capacity_probe_public=ok')
+                else:
+                    print('capacity_probe_public=deferred (restart the HTTPS edge, then run: install.py capacity --verify)')
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             old_script, old_unit, old_unit_info, old_caddy, old_caddy_info = previous
             try:
                 if old_script:
-                    write_private(script_path, old_script.decode('utf-8'), mode=0o600)
+                    write_private(script_path, old_script.decode('utf-8'), mode=0o644)
                 elif script_path.exists():
                     script_path.unlink()
-                if unit_change and old_unit:
-                    replace_pilot_config(unit_path, unit_wanted, old_unit, old_unit_info, private=False)
+                if unit_change:
+                    if old_unit:
+                        replace_pilot_config(unit_path, unit_wanted, old_unit, old_unit_info, private=False)
+                    else:
+                        subprocess.run(['systemctl', 'disable', '--now', f'{NAME}-metrics.service'],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        unit_path.unlink(missing_ok=True)
                 if caddy_change:
                     replace_pilot_config(caddy_path, caddy_wanted, old_caddy, old_caddy_info, private=False)
                 subprocess.run(['systemctl', 'daemon-reload'], check=True)
