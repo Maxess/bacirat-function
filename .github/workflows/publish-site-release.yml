@@ -1,4 +1,6 @@
 name: Publish site upgrade release
+# The matching release tag (site-$version) must exist before its assets can be
+# attached: create the release first, then this workflow fills it idempotently.
 on:
   push:
     paths:
