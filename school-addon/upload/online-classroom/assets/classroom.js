@@ -52,6 +52,7 @@
     const roomClass = Number(root.dataset.class);
     const api = (action, data = {}, options) => request(root, action, {class: roomClass, ...data}, options);
     const student = (id) => /^student-[1-9]\d{0,17}$/.test(id);
+    const guest = (id) => /^guest-[1-9]\d{0,5}$/.test(id);
     const persian = new Intl.NumberFormat('fa-IR');
     const faDigits = text => text.replace(/[0-9]/g, digit => persian.format(Number(digit)));
     const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
@@ -220,6 +221,7 @@
     }
     function personName(person) {
         if (student(person.identity)) return state.profiles?.[person.identity]?.name || 'دانش‌آموز';
+        if (guest(person.identity)) return state.profiles?.[person.identity]?.name || person.name || 'کاربر مهمان';
         return person.name || 'مسئول کلاس';
     }
     function duration(value) {
@@ -468,6 +470,18 @@
                 if (active !== link || !hasAccess() || scope().sid !== local.sid) return;
                 flow++; // An older status response cannot put back the previous wake setting.
                 state = {...state, wakeMode:result.wakeMode};
+            } finally { refresh(); }
+        });
+    }
+
+    function changeGuestAccess(enabled) {
+        return run(async () => {
+            if (!staff || !hasAccess()) return;
+            const link = active, local = scope(link);
+            try {
+                const result = await api('guest-access', {...local, enabled});
+                if (active !== link || !hasAccess() || scope().sid !== local.sid) return;
+                state = {...state, guest:result.guest};
             } finally { refresh(); }
         });
     }
@@ -851,6 +865,12 @@
     }
     function renderAccessMenu(live) {
         el('access-features').hidden = !live;
+        const guestOn = state.guest?.enabled === true;
+        el('guest-entry').hidden = !live;
+        el('guest-link-row').hidden = !live || !guestOn;
+        el('guest-access').setAttribute('aria-pressed', String(guestOn));
+        el('guest-access').disabled = !live || busy;
+        if (guestOn && state.guest?.url) el('guest-link').value = state.guest.url;
         el('access-camera').hidden = !state.cameraCodec;
         el('camera-unavailable').hidden = !!state.cameraCodec;
         el('pupil-screen-hint').hidden = state.pupilScreenEnabled !== true;
@@ -1855,7 +1875,7 @@
         el('open').addEventListener('click', () => run(async () => {
             if (state.phase === 'closing' || !state.ready || permanent || active || retiring || connecting || opening) return;
             const choice = state.slot || el('slot').value;
-            const slot = choice === fridaySlot || isRepeatSlot(choice) ? choice : Number(choice);
+            const slot = choice === fridaySlot || isRepeatSlot(choice) || choice === 'virtual' ? choice : Number(choice);
             if (!slot) return;
             optedIntoTest = slot === fridaySlot;
             wanted = true;
@@ -1875,6 +1895,18 @@
             el(`all-${feature}-give`).addEventListener('click', () => changeAccess(feature,true));
             el(`all-${feature}-cut`).addEventListener('click', () => changeAccess(feature,false));
         }
+        el('guest-access').addEventListener('click', () => changeGuestAccess(state.guest?.enabled !== true));
+        el('guest-copy').addEventListener('click', async () => {
+            const url = state.guest?.url, input = el('guest-link');
+            if (!url) return;
+            try {
+                if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url);
+                else { input.select(); document.execCommand('copy'); }
+                note('لینک ورود کاربر مهمان کپی شد.');
+            } catch (err) {
+                input.select(); note('لینک انتخاب شد؛ آن را کپی کن.');
+            }
+        });
         if (recordButton) {
             recordButton.addEventListener('click', () => {
                 if (!hasAccess() || busy || !state.recording?.start) return;

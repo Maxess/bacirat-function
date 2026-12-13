@@ -149,7 +149,7 @@ function cl_board_presenter(array $lesson, int $now): ?string
 {
     if (($lesson['phase'] ?? null) !== 'live') return null;
     $staff = $lesson['staff']; // Reconciled with eligible school accounts and the SFU, not supplied by the browser.
-    $present = static fn(string $who): bool => isset($staff[$who]) && cl_media_identity($who) && !cl_media_identity($who, true)
+    $present = static fn(string $who): bool => isset($staff[$who]) && cl_staff_identity($who)
         && cl_entered($lesson, ['identity'=>$who], $staff[$who], $now);
     foreach (['teacher-' . ($lesson['teacher'] ?? 0), $lesson['board_host'] ?? ''] as $preferred) {
         if ($present($preferred)) return $preferred;
@@ -262,6 +262,14 @@ function cl_staff_schedule(ClassroomStore $s, array $cfg, array $class, array $a
     $next = null;
     $soonest = PHP_INT_MAX;
     $date = cl_day($now)->format('Y-m-d');
+    // Grade/general virtual classes have no timetable and no subject: one explicit start is enough.
+    if (($class['kind'] ?? '') !== '') {
+        return ['date'=>$date, 'timed'=>false, 'next'=>null, 'choices'=>[[
+            'id'=>'virtual',
+            'label'=>$class['kind'] === 'general' ? 'شروع کلاس کلی' : 'شروع کلاس پایه‌ای',
+            'manual'=>true,
+        ]]];
+    }
     if (cl_is_staff($actor) && cl_friday_window($cfg, $now) !== null) {
         $choices[] = ['id'=>CL_FRIDAY_SLOT, 'label'=>CL_FRIDAY_TITLE . ' · ' . CL_FRIDAY_HOURS];
     }
@@ -313,6 +321,13 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
         $id = ($lesson['test'] ?? null) === $test['id'] ? $lesson['id'] : bin2hex(random_bytes(16));
         $slot = ['id'=>CL_FRIDAY_SLOT,'period'=>'آزمایشی','subject'=>CL_FRIDAY_TITLE,'teacher'=>$actor['role'] === 'teacher' ? $actor['id'] : 0];
         $teacherName = $actor['name'];
+    } elseif (($class['kind'] ?? '') !== '') {
+        // Grade/general virtual classes have no timetable and no subject choice: the bell itself
+        // carries «کلاس پایه‌ای» or «کلاس کلی», which is also what the attendance message shows.
+        $slot = ['id'=>0, 'period'=>'زنگ کلاس', 'subject'=>$class['kind'] === 'general' ? 'کلاس کلی' : 'کلاس پایه‌ای',
+            'teacher'=>0, 'teacher_name'=>$actor['name']];
+        $teacherName = $actor['name'];
+        $id = cl_lesson_id($class, $slot['period'], $date);
     } else {
         $original = null;
         if (is_string($choice) && preg_match('/\A' . CL_REPEAT_PREFIX . '([a-f0-9]{32})\z/', $choice, $m)) {
@@ -542,7 +557,9 @@ function cl_room_presence(array $lesson, int $now, callable $rpc, array &$peers)
     $people = [];
     foreach ($peers as $id=>$p) {
         $sid = $p['sid'];
-        if (!str_starts_with($id, 'student-')) {
+        // Pupils and guests are ordinary attendees: their session pulse plus the SFU sample is
+        // enough. The stricter check below is only about who may supervise.
+        if (!str_starts_with($id, 'student-') && !cl_guest_identity($id)) {
             // Snapshots may lag behind a disconnected or replaced teacher. Only a matching active SID can supervise.
             $pulse = $lesson['pulses'][$id] ?? null;
             if (!$pulse || $pulse['sid'] !== $sid || $pulse['at'] < $now - CL_PULSE_TTL) continue;
@@ -604,7 +621,7 @@ function cl_prime_presence(ClassroomStore $s, array $class, callable $rpc, int $
             $interval = $starting && !empty($live['event_received']) ? CL_START_SAMPLE_INTERVAL : CL_SAMPLE_INTERVAL;
             if ($now - ($live['last_attempt'] ?? 0) < $interval) return null;
             if ($live['room'] === null || $live['phase'] === 'closing' || $live['phase'] === 'paused') return null;
-            if ($starting ? !array_filter($live['pulses'] ?? [], static fn($pulse, $who) => cl_media_identity($who) && !cl_media_identity($who, true)
+            if ($starting ? !array_filter($live['pulses'] ?? [], static fn($pulse, $who) => cl_staff_identity($who)
                 && $pulse['at'] >= $now - CL_PULSE_TTL, ARRAY_FILTER_USE_BOTH) : empty($live['event_received'])) return null;
             $live['last_attempt'] = $now;
             $s->put('lesson', $live['id'], $live);
@@ -630,7 +647,8 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
 {
     $test = cl_is_friday_test($lesson);
     $valid = $class !== null && $class['year'] === $lesson['year'] && !cl_lesson_expired($cfg, $lesson, $now);
-    if ($valid && !$test) $valid = cl_matches_slot($lesson, cl_get_slot($s->db, $class, $lesson['slot'], $now));
+    // A virtual grade/general bell has no timetable row to revalidate against; its class is its slot.
+    if ($valid && !$test && ($class['kind'] ?? '') === '') $valid = cl_matches_slot($lesson, cl_get_slot($s->db, $class, $lesson['slot'], $now));
     $closingNow = false;
     if (!$valid) {
         $closingNow = $lesson['phase'] !== 'closing';
@@ -711,8 +729,11 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
         throw $error;
     }
     $students = $staff = [];
+    $guestSeats = 0;
     foreach ($observed as $identity=>$sid) {
         [$role, $pk] = explode('-', $identity, 2);
+        // A guest occupies a seat without a school account and never supervises.
+        if ($role === 'guest') { $guestSeats++; continue; }
         if ($role === 'student') { $students[] = (int)$pk; continue; }
         $account = cl_school_account($s->db, $role, cl_id($pk), $lesson['year']);
         if ($account && cl_can_lesson($lesson, $account)) $staff[$identity] = true;
@@ -730,7 +751,7 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
     // bell is paused. Fewer people is normal: the teacher's link dropped, a pupil closed the tab, or
     // a device lost its media. Ending the class for everyone on a drop is exactly what must not
     // happen, so only the excess case retires the bell.
-    if (count($observed) > count($staff) + count($roster)) cl_pause($lesson);
+    if (count($observed) > count($staff) + count($roster) + $guestSeats) cl_pause($lesson);
     else {
         $lesson['roster'] += $roster;
         $previous = $lesson['seen'];
@@ -763,8 +784,10 @@ function cl_set_access(ClassroomStore $s, array $cfg, array $lesson, array $acto
     $feature = $body['feature'] ?? null;
     $enabled = $body['enabled'] ?? null;
     $identity = $body['identity'] ?? null; // null/omitted is the whole class in this lesson only.
-    if (!in_array($feature, ['mic','camera','board'], true) || !is_bool($enabled)
-        || ($identity !== null && !cl_media_identity($identity, $feature === 'board'))) {
+    // Guests may receive mic and camera like any pupil, but never the board pen.
+    $known = $identity === null || cl_media_identity($identity, $feature === 'board')
+        || ($feature !== 'board' && cl_guest_identity($identity));
+    if (!in_array($feature, ['mic','camera','board'], true) || !is_bool($enabled) || !$known) {
         throw new ClassroomError(400, 'نوع دسترسی یا شرکت‌کننده معتبر نیست.');
     }
     // The presenter can grant ink, not navigation. Supervisors can still withdraw an existing grant.
@@ -809,6 +832,25 @@ function cl_set_access(ClassroomStore $s, array $cfg, array $lesson, array $acto
         }
     }
     return ['access'=>$lesson['access']];
+}
+
+/** Guest entry state for the class menu: the toggle plus the ready-to-copy link. */
+function cl_guest_state(array $lesson, array $class): array
+{
+    $token = $lesson['guest']['token'] ?? null;
+    $enabled = is_string($token) && preg_match('/^[a-f0-9]{32}$/D', $token) === 1;
+    return ['enabled'=>$enabled, 'url'=>$enabled ? cl_href(['class'=>$class['id'], 'guest'=>$token]) : null];
+}
+
+function cl_set_guest_access(ClassroomStore $s, array $cfg, array $lesson, array $class, array $actor, array $body, int $now): array
+{
+    if (!cl_is_staff($actor)) throw new ClassroomError(403, 'تغییر دسترسی فقط برای دبیر یا مسئول مجاز است.');
+    $enabled = $body['enabled'] ?? null;
+    if (!is_bool($enabled)) throw new ClassroomError(400, 'نوع دسترسی معتبر نیست.');
+    if ($enabled) $lesson['guest'] = ['token'=>bin2hex(random_bytes(16)), 'by'=>(int)($actor['id'] ?? 0), 'at'=>$now];
+    else unset($lesson['guest']);
+    $s->put('lesson', $lesson['id'], $lesson);
+    return ['guest'=>cl_guest_state($lesson, $class)];
 }
 
 const CL_WAKE_MODES = ['live', 'idle', 'system'];
@@ -966,7 +1008,8 @@ function cl_evict_pupils(array $lesson, int $now, callable $rpc): bool
     catch (ClassroomError $error) { return false; }
     $ok = true;
     foreach ($observed as $identity=>$sid) {
-        if (!cl_media_identity($identity, true)) continue;
+        // Pupils and guests leave together when the teacher-outage grace expires.
+        if (!cl_media_identity($identity, true) && !cl_guest_identity($identity)) continue;
         try { $rpc('RemoveParticipant', $lesson['room'], ['room'=>$lesson['room'], 'identity'=>$identity]); }
         catch (ClassroomError $error) { if ($error->status !== 409) $ok = false; }
     }

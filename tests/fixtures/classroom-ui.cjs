@@ -35,6 +35,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
         'audio-only','audio-only-label','request-progress','camera','screen-toggle','camera-strip','camera-preview','camera-preview-video','camera-preview-name','screen-panel','screen-video','screen-label','audio-tracks','chat-log','chat-form','chat-text','leave','microphone','enable-audio','people-count',
         'toggle-people','toggle-chat','people-panel','chat-panel','chat-empty','lesson-start','lesson-start-time','speaker-strip','speakers','recording-status',
         ...(staff ? ['slot','open','close','close-label','staff-start','toggle-access','room-permissions','access-menu','access-features','access-camera','camera-unavailable','pupil-screen-hint','permission-icons',
+            'guest-entry','guest-link-row','guest-access','guest-link','guest-copy',
             'quality-open','quality-dialog','quality-form','quality-message','quality-save','quality-cancel','board-screen-hint',
             'record-board-display','record-practice-help','record-screen-display',
             'record-start','record-start-dialog','record-start-yes','record-start-cancel',

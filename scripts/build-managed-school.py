@@ -178,6 +178,8 @@ def plugin_entries(pdf_archive):
              'label': 'فاصلهٔ پایان واقعی زنگ تا امکان شروع ساخت فیلم (دقیقه؛ پیش‌فرض: ۱۸۰)'},
             {'key': 'recording_secret', 'type': 'secret', 'label': 'کلید مستقل سرویس ضبط (فقط برای ضبط؛ متفاوت از کلید رسانه)', 'min': 32, 'max': 128},
             {'key': 'repeat_bells', 'type': 'switch', 'label': 'اجازهٔ برگزاری مجدد زنگ پایان‌یافته در همان روز (دستی، با گزارش جدا)'},
+            {'key': 'grade_classes', 'type': 'switch', 'label': 'فعالسازی برگزاری کلاس پایه ای (دانش‌آموزان هر پایه فقط با هم‌پایه‌ای‌ها)'},
+            {'key': 'general_class', 'type': 'switch', 'label': 'ورود به صورت کلی (یک کلاس برای دانش‌آموزان همهٔ پایه‌ها)'},
             {'key': 'attendance_min_minutes', 'type': 'integer', 'min': 0, 'max': 120, 'default': 0,
              'label': 'حداقل حضور برای اعلان (دقیقه؛ صفر: بدون حداقل)'},
             {'key': 'notify_school_bale', 'type': 'switch', 'label': 'ارسال حضور به گفت‌وگوهای خصوصی ربات بله'},

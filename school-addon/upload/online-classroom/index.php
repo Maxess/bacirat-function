@@ -30,9 +30,25 @@ try {
         $reports = cl_reports($s, $actor);
     } else {
         $year = cl_current_year($s->db);
-        $actor = cl_school_user($s->db, $_SESSION ?? [], $year);
+        if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'create-xclass') {
+            // Plain POST form: the page's CSP is script-src 'self', so class creation is server-side.
+            if (!hash_equals(cl_context()['csrf'], (string)($_POST['csrf'] ?? ''))) {
+                throw new ClassroomError(403, 'نشست صفحه معتبر نیست؛ صفحه را دوباره باز کن.');
+            }
+            $creator = cl_school_user($s->db, $_SESSION ?? [], $year);
+            $created = cl_create_xclass($s, $cfg, $year, ($_POST['kind'] ?? '') === 'general' ? 'general' : 'grade',
+                cl_id($_POST['grade'] ?? 0), $creator);
+            header('Location: ' . cl_href(['class'=>$created['id']]), true, 303);
+            return;
+        }
+        if (isset($_GET['guest'], $_GET['class'])) {
+            // A guest link opens the room directly: no login and no intermediate page.
+            $actor = cl_guest_login($s, $cfg, cl_id($_GET['class']), (string)$_GET['guest']);
+        } else {
+            $actor = cl_request_actor($s, $_SESSION ?? [], $year, cl_id($_GET['class'] ?? 0));
+        }
         $friday = cl_is_staff($actor) && cl_friday_window($cfg, $now) !== null;
-        $classes = array_filter(cl_classes($s->db, $year), static fn($c) => cl_access_class($s->db, $c, $actor, $friday));
+        $classes = array_filter(cl_all_classes($s, $cfg, $s->db, $year), static fn($c) => cl_access_class($s->db, $c, $actor, $friday));
         if (isset($_GET['class'])) $class = $classes[cl_id($_GET['class'])] ?? throw new ClassroomError(403, 'این کلاس برای حساب تو در دسترس نیست.');
         if ($liteRoute) {
             // Retire old lesson URLs to the canonical room (or ordinary class list), never a snapshot page.
@@ -118,6 +134,26 @@ $pageTitle = $roomPage ? trim($schoolName . ' ' . $classLabel)
             <p class="meta"><time datetime="<?= cl_html($bellDate) ?>"><?= cl_html(cl_display_day($bellDate)) ?></time> · وقت تهران</p>
             <?php if ($friday): ?><p role="status">آزمایش جمعه تا نیمه‌شب تهران فعال است. کلاس را انتخاب کن؛ <?= (cl_friday_window($cfg, $now)['students'] ?? false) ? 'دانش‌آموزانِ همان کلاس پس از اتصال دبیر اجازهٔ ورود دارند.' : 'جلسه فقط برای دبیران و مسئولان مجاز است.' ?> آزمایش گزارش رسمی یا اعلان ندارد.</p><?php endif; ?>
             <?php if (!$classes): ?><p>برای این حساب در سال جاری کلاس قابل دسترسی نیست. عضویت یا برنامهٔ هفتگی را بررسی کن.</p><?php endif; ?>
+            <?php if ($staff && (($cfg['grade_classes'] ?? false) === true || ($cfg['general_class'] ?? false) === true)): ?>
+            <form class="class-create" method="post" action="<?= cl_html(cl_href(['view'=>'classes'])) ?>">
+                <input type="hidden" name="action" value="create-xclass">
+                <input type="hidden" name="csrf" value="<?= cl_html(cl_context()['csrf']) ?>">
+                <?php if (($cfg['grade_classes'] ?? false) === true): ?>
+                <label>کلاس پایه‌ای (هر پایه جداگانه)
+                    <select name="grade">
+                        <option value="1">اول</option><option value="2">دوم</option><option value="3">سوم</option>
+                        <option value="4">چهارم</option><option value="5">پنجم</option><option value="6">ششم</option>
+                        <option value="7">هفتم</option><option value="8">هشتم</option><option value="9">نهم</option>
+                        <option value="10">دهم</option><option value="11">یازدهم</option><option value="12">دوازدهم</option>
+                    </select>
+                </label>
+                <button type="submit" name="kind" value="grade">ایجاد کلاس پایه‌ای</button>
+                <?php endif; ?>
+                <?php if (($cfg['general_class'] ?? false) === true): ?>
+                <button type="submit" name="kind" value="general">ایجاد کلاس کلی</button>
+                <?php endif; ?>
+            </form>
+            <?php endif; ?>
             <div class="class-grid">
             <?php foreach ($classes as $c): ?><a class="class-link" href="<?= cl_html(cl_href(['class'=>$c['id']])) ?>"><strong><?= cl_html($c['name']) ?></strong><small><?= $staff ? 'برنامه و اتاق کلاس' : 'ورود به اتاق انتظار' ?></small></a><?php endforeach; ?>
             </div>

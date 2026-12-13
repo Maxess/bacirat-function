@@ -91,6 +91,14 @@ function cl_room_icon(string $name): string
                         <p class="access-hint">میکروفون و دوربین را هر نفر خودش روشن می‌کند.</p>
                         <p class="access-hint" id="pupil-screen-hint" hidden>برای اجازهٔ اشتراک صفحه، دکمهٔ کنار نام دانش‌آموز را بزن. در هر لحظه فقط یک نفر می‌تواند ارائه کند.</p>
                     </div>
+                    <div class="access-row" id="guest-entry">
+                        <span class="access-name"><?= cl_room_icon('people') ?> گزینه دسترسی ورود کاربر مهمان</span>
+                        <button type="button" class="subtle-button" id="guest-access" aria-pressed="false">فعال</button>
+                    </div>
+                    <div class="guest-link-row" id="guest-link-row" hidden>
+                        <input id="guest-link" class="guest-link" dir="ltr" readonly aria-label="لینک ورود کاربر مهمان">
+                        <button type="button" class="subtle-button" id="guest-copy">کپی لینک ورود کاربر مهمان</button>
+                    </div>
                     <div class="access-actions">
                         <button type="button" id="record-start" class="icon-button" aria-haspopup="dialog" aria-controls="record-start-dialog" hidden><?= cl_room_icon('record') ?><span>ضبط کلاس</span></button>
                         <?php if (cl_quality_enabled($cfg)): ?>

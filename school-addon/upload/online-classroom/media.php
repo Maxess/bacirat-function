@@ -6,8 +6,18 @@ const CL_TRACK_SOURCES = [1 => 'CAMERA', 2 => 'MICROPHONE', 3 => 'SCREEN_SHARE',
 
 function cl_media_identity(mixed $value, bool $studentsOnly = false): bool
 {
+    if (!is_string($value)) return false;
+    // Anonymous guests are ordinary room identities in the general grammar; only pupils are
+    // school identities in the students-only grammar (photos, attendance, pupil screen targets).
+    if (preg_match('/^guest-[1-9][0-9]{0,5}$/D', $value) === 1) return !$studentsOnly;
     $roles = $studentsOnly ? 'student' : '(student|teacher|admin)';
-    return is_string($value) && preg_match('/^' . $roles . '-[1-9]\d{0,17}$/D', $value) === 1;
+    return preg_match('/^' . $roles . '-[1-9]\d{0,17}$/D', $value) === 1;
+}
+
+/** School staff identities only: a guest is an attendee and never a supervisor. */
+function cl_staff_identity(mixed $value): bool
+{
+    return is_string($value) && preg_match('/^(teacher|admin)-[1-9]\d{0,17}$/D', $value) === 1;
 }
 
 function cl_media_bad_reply(): ClassroomError
@@ -73,7 +83,7 @@ function cl_access_enabled(array $lesson, string $feature, ?string $identity = n
     // Screen sharing is in the same list: a class-wide restriction on pupils must never take the
     // teacher's own share away, otherwise the class loses the very source it is watching.
     if (in_array($feature, ['mic', 'camera', 'screen'], true) && $identity !== null
-        && cl_media_identity($identity) && !cl_media_identity($identity, true)
+        && cl_staff_identity($identity)
         && isset($lesson['staff'][$identity]) && ($lesson['seen'][$identity] ?? null) === $lesson['staff'][$identity]) return true;
     $rule = $lesson['access'][$feature] ?? [];
     if ($identity !== null && isset($rule['members'][$identity])) return $rule['members'][$identity] === true;

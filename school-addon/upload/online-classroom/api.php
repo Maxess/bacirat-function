@@ -21,8 +21,9 @@ cl_json_reply(static function (): array {
     if ($isUpload) $body['board'] = cl_id($body['board'] ?? null);
     $s = cl_store();
     $year = cl_current_year($s->db);
-    $actor = cl_school_user($s->db, $session, $year);
-    $class = cl_classes($s->db, $year)[cl_id($body['class'] ?? null)] ?? throw new ClassroomError(403, 'این کلاس برای حساب تو در دسترس نیست.');
+    $class = cl_all_classes($s, $cfg, $s->db, $year)[cl_id($body['class'] ?? null)]
+        ?? throw new ClassroomError(403, 'این کلاس برای حساب تو در دسترس نیست.');
+    $actor = cl_request_actor($s, $session, $year, $class['id']);
     if ($action === 'book-import') return cl_book_import($s,$cfg,$class,$actor,$body);
     $rpc = static fn(string $method, string $room, array $data): array => cl_rpc($cfg, $room, $method, $data);
     // One media sample may be fetched before the class lock: the critical section every status
@@ -106,6 +107,7 @@ cl_json_reply(static function (): array {
                     if (cl_is_staff($actor) && cl_pupil_screen_enabled($cfg)) $result['pupilScreenEnabled'] = true;
                 }
                 if (cl_is_staff($actor)) $result += ['access'=>$lesson['access'] ?? [], 'members'=>$lesson['seen'],
+                    'guest'=>cl_guest_state($lesson, $class),
                     'mediaPending'=>($lesson['media_pending'] ?? false) === true];
             }
             return $result;
@@ -153,6 +155,7 @@ cl_json_reply(static function (): array {
         if ($action === 'set-wake') return cl_set_wake($s, $lesson, $actor, $body);
         if ($action === 'set-quality') return cl_set_quality($s, $cfg, $class, $lesson, $actor, $body, $now);
         if ($action === 'set-access') return cl_set_access($s, $cfg, $lesson, $actor, $body, $now, $rpc);
+        if ($action === 'guest-access') return cl_set_guest_access($s, $cfg, $lesson, $class, $actor, $body, $now);
         if (in_array($action,['book-accept','book-hold','book-reject','book-retry'],true)) {
             cl_require_board_control($lesson,$actor,$body,$now);
             return cl_book_action($s,$class,$lesson,$body,$action,$isUpload ? cl_preview_upload($_FILES['preview'] ?? null) : null);

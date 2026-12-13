@@ -179,6 +179,21 @@ function cl_school_user(PDO $db, array $session, string $year): array
         ?? throw new ClassroomError(403, 'این حساب برای کلاس آنلاین مجوز فعال ندارد.');
 }
 
+/** A visitor with no school account may hold exactly one guest session for one class. */
+function cl_request_actor(ClassroomStore $s, array $session, string $year, int $classId): array
+{
+    try {
+        cl_session_identity($session);
+    } catch (ClassroomError $error) {
+        if ($error->status !== 401) throw $error; // Conflicting school identities stay an error.
+        $guest = $session['cl_guest'] ?? null;
+        if (is_array($guest) && cl_guest_identity($guest['identity'] ?? '') && (int)($guest['class'] ?? 0) === $classId) {
+            return cl_guest_actor($guest);
+        }
+    }
+    return cl_school_user($s->db, $session, $year);
+}
+
 function cl_is_super_admin(PDO $db, ?array $actor): bool
 {
     return ($actor['role'] ?? null) === 'admin'
@@ -187,12 +202,13 @@ function cl_is_super_admin(PDO $db, ?array $actor): bool
 
 function cl_is_staff(array $actor): bool
 {
-    return $actor['role'] !== 'student';
+    return ($actor['role'] ?? '') !== 'student' && ($actor['role'] ?? '') !== 'guest';
 }
 
 function cl_assigned(array $actor, int $teacher): bool
 {
-    return $actor['office'] !== null || ($actor['role'] === 'teacher' && $actor['id'] === $teacher);
+    // teacher 0 marks a bell with no timetable owner (grade/general virtual classes): any teacher may hold it.
+    return $actor['office'] !== null || ($actor['role'] === 'teacher' && ($teacher === 0 || $actor['id'] === $teacher));
 }
 
 function cl_class_for(PDO $db, array $classes, int $classId, array $actor, bool $friday = false): array
@@ -204,6 +220,14 @@ function cl_class_for(PDO $db, array $classes, int $classId, array $actor, bool 
 
 function cl_access_class(PDO $db, array $class, array $actor, bool $friday = false): bool
 {
+    if (($actor['role'] ?? '') === 'guest') return (int)($actor['guest_class'] ?? 0) === (int)$class['id'];
+    if (($class['kind'] ?? '') !== '') {
+        // Virtual classes: staff hold them; pupils enter grade-by-grade or as one general school class.
+        if ($actor['role'] !== 'student') return cl_is_staff($actor);
+        if ($actor['year'] !== $class['year']) return false;
+        return $class['kind'] === 'general'
+            || ($actor['class'] !== null && cl_grade_number((string)$actor['class']) === $class['grade']);
+    }
     if ($actor['role'] === 'student') return $actor['class'] === $class['key'] && $actor['year'] === $class['year'];
     if ($friday || $actor['office']) return true; // The demo only widens visibility for authenticated staff.
     $rows = cl_query($db, 'SELECT class_name,academic_year FROM class_schedules WHERE teacher_id=?', [$actor['id']]);
@@ -213,7 +237,129 @@ function cl_access_class(PDO $db, array $class, array $actor, bool $friday = fal
 
 function cl_slot_class(array $slot, array $class): bool
 {
-    return cl_year($slot['academic_year']) === $class['year'] && cl_class_key($slot['class_name']) === $class['key'];
+    if (cl_year($slot['academic_year']) !== $class['year']) return false;
+    // Grade classes gather every pupil of one grade; the general class gathers the whole school.
+    if (($class['kind'] ?? '') === 'grade') return cl_grade_number((string)$slot['class_name']) === $class['grade'];
+    if (($class['kind'] ?? '') === 'general') return true;
+    return cl_class_key($slot['class_name']) === $class['key'];
+}
+
+/** Grade number (1..12) inferred from a school class name; null when the name names no grade. */
+function cl_grade_number(string $name): ?int
+{
+    // Longest words first: «یازدهم» contains «دهم», «دوازدهم» contains it too.
+    static $grades = ['دوازدهم'=>12, 'یازدهم'=>11, 'دهم'=>10, 'نهم'=>9, 'هشتم'=>8, 'هفتم'=>7,
+        'ششم'=>6, 'پنجم'=>5, 'چهارم'=>4, 'سوم'=>3, 'دوم'=>2, 'اول'=>1];
+    $flat = cl_class_key($name);
+    foreach ($grades as $word => $grade) if (str_contains($flat, $word)) return $grade;
+    // Numeric forms keep their separators («7/1» is grade 7, not the ambiguous key «71»).
+    $ascii = strtr($name, ['۰'=>'0', '۱'=>'1', '۲'=>'2', '۳'=>'3', '۴'=>'4', '۵'=>'5', '۶'=>'6', '۷'=>'7', '۸'=>'8', '۹'=>'9',
+        '٠'=>'0', '١'=>'1', '٢'=>'2', '٣'=>'3', '٤'=>'4', '٥'=>'5', '٦'=>'6', '٧'=>'7', '٨'=>'8', '٩'=>'9']);
+    return preg_match('~(?:^|[^0-9])(1[0-2]|[1-9])(?:[^0-9]|$)~', $ascii, $parts) ? (int)$parts[1] : null;
+}
+
+/** Grade words for virtual class labels, matching cl_class_label's vocabulary. */
+function cl_grade_word(int $grade): string
+{
+    static $words = [1=>'اول', 2=>'دوم', 3=>'سوم', 4=>'چهارم', 5=>'پنجم', 6=>'ششم',
+        7=>'هفتم', 8=>'هشتم', 9=>'نهم', 10=>'دهم', 11=>'یازدهم', 12=>'دوازدهم'];
+    return $words[$grade] ?? '';
+}
+
+/** Virtual class ids sit in a reserved band: never collide with school classes, always valid for
+ *  cl_id()/cl_room_class() (positive, ≤ 2147483647). Grade 1..12 → base+grade; general → base+20. */
+const CL_XCLASS_BASE = 2000000000;
+
+function cl_xclass_id(string $kind, int $grade = 0): int
+{
+    return CL_XCLASS_BASE + ($kind === 'general' ? 20 : $grade);
+}
+
+function cl_xclass_label(string $kind, int $grade = 0): string
+{
+    return $kind === 'general' ? 'کلاس کلی' : 'کلاس پایه‌ای ' . cl_grade_word($grade);
+}
+
+function cl_virtual_class_row(array $record): array
+{
+    $id = cl_id($record['id'] ?? 0);
+    $kind = ($record['kind'] ?? '') === 'general' ? 'general' : (($record['kind'] ?? '') === 'grade' ? 'grade' : '');
+    if (!$id || $kind === '') return [];
+    return ['id'=>$id, 'name'=>cl_safe_label((string)($record['name'] ?? ''), 100), 'key'=>(string)($record['key'] ?? ''),
+        'year'=>cl_year((string)($record['year'] ?? '')), 'kind'=>$kind,
+        'grade'=>$kind === 'grade' ? cl_id($record['grade'] ?? 0) : null];
+}
+
+/** Virtual classes live only in the plugin store; the host schema is never altered. */
+function cl_virtual_classes(ClassroomStore $s, array $cfg, string $year): array
+{
+    $out = [];
+    foreach ($s->scan('xclass') as $record) {
+        if (!is_array($record) || cl_year((string)($record['year'] ?? '')) !== $year) continue;
+        $kind = $record['kind'] ?? '';
+        if ($kind === 'grade' && ($cfg['grade_classes'] ?? false) !== true) continue;
+        if ($kind === 'general' && ($cfg['general_class'] ?? false) !== true) continue;
+        $row = cl_virtual_class_row($record);
+        if ($row) $out[$row['id']] = $row;
+    }
+    return $out;
+}
+
+function cl_all_classes(ClassroomStore $s, array $cfg, PDO $db, string $year): array
+{
+    return cl_classes($db, $year) + cl_virtual_classes($s, $cfg, $year);
+}
+
+/** Idempotent creation: one class per (kind, grade) and year; repeated creates refresh the record. */
+function cl_create_xclass(ClassroomStore $s, array $cfg, string $year, string $kind, int $grade, array $actor): array
+{
+    if (!cl_is_staff($actor)) throw new ClassroomError(403, 'ایجاد کلاس پایه‌ای یا کلی فقط برای دبیر یا مسئول مجاز است.');
+    if ($kind === 'general' && ($cfg['general_class'] ?? false) !== true)
+        throw new ClassroomError(409, '«ورود به صورت کلی» در تنظیمات افزونه فعال نیست.');
+    if ($kind === 'grade' && ($cfg['grade_classes'] ?? false) !== true)
+        throw new ClassroomError(409, '«فعالسازی برگزاری کلاس پایه ای» در تنظیمات افزونه فعال نیست.');
+    if ($kind === 'grade' && ($grade < 1 || $grade > 12)) throw new ClassroomError(400, 'پایهٔ تحصیلی کلاس پایه‌ای معتبر نیست.');
+    if ($kind !== 'grade' && $kind !== 'general') throw new ClassroomError(400, 'نوع کلاس مجاز نیست.');
+    $id = cl_xclass_id($kind, $grade);
+    $record = ['id'=>$id, 'name'=>cl_xclass_label($kind, $grade), 'key'=>$kind === 'general' ? 'general' : 'grade-' . $grade,
+        'year'=>$year, 'kind'=>$kind, 'grade'=>$kind === 'grade' ? $grade : null,
+        'created_by'=>(int)($actor['id'] ?? 0), 'created_at'=>time()];
+    $s->put('xclass', (string)$id, $record);
+    return cl_virtual_class_row($record);
+}
+
+function cl_guest_identity(mixed $value): bool
+{
+    return is_string($value) && preg_match('/^guest-[1-9][0-9]{0,5}$/D', $value) === 1;
+}
+
+function cl_guest_actor(array $guest): array
+{
+    return ['id'=>(int)substr((string)$guest['identity'], 6), 'identity'=>(string)$guest['identity'], 'name'=>'کاربر مهمان',
+        'role'=>'guest', 'class'=>null, 'office'=>null, 'guest_class'=>(int)($guest['class'] ?? 0), 'year'=>''];
+}
+
+/** A guest link token opens exactly one live class, directly and without any school account. */
+function cl_guest_login(ClassroomStore $s, array $cfg, int $classId, string $token): array
+{
+    if (!is_string($token) || !preg_match('/^[a-f0-9]{32}$/D', $token))
+        throw new ClassroomError(403, 'لینک ورود کاربر مهمان معتبر نیست.');
+    $lesson = cl_active($s, $classId);
+    if (!$lesson || !hash_equals((string)($lesson['guest']['token'] ?? ''), $token))
+        throw new ClassroomError(403, 'لینک ورود کاربر مهمان معتبر نیست.');
+    if (!in_array($lesson['phase'], ['starting', 'live', 'waiting-teacher'], true))
+        throw new ClassroomError(409, 'کلاس هم‌اکنون برقرار نیست.');
+    $guest = $_SESSION['cl_guest'] ?? null;
+    if (!is_array($guest) || (int)($guest['class'] ?? 0) !== $classId || !cl_guest_identity($guest['identity'] ?? '')) {
+        $guest = ['class'=>$classId, 'identity'=>'guest-' . cl_class_lock($s, $cfg, $classId, static function () use ($s): int {
+            $n = (int)(($s->get('meta', 'guest_seq') ?? [])['seq'] ?? 0) + 1;
+            if ($n > 999999) $n = 1;
+            $s->put('meta', 'guest_seq', ['seq'=>$n]);
+            return $n;
+        })];
+        $_SESSION['cl_guest'] = $guest;
+    }
+    return cl_guest_actor($guest);
 }
 
 function cl_period_key(string $label): string
@@ -342,7 +488,8 @@ function cl_photo_paths(PDO $db, array $ids): array
 function cl_class_profiles(PDO $db, array $class, array $seen): array
 {
     $counts = $present = [];
-    if (!array_filter(array_keys($seen), static fn($id) => cl_media_identity($id, true))) return [];
+    $guests = array_filter(array_keys($seen), static fn($id) => cl_guest_identity($id));
+    if (!array_filter(array_keys($seen), static fn($id) => cl_media_identity($id, true)) && !$guests) return [];
     foreach (cl_roster_rows($db, $class) as $id=>$row) {
         $surname = cl_safe_label((string)$row['last_name'], 90);
         $key = strtolower(cl_class_key($surname));
@@ -358,6 +505,7 @@ function cl_class_profiles(PDO $db, array $class, array $seen): array
         $name = ($counts[$key] ?? 0) > 1 && $initial !== '' ? $initial . "\u{200C}" . $surname : $surname;
         $cards['student-' . $id] = ['name'=>$name !== '' ? $name : 'دانش‌آموز', 'photo'=>cl_photo_relative($photos[$id] ?? null) !== null];
     }
+    foreach ($guests as $id) $cards[$id] = ['name'=>'کاربر مهمان', 'photo'=>false];
     return $cards;
 }
 
