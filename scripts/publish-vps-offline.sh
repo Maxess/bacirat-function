@@ -198,6 +198,9 @@ fi
 #   gh release create vps-offline-v$version --repo $repo --target $commit \
 #       --title "Classroom VPS v$version · Live, recording and HTTPS · Ubuntu 24.04 amd64" \
 #       --draft --latest=false --notes "…"
+# A failed run of this workflow cannot be re-run afterwards; after creating the
+# maintainer draft, re-trigger the publish with a fresh "Publish offline VPS v…"
+# commit that touches this script or docs/vps-offline-release.json.
 id=$(jq -ser --arg commit "$commit" '
     select(length == 1) | .[0] | select(.draft == true and .prerelease == false and .target_commitish == $commit) | .id' <<<"$release")
 [[ "$id" =~ ^[0-9]+$ ]]
