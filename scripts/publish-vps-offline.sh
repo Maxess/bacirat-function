@@ -200,7 +200,10 @@ fi
 #       --draft --latest=false --notes "…"
 # A failed run of this workflow cannot be re-run afterwards; after creating the
 # maintainer draft, re-trigger the publish with a fresh "Publish offline VPS v…"
-# commit that touches this script or docs/vps-offline-release.json.
+# commit that touches this script or docs/vps-offline-release.json. The create
+# step can leave a draft behind and still fail: keep exactly one draft for the
+# tag (delete duplicates via the releases API) before re-triggering, because the
+# guard below accepts only a single exact-target draft.
 id=$(jq -ser --arg commit "$commit" '
     select(length == 1) | .[0] | select(.draft == true and .prerelease == false and .target_commitish == $commit) | .id' <<<"$release")
 [[ "$id" =~ ^[0-9]+$ ]]
