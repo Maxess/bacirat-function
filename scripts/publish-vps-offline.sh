@@ -191,6 +191,10 @@ fi
 # The Actions integration may be prohibited from making a release targeting an
 # earlier commit. A maintainer-created draft is safe only with the exact target
 # and a digest-matching subset of the expected assets. Never alter public assets.
+# Maintainer draft (then re-run this workflow), exactly:
+#   gh release create vps-offline-v$version --repo $repo --target $commit \
+#       --title "Classroom VPS v$version · Live, recording and HTTPS · Ubuntu 24.04 amd64" \
+#       --draft --latest=false --notes "…"
 id=$(jq -ser --arg commit "$commit" '
     select(length == 1) | .[0] | select(.draft == true and .prerelease == false and .target_commitish == $commit) | .id' <<<"$release")
 [[ "$id" =~ ^[0-9]+$ ]]
