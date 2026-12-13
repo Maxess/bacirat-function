@@ -78,14 +78,66 @@ fi
 passes=(current)
 if [[ "$no_upgrades" == true && -s "$bundle/apt-floor/Packages" ]]; then
     cp "$work/frozen.pref" "$work/era.pref"
-    dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\n' | awk -F '\t' '
-        $1 == "installed" {sub(/:amd64$/, "", $2); print $2}
-    ' > "$work/installed.names"
-    awk '
-        NR == FNR { held[$1] = 1; next }
-        /^Package: / { name = $2 }
-        /^Version: / { if (!(name in held)) printf "Package: %s\nPin: version %s\nPin-Priority: 1002\n\n", name, $2 }
-    ' "$work/installed.names" "$bundle/apt-floor/Packages" >> "$work/era.pref"
+    dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${Version}\n' | awk -F '\t' '
+        $1 == "installed" {sub(/:amd64$/, "", $2); print $2 "\t" $3}
+    ' > "$work/installed.versions"
+    # Pin the floor version only for families whose installed members already sit
+    # exactly at that era: a hybrid host (the dated base plus today's targeted
+    # updates) holds different families at different eras, and each missing
+    # package must prefer the candidate whose exact family matches its own.
+    python3 - "$work/installed.versions" "$bundle/apt-floor/Packages" >> "$work/era.pref" <<'PY_PIN'
+import re
+import sys
+
+installed = {}
+for line in open(sys.argv[1]):
+    name, version = line.rstrip('\n').split('\t')
+    installed[name] = version
+stanzas, order = {}, []
+for raw in open(sys.argv[2]):
+    if raw.startswith('Package: '):
+        name = raw.split(': ', 1)[1].strip()
+        stanzas[name] = {'version': '', 'depends': ''}
+        order.append(name)
+    elif name and raw.startswith('Version: '):
+        stanzas[name]['version'] = raw.split(': ', 1)[1].strip()
+    elif name and (raw.startswith('Depends: ') or raw.startswith('Pre-Depends: ')):
+        stanzas[name]['depends'] += raw.split(': ', 1)[1]
+for name in order:
+    stanza = stanzas[name]
+    version = stanza['version']
+    stanza['edges'] = set()
+    for item in stanza['depends'].split(','):
+        for piece in (part.strip() for part in item.split('|')):
+            match = re.fullmatch(r'([a-z0-9.+-]+) \(= ([^ )]+)\)', piece)
+            if match and match.group(2) == version and match.group(1) in stanzas:
+                stanza['edges'].add(match.group(1))
+pinned = {}
+for root in order:
+    if root in installed or root in pinned:
+        continue
+    version = stanzas[root]['version']
+    family, stack, ok = set(), [root], True
+    while stack and ok:
+        name = stack.pop()
+        if name in family:
+            continue
+        family.add(name)
+        stanza = stanzas.get(name)
+        if stanza is None or stanza['version'] != version:
+            ok = False
+            break
+        stack.extend(stanza['edges'])
+    if not ok:
+        continue
+    held = {name: installed[name] for name in family if name in installed}
+    if held and all(version == each for each in held.values()):
+        for name in family:
+            if name not in installed:
+                pinned[name] = version
+for name, version in sorted(pinned.items()):
+    print(f'Package: {name}\nPin: version {version}\nPin-Priority: 1002\n')
+PY_PIN
     passes=(current era)
 fi
 conflicts='^(Remv |Purg |The following (packages will be DOWNGRADED|held packages will be changed):)'

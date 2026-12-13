@@ -693,7 +693,8 @@ class ReferencePoolTest(unittest.TestCase):
         self.assertIn('Pin-Priority: 1002', apt)
         self.assertIn('Pin-Priority: 1001', apt)
         self.assertIn('$work/era.pref', apt)
-        self.assertIn('if (!(name in held))', apt)
+        self.assertIn("if held and all(version == each for each in held.values())", apt)
+        self.assertIn('PY_PIN', apt)
         self.assertNotIn('--allow-downgrades', apt)
 
 
