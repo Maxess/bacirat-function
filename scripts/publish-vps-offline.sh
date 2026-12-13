@@ -23,6 +23,7 @@ case "$version" in
     1.3.4) site_version=0.4.27; manager_version=0.1.34; revision=r4 ;;
     1.3.5) site_version=0.4.29; manager_version=0.1.36; revision=r4 ;;
     1.3.6) site_version=0.4.43; manager_version=0.1.54; revision=r4 ;;
+    1.3.7) site_version=0.4.44; manager_version=0.1.55; revision=r4 ;;
     *) echo "No reviewed school/Recorder companion for $version" >&2; exit 1 ;;
 esac
 site=baci-classroom-site-upgrade-v$site_version.zip
@@ -57,7 +58,7 @@ gh api "repos/$repo/actions/runs/$run/jobs" | jq -e '
                 and .conclusion == "success")
         and any(.steps[]; .name == "Require webcam layout and both simulated group receipts from the packaged installs"
                 and .conclusion == "success"))' >/dev/null
-if [[ "$version" == 1.3.5 || "$version" == 1.3.6 ]]; then
+if [[ "$version" == 1.3.5 || "$version" == 1.3.6 || "$version" == 1.3.7 ]]; then
     stage=verify-packaged-classroom-browser
     entry_run=$(jq -er '.entry_run_id' "$manifest")
     [[ "$entry_run" =~ ^[0-9]+$ ]]
@@ -108,7 +109,7 @@ stage=check-published-inventory
     cmp <(printf '%s\n' "$name.tar.gz" "$name-ubuntu-source.tar" "$site" | sort) \
         <(cut -c67- "$sha_file" | sort)
     sha256sum --check --strict "$sha_file"
-    if [[ "$version" == 1.3.5 || "$version" == 1.3.6 ]]; then
+    if [[ "$version" == 1.3.5 || "$version" == 1.3.6 || "$version" == 1.3.7 ]]; then
         printf '%s  %s\n' "$entry_site_sha" "$site" | sha256sum --check --strict
         unzip -p "$site" "$entry_plugin" | sha256sum | grep -Fx "$entry_plugin_sha  -"
     fi
@@ -156,6 +157,8 @@ if [[ "$version" == 1.3.5 ]]; then
     entry_note="- **اتصال ضعیف و مرورگر قدیمی:** نمای خواندنی بدون صدا و ویدیو با تازه‌کردن دستی، دریافت فقط صدا در مرورگر سازگار، نمایش مرحلهٔ اتصال، و تلاش کنترل‌شده پس از قطعی. برای این بخش، ZIP تازه را روی سایت مدرسه هم نصب کن. اگر فقط TCP 443 باز باشد، ممکن است فقط نمای سبک کار کند؛ جایگزین رسانه TCP 7881 است، نه HTTPS روی 443. [آزمون مرورگر همین ZIP](https://github.com/$repo/actions/runs/$entry_run)."
 elif [[ "$version" == 1.3.6 ]]; then
     entry_note="- **تخمین ظرفیت در مدیریت پلاگین:** سایت $site_version حاضرین کلاس‌ها، میکروفون‌های باز و RAM/CPU سرور (مسیر /capacity همین نصب) را زنده اندازه می‌گیرد و جای خالی کاربر/کلاس را با حاشیهٔ ایمن تخمین می‌زند. این نصب، سرویس معیارها را با OOMScoreAdjust=300 و CPUWeight=10 می‌گذارد: ابزار اندازه‌گیری قبل از هر کلاسی کنار می‌رود. [آزمون مرورگر همین ZIP](https://github.com/$repo/actions/runs/$entry_run)."
+elif [[ "$version" == 1.3.7 ]]; then
+    entry_note="- **ورود مهمان و کلاس پایه‌ای/کلی:** سایت $site_version برای هر کلاس، پیوند ورود کاربر مهمان دارد (بدون ورود به سایت، همیشه با نام «کاربر مهمان»، با میکروفون و وب‌کم مثل بقیه) و «کلاس پایه‌ای» را پایه‌به‌پایه یا «کلاس کلی» را برای همهٔ پایه‌ها در یک جلسه برگزار می‌کند؛ هر دو مهمان می‌پذیرند و حضور ربات «کلاس پایه‌ای»/«کلاس کلی» ثبت می‌شود. [آزمون مرورگر همین ZIP](https://github.com/$repo/actions/runs/$entry_run)."
 fi
 cat > "$work/notes.md" <<EOF_NOTES
 ## کلاس زنده، ضبط و تحویل فیلم روی یک VPS — Ubuntu 24.04 LTS amd64

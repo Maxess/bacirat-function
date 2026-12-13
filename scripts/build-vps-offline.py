@@ -25,7 +25,7 @@ spec.loader.exec_module(setup)
 
 BUNDLE = 'baci-classroom-vps-offline'
 NAME = f'{BUNDLE}-v{setup.VERSION}-ubuntu24.04-amd64'
-SITE = 'baci-classroom-site-upgrade-v0.4.43.zip'
+SITE = 'baci-classroom-site-upgrade-v0.4.44.zip'
 ARCHIVE = 'https://archive.ubuntu.com/ubuntu/'
 # The oldest supported live install (the add-on floor in setup.addition_preflight).
 # Its bundle is the reviewed, era-matched APT pool: the builder must not depend on
