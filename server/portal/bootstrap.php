@@ -6,7 +6,7 @@ $room = dirname(__DIR__,2).'/school-addon/upload/online-classroom';
 require_once $room.'/activity.php';
 $portal = require '/etc/baci/portal.php';
 $db = new PDO($portal['dsn'],$portal['user'],$portal['password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
-if (!str_starts_with($portal['dsn'],'mysql:unix_socket=') || $db->query('SELECT DATABASE()')->fetchColumn()!=='baci_classroom') {
+if (!str_starts_with($portal['dsn'],'mysql:unix_socket=') || !preg_match('/;dbname=baci_classroom(?:;|$)/D',$portal['dsn']) || (PHP_SAPI==='cli' && $db->query('SELECT DATABASE()')->fetchColumn()!=='baci_classroom')) {
     throw new RuntimeException('Use the dedicated local baci_classroom database');
 }
 if (PHP_SAPI==='cli' && ($argv[1] ?? '')==='install') { installPortal($db); exit; }

@@ -1,10 +1,14 @@
 <?php
 declare(strict_types=1);
 ini_set('display_errors','0');
-require dirname(__DIR__).'/bootstrap.php';
-cl_headers();
-cl_config();
+// Static lesson resources must not open a DB connection or lock a session.
 $route = $_GET['route'] ?? '';
+if ($route==='asset' || $route==='pdf') {
+    $room=dirname(__DIR__,3).'/school-addon/upload/online-classroom';
+    $portal=require '/etc/baci/portal.php';
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, max-age=3600');
+}
 if ($route==='asset') {
     $name = $_GET['name'] ?? '';
     if (!preg_match('~^assets/[a-zA-Z0-9.-]+\.(js|css)$~D',$name,$m)) { http_response_code(404); exit; }
@@ -12,7 +16,6 @@ if ($route==='asset') {
     readfile($name==='assets/livekit-client.umd.js' ? $portal['private'].'/livekit-client.umd.js' : $room.'/'.$name);
     exit;
 }
-if ($route==="recording") { require $room."/recording-api.php"; exit; }
 if ($route==="pdf") {
     $name=$_GET["name"] ?? "";
     if (!preg_match("~^(?:(?:cmaps|standard_fonts|wasm|iccs)/[a-zA-Z0-9_.-]+[.](?:bcmap|pfb|ttf|wasm|icc|js)|runtime/pdf(?:[.]worker)?[.]min[.]mjs)$~D",$name)) { http_response_code(404); exit; }
@@ -21,6 +24,10 @@ if ($route==="pdf") {
     header("Content-Type: ".match(pathinfo($name,PATHINFO_EXTENSION)){"js","mjs"=>"text/javascript","wasm"=>"application/wasm",default=>"application/octet-stream"});
     echo $bytes; exit;
 }
+require dirname(__DIR__).'/bootstrap.php';
+cl_headers();
+cl_config();
+if ($route==="recording") { require $room."/recording-api.php"; exit; }
 if ($route==='events') { require $room.'/events.php'; exit; }
 session_name('__Host-baci');
 session_start(['cookie_secure'=>true,'cookie_httponly'=>true,'cookie_samesite'=>'Lax','use_strict_mode'=>true,'use_only_cookies'=>true]);
@@ -28,17 +35,30 @@ if (!$snapshot) { http_response_code(503); exit('همگام‌سازی اولی�
 if (($_SESSION['version'] ?? null)!==$snapshot['version']) $_SESSION=['version'=>$snapshot['version']];
 $csrf = $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
 $GLOBALS['MTAG_PLUGIN_CONTEXT']['csrf']=$csrf;
+// The classroom API performs its own year, account and CSRF checks.
+if (($_GET['app'] ?? '')==='room' && in_array($route,['content','api'],true)) {
+    [$role,$id]=cl_session_identity($_SESSION);
+    if ($s->get('blocked',$role.'-'.$id)) { http_response_code(403); exit; }
+    require $room.'/'.$route.'.php'; exit;
+}
 $year = cl_current_year($db);
 $error = '';
 $post = $_SERVER['REQUEST_METHOD']==='POST';
-if ($post && $route!=='api' && !hash_equals($csrf,(string)($_POST['csrf'] ?? ''))) { http_response_code(403); exit; }
+if ($post && !hash_equals($csrf,(string)($_POST['csrf'] ?? ''))) { http_response_code(403); exit; }
 function home(): never { header('Location: /',true,303); exit; }
 if ($post && isset($_POST['logout'])) { session_destroy(); home(); }
 if ($post && $_SERVER['REQUEST_URI']==='/login' && isset($_POST['login'])) {
+    $window=intdiv(time(),60);
+    $address=hash('sha256',$_SERVER['REMOTE_ADDR'] ?? 'unknown');
+    $attempts=$s->get('login-limit',$address);
+    $count=($attempts['minute'] ?? null)===$window ? $attempts['count'] : 0;
+    if ($count>=20) { http_response_code(429); exit('یک دقیقه دیگر تلاش کنید.'); }
+    $s->put('login-limit',$address,['minute'=>$window,'count'=>$count+1]);
     $role = $_POST['role'] ?? '';
     if (!isset(ROLES[$role])) exit;
     $row = cl_query($db,"SELECT id,login_hash FROM `{$role}s` WHERE login_name=?",[trim($_POST['user'])])->fetch(PDO::FETCH_ASSOC);
     if ($row && password_verify($_POST['password'],$row['login_hash']) && cl_school_account($db,$role,(int)$row['id'],$year)) {
+        $s->delete('login-limit',$address);
         session_regenerate_id(true);
         $_SESSION=['version'=>$snapshot['version'],$role.'_id'=>(int)$row['id']];
         home();

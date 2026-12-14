@@ -2,7 +2,7 @@
 declare(strict_types=1);
 if (PHP_SAPI!=='cli') exit;
 require __DIR__.'/bootstrap.php';
-if ($argv[1]==='initial' && !$snapshot) { syncPortal($portal,$s,null); exit; }
+if ($argv[1]==='initial') { if (!$snapshot) syncPortal($portal,$s,null); exit; }
 if ($argv[1]==='tick') {
     $_SERVER['HTTPS']='on';
     $_SERVER['HTTP_HOST']=parse_url($config['site_origin'],PHP_URL_HOST);

@@ -51,6 +51,7 @@ function installPortal(PDO $db): void
             };
             $columns[] = "`$field` $type";
         }
+        if ($table==='class_schedules') $columns[]='INDEX (teacher_id)';
         $db->exec("CREATE TABLE IF NOT EXISTS `$table` (".implode(',',$columns).') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
     }
     $db->exec('CREATE TABLE IF NOT EXISTS '.LOCAL_STORE.' (bucket VARCHAR(191),item VARCHAR(255),payload LONGTEXT NOT NULL,PRIMARY KEY(bucket,item)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin');

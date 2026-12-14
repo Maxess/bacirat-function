@@ -2,11 +2,11 @@
 set -euo pipefail
 umask 077
 case ${1:-} in
- --check|--install|--fresh-media) mode=$1; shift;;
- *) echo 'Usage: bash install-portal.sh --check | --install | --fresh-media [media options]'; exit 2;;
+ --full|--check|--install|--fresh-media) mode=$1; shift;;
+ *) echo 'Usage: bash install-portal.sh --full | --check | --install | --fresh-media [media options]'; exit 2;;
 esac
-archive=baci-portal-0.5.0-preview.tar.gz
-sha=60bfadd837a6a3602b8ca8d236ca29e431e7c50ea4a0ba0fbec3ee78d7e79b12
+archive=baci-portal-0.5.1-rc1.tar.gz
+sha=a8846efb96b252b1d85ca68b323b56b79d76ee18b43a61cc931bad4dfae0d2dd
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 if [[ -f $(dirname "$0")/artifacts/$archive ]]; then
