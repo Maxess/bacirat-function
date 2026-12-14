@@ -1,3 +1,5 @@
+[نصب مستقیم پرتال آزمایشی VPS](docs/portal-install.fa.md)
+
 # bacirat-function
 
 **آزمایشی و ناقص — نصب روی سایت واقعی توصیه نمی‌شود:** [بستهٔ نامزد سایت ۰٫۴٫۳۵](artifacts/candidates/site-0.4.35/baci-classroom-site-upgrade-v0.4.35.zip) فقط تغییر رسانهٔ دبیر و پیش‌فرض تخته را دارد. مهلت‌های ۵/۱۵/۲۰ دقیقه، ضبط کتاب رسمی و تأیید ضبط واقعی ویدئو هنوز انجام نشده‌اند. [جزئیات](docs/baci-classroom-site-v0.4.35.fa.txt).

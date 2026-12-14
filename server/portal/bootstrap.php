@@ -1,0 +1,23 @@
+<?php
+declare(strict_types=1);
+require __DIR__.'/data.php';
+require __DIR__.'/transport.php';
+$room = dirname(__DIR__,2).'/school-addon/upload/online-classroom';
+require_once $room.'/activity.php';
+$portal = require '/etc/baci/portal.php';
+$db = new PDO($portal['dsn'],$portal['user'],$portal['password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
+if (!str_starts_with($portal['dsn'],'mysql:unix_socket=') || $db->query('SELECT DATABASE()')->fetchColumn()!=='baci_classroom') {
+    throw new RuntimeException('Use the dedicated local baci_classroom database');
+}
+if (PHP_SAPI==='cli' && ($argv[1] ?? '')==='install') { installPortal($db); exit; }
+$s = new ClassroomStore($db,LOCAL_STORE);
+$snapshot = $s->get('portal','snapshot');
+$config = array_replace($portal['config'],$s->get('portal','settings') ?? [],['bell_hours'=>$snapshot['bells'] ?? []]);
+$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['portal'=>true,'pdo'=>$db,'store'=>LOCAL_STORE,'base'=>'/?app=room','site_base'=>'/?back=',
+    'config'=>$config,'plugin_dir'=>$portal['private'],'site_root'=>$portal['private']];
+function syncPortal(array $portal,ClassroomStore $s,?int $admin): void
+{
+    $data = exchangeSchool($portal,'snapshot');
+    if ($s->rows('active',1)) throw new RuntimeException('Active classes');
+    importSchool($s,$data,$admin);
+}

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+source /etc/os-release
+[[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]] || { echo 'Requires Ubuntu 24.04 amd64'; exit 1; }
+if [[ ${1:-} == --check ]]; then
+  df -h /; free -h; echo 'No changes made. Check memory headroom for MariaDB and PHP-FPM.'; exit
+fi
+[[ $EUID == 0 && ${1:-} == --install ]] || exit 2
+base=/opt/baci-portal
+private=/var/lib/baci-portal
+cfg=/etc/baci/portal.php
+if [[ ! -e $cfg ]]; then
+  read -rp 'Portal hostname (class.example.org): ' domain
+  read -rp 'Existing media hostname: ' media
+  for host in "$domain" "$media"; do [[ $host =~ ^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$ ]] || exit 2; done
+  [[ $domain != "$media" ]] || exit 2
+  read -rp 'School bridge HTTPS URL: ' url
+  [[ $url =~ ^https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]+$ ]] || exit 2
+  read -rsp 'Shared bridge key (64 hex): ' shared; echo
+  read -rsp 'LiveKit API key: ' api; echo
+  read -rsp 'LiveKit API secret: ' secret; echo
+  [[ $shared =~ ^[a-fA-F0-9]{64}$ && $api =~ ^[a-zA-Z0-9_-]{12,64}$ && $secret =~ ^[a-zA-Z0-9_-]{32,128}$ ]] || { echo 'Invalid credentials format'; exit 2; }
+fi
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+apt-get update
+apt-get install -y --no-install-recommends php8.3-cli php8.3-fpm php8.3-mysql php8.3-curl php8.3-zip php8.3-mbstring php8.3-gd mariadb-server unzip cron
+systemctl enable --now mariadb cron php8.3-fpm
+install -d -m 0755 "$base" "$base/server" "$base/school-addon"
+install -d -m 0750 -o www-data -g www-data "$private"
+if [[ ! -e $cfg ]]; then
+  [[ ! -e /etc/baci/portal.caddy ]]
+  pass=$(openssl rand -hex 24)
+  mariadb <<SQL
+CREATE DATABASE baci_classroom CHARACTER SET utf8mb4;
+CREATE USER 'baci_portal'@'localhost' IDENTIFIED BY '$pass';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE ON baci_classroom.* TO 'baci_portal'@'localhost';
+SQL
+  if [[ ! -d /etc/baci ]]; then install -d -m 0755 /etc/baci; fi
+  cat > "$cfg" <<PHP
+<?php
+return ['dsn'=>'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=baci_classroom;charset=utf8mb4',
+'user'=>'baci_portal','password'=>'$pass','private'=>'$private','url'=>'$url','key'=>'$shared',
+'config'=>['site_origin'=>'https://$domain','signal_url'=>'wss://$media','enabled'=>true,
+'room_prefix'=>'test-$(openssl rand -hex 10)','api_key'=>'$api','api_secret'=>'$secret','max_participants'=>40,
+'attendance_min_minutes'=>5,'general_class'=>true,'grade_classes'=>true]];
+PHP
+  chown root:www-data "$cfg"; chmod 0640 "$cfg"
+  cat > /etc/baci/portal.caddy <<CADDY
+$domain {
+    root * $base/server/portal/public
+    header X-Frame-Options DENY
+    handle /portal.css {
+        file_server
+    }
+    @portal path / /login
+    handle @portal {
+        rewrite * /index.php
+        reverse_proxy unix//run/php/baci-portal.sock {
+            transport fastcgi {
+                env HTTPS on
+                env SCRIPT_FILENAME $base/server/portal/public/index.php
+            }
+        }
+    }
+    handle {
+        respond 404
+    }
+}
+CADDY
+  chmod 0644 /etc/baci/portal.caddy
+fi
+cp -R server/portal "$base/server/"
+mkdir -p "$base/school-addon/upload"
+cp -R school-addon/upload/online-classroom "$base/school-addon/upload/"
+chmod -R a+rX "$base/server" "$base/school-addon"
+unzip -jo artifacts/school-classroom-plugin-v0.4.44.zip assets/livekit-client.umd.js assets/pdf-resources.zip -d "$private"
+chmod 644 "$private/livekit-client.umd.js" "$private/pdf-resources.zip"
+runuser -u www-data -- php "$base/server/portal/cli.php" install
+edgegroup=www-data; if getent group caddy >/dev/null; then edgegroup=caddy; fi
+cat >/etc/php/8.3/fpm/pool.d/baci-portal.conf <<POOL
+[baci-portal]
+user = www-data
+group = www-data
+listen = /run/php/baci-portal.sock
+listen.owner = www-data
+listen.group = $edgegroup
+listen.mode = 0660
+listen.allowed_clients = 127.0.0.1
+pm = ondemand
+pm.max_children = 6
+pm.process_idle_timeout = 15s
+php_admin_value[upload_max_filesize] = 20M
+php_admin_value[post_max_size] = 22M
+POOL
+php-fpm8.3 -t
+systemctl reload php8.3-fpm
+cat >/etc/cron.d/baci-portal <<CRON
+* * * * * www-data flock -n $private/tick.lock php $base/server/portal/cli.php tick
+* * * * * www-data flock -n $private/deliver.lock php $base/server/portal/cli.php deliver
+CRON
+chmod 644 /etc/cron.d/baci-portal
+echo 'Portal staged. Configure school bridge, run initial, then import /etc/baci/portal.caddy in your active Caddyfile. Media configuration unchanged.'

@@ -1,0 +1,71 @@
+<?php
+declare(strict_types=1);
+ini_set('display_errors','0');
+require dirname(__DIR__).'/bootstrap.php';
+cl_headers();
+cl_config();
+$route = $_GET['route'] ?? '';
+if ($route==='asset') {
+    $name = $_GET['name'] ?? '';
+    if (!preg_match('~^assets/[a-zA-Z0-9.-]+\.(js|css)$~D',$name,$m)) { http_response_code(404); exit; }
+    header('Content-Type: '.($m[1]==='css'?'text/css':'application/javascript'));
+    readfile($name==='assets/livekit-client.umd.js' ? $portal['private'].'/livekit-client.umd.js' : $room.'/'.$name);
+    exit;
+}
+if ($route==="recording") { require $room."/recording-api.php"; exit; }
+if ($route==="pdf") {
+    $name=$_GET["name"] ?? "";
+    if (!preg_match("~^(?:(?:cmaps|standard_fonts|wasm|iccs)/[a-zA-Z0-9_.-]+[.](?:bcmap|pfb|ttf|wasm|icc|js)|runtime/pdf(?:[.]worker)?[.]min[.]mjs)$~D",$name)) { http_response_code(404); exit; }
+    $zip=new ZipArchive();
+    if ($zip->open($portal["private"]."/pdf-resources.zip",ZipArchive::RDONLY)!==true || ($bytes=$zip->getFromName($name))===false) { http_response_code(404); exit; }
+    header("Content-Type: ".match(pathinfo($name,PATHINFO_EXTENSION)){"js","mjs"=>"text/javascript","wasm"=>"application/wasm",default=>"application/octet-stream"});
+    echo $bytes; exit;
+}
+if ($route==='events') { require $room.'/events.php'; exit; }
+session_name('__Host-baci');
+session_start(['cookie_secure'=>true,'cookie_httponly'=>true,'cookie_samesite'=>'Lax','use_strict_mode'=>true,'use_only_cookies'=>true]);
+if (!$snapshot) { http_response_code(503); exit('همگام‌سازی اولیه انجام نشده است.'); }
+if (($_SESSION['version'] ?? null)!==$snapshot['version']) $_SESSION=['version'=>$snapshot['version']];
+$csrf = $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+$GLOBALS['MTAG_PLUGIN_CONTEXT']['csrf']=$csrf;
+$year = cl_current_year($db);
+$error = '';
+$post = $_SERVER['REQUEST_METHOD']==='POST';
+if ($post && $route!=='api' && !hash_equals($csrf,(string)($_POST['csrf'] ?? ''))) { http_response_code(403); exit; }
+function home(): never { header('Location: /',true,303); exit; }
+if ($post && isset($_POST['logout'])) { session_destroy(); home(); }
+if ($post && $_SERVER['REQUEST_URI']==='/login' && isset($_POST['login'])) {
+    $role = $_POST['role'] ?? '';
+    if (!isset(ROLES[$role])) exit;
+    $row = cl_query($db,"SELECT id,login_hash FROM `{$role}s` WHERE login_name=?",[trim($_POST['user'])])->fetch(PDO::FETCH_ASSOC);
+    if ($row && password_verify($_POST['password'],$row['login_hash']) && cl_school_account($db,$role,(int)$row['id'],$year)) {
+        session_regenerate_id(true);
+        $_SESSION=['version'=>$snapshot['version'],$role.'_id'=>(int)$row['id']];
+        home();
+    }
+    $error='اطلاعات ورود یا نقش انتخابی معتبر نیست.';
+}
+try { $actor=cl_school_user($db,$_SESSION,$year); } catch (ClassroomError $e) { $actor=null; }
+if ($actor && $s->get('blocked',$actor['identity'])) { session_destroy(); http_response_code(403); exit('دسترسی حساب غیرفعال است.'); }
+if ($actor && ($_GET['app'] ?? '')==='room') {
+    $file = [''=>'index','api'=>'api','content'=>'content'][$route] ?? null;
+    if (!$file) { http_response_code(404); exit; }
+    require $room.'/'.$file.'.php'; exit;
+}
+$admin = cl_is_super_admin($db,$actor);
+if ($admin && $post) {
+    if (isset($_POST['sync'])) {
+        try { syncPortal($portal,$s,$actor['id']); home(); }
+        catch (Throwable $e) { $error='همگام‌سازی ناموفق بود. اطلاعات قبلی حفظ شد.'; }
+    }
+    if (isset($_POST['capacity'])) {
+        $s->put('portal','settings',['max_participants'=>max(4,min(220,(int)$_POST['capacity'])),
+            'attendance_min_minutes'=>cl_attendance_minimum($_POST)]); home();
+    }
+    if (preg_match('/^(student|teacher)-[1-9][0-9]*$/D',$_POST['toggle'] ?? '')) {
+        $id=$_POST['toggle'];
+        if ($s->get('blocked',$id)) $s->delete('blocked',$id); else $s->put('blocked',$id,['at'=>time()]);
+        home();
+    }
+}
+require dirname(__DIR__).'/dashboard.php';

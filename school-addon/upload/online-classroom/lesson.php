@@ -982,7 +982,12 @@ function cl_finish_lesson(ClassroomStore $s, array $cfg, array $lesson, int $now
             $s->put('reports', $key, $entry);
             $s->put('reports:teacher-' . $lesson['teacher'], $key, $entry);
             $providers = array_values(array_filter(['bale','rubika','telegram'], static fn($p) => ($cfg['notify_school_' . $p] ?? false) === true));
-            if ($providers && $lesson['active_seconds'] > 0) $s->put('host-pending', $id, ['providers'=>$providers]);
+            if (!empty(cl_manager_context()['portal']) && $lesson['active_seconds'] > 0) {
+                $s->put('portal-outbox', $id, array_intersect_key($lesson, array_flip([
+                    'id','phase','class_id','class_name','subject','date','period','started','ended','active_seconds',
+                    'repeat_of','attendance_min_minutes','first_seen','seconds','roster',
+                ])));
+            } elseif ($providers && $lesson['active_seconds'] > 0) $s->put('host-pending', $id, ['providers'=>$providers]);
             // A finished bell keeps its board and book readable for a while: the teacher who was
             // disconnected can still open the class and see what was written. The purge itself is
             // driven by cl_purge_finished() on the next sample (see below).

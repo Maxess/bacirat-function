@@ -1,0 +1,33 @@
+<?php
+declare(strict_types=1);
+require __DIR__.'/../server/portal/data.php';
+require __DIR__.'/../school-addon/upload/online-classroom/activity.php';
+function checkPortal(bool $ok): void { if (!$ok) throw new RuntimeException('portal assertion failed'); }
+$db=new PDO('sqlite::memory:');
+foreach (SCHOOL_FIELDS as $table=>$columns) {
+    $db->exec("CREATE TABLE $table (".implode(' TEXT,',fields($table)).' TEXT)');
+}
+$db->exec('CREATE TABLE '.LOCAL_STORE.' (bucket,item,payload,PRIMARY KEY(bucket,item))');
+$s=new ClassroomStore($db,LOCAL_STORE);
+$db->exec("INSERT INTO settings VALUES ('secret','private'),('school_name','مدرسه')");
+$db->exec("INSERT INTO academic_years VALUES ('1405-1406',1,1)");
+$db->exec("INSERT INTO classes VALUES (1,'هفتم','1405-1406')");
+$hash=password_hash('test',PASSWORD_BCRYPT,['cost'=>4]);
+$db->prepare("INSERT INTO admins VALUES (1,'مدیر','super_admin','[]',1,'root',?)")->execute([$hash]);
+$db->prepare("INSERT INTO students VALUES (2,'مینا','امینی','هفتم','1405-1406','active','mina',?)")->execute([$hash]);
+$data=exportSchool($db,[],[]);
+checkPortal(count($data['settings'])===1);
+$data['books']=['textbook-map'=>['test'=>['id'=>1]]];
+importSchool($s,$data,null);
+checkPortal($s->get('textbook-map','test')['id']===1);
+$version=$s->get('portal','snapshot')['version'];
+$year=cl_current_year($db);
+$actor=cl_school_user($db,['student_id'=>2],$year);
+checkPortal(cl_access_class($db,cl_classes($db,$year)[1],$actor));
+checkPortal(password_verify('test',$db->query('SELECT login_hash FROM students')->fetchColumn()));
+$data['students'][0]['login_hash']='not-a-hash';
+try { importSchool($s,$data,1); checkPortal(false); } catch (UnexpectedValueException $e) {}
+checkPortal($version===$s->get('portal','snapshot')['version']);
+checkPortal($hash===$db->query('SELECT login_hash FROM students')->fetchColumn());
+foreach (array_merge(glob(__DIR__.'/../server/portal/*.php'),glob(__DIR__.'/../server/portal/public/*.php')) as $file) token_get_all(file_get_contents($file),TOKEN_PARSE);
+echo "PASS portal: filtered snapshot, local identity, books and rollback\n";

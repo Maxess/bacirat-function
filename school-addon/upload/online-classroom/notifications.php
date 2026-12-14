@@ -78,7 +78,7 @@ function cl_expand_outbox(ClassroomStore $s, array $cfg, callable $host, string 
 {
     $lesson = $s->get('lesson', $id);
     $s->tx(static function () use ($s, $cfg, $host, $id, $pending, $now, $lesson) {
-        if ($lesson && $lesson['phase'] === 'finished' && $lesson['ended'] + CL_NOTICE_TTL > $now) {
+        if ($lesson && $lesson['phase'] === 'finished' && ($lesson['portal_received'] ?? $lesson['ended']) + CL_NOTICE_TTL > $now) {
             foreach ($pending['providers'] as $provider) {
                 $bot = cl_delivery_adapter($cfg, $host, $provider);
                 if (!$bot) { cl_delivery_add($s, $id, 'skipped', count($lesson['roster'])); continue; }
@@ -111,7 +111,7 @@ function cl_deliver_one(ClassroomStore $s, array $cfg, callable $host, string $k
     $started = false;
     $retry = false;
     try {
-        if ($bot && $lesson && $lesson['phase'] === 'finished' && $lesson['ended'] + CL_NOTICE_TTL > $now
+        if ($bot && $lesson && $lesson['phase'] === 'finished' && ($lesson['portal_received'] ?? $lesson['ended']) + CL_NOTICE_TTL > $now
             && hash_equals($item['revision'], $bot['revision']) && cl_school_account($s->db, 'student', $student, $lesson['year'])
             && in_array($chat, cl_chat_links($bot, $student), true)) {
             $tag = $provider . ':' . $item['revision'];

@@ -1249,5 +1249,12 @@ $s->put('host-outbox',cl_outbox_key($entry,time()-1),$entry);
 $runNoticeJob('cli');
 must(count($delivered[1]) === 2 && count($delivered[4]) === 1 && $s->rows('host-outbox',10) === [],
     'once due, cron recovers the deferred recipient without another classroom trigger');
+$remote = array_replace($paired,['id'=>str_repeat('d',32)]);
+$GLOBALS['MTAG_PLUGIN_CONTEXT']=['portal'=>true];
+try { cl_close_lesson($s,$noticeCfg,$remote,$end,$rpc); }
+finally { unset($GLOBALS['MTAG_PLUGIN_CONTEXT']); }
+$batch=$s->get('portal-outbox',$remote['id']);
+must($batch['phase']==='finished' && $batch['seconds']===$remote['seconds'] && count($batch['roster'])===2
+    && !isset($batch['room']) && !$s->get('host-pending',$remote['id']), 'portal closes into one durable attendance batch only');
 if ($mysql) foreach ([$table,'academic_years','settings','classes','students','teachers','admins','class_schedules','bale_bot_users','telegram_bot_users'] as $name) $db->exec("DROP TABLE `$name`");
 echo "PASS calendar, access roles, Friday practice, configured and repeat bell windows, native events, trusted presence, waiting/resume, reports, board/chat and conditional school bot delivery\n";

@@ -36,4 +36,4 @@ if ($mode !== 'after-response') {
     }
 }
 // Return the HTTP reply before doing the same bounded batch as the CLI job.
-cl_delivery_job($s, $cfg, $ctx['school_bot']);
+if (empty($ctx['portal'])) cl_delivery_job($s, $cfg, $ctx['school_bot']);
