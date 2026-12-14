@@ -69,3 +69,12 @@ with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
     _,changed=u.routes(cfg,dep,new,yaml,edge,'newmedia.example.org')
     assert 'newmedia.example.org {' in changed and 'media.example.org {' not in changed.replace('newmedia.example.org {','')
 print('PASS detached isolation, local recording guard, connected probe and media rename')
+for direct in (True,False):
+    with patch.object(vps,'local_ipv4',return_value=direct):
+        changed,_ = u.routes(cfg,dep,new,yaml,edge,'newmedia.example.org','1.1.1.1')
+        ip,layout,path=media.installed_layout(changed,dep | {'school_origin':new})
+        assert ip=='1.1.1.1' and layout['bound_udp']==direct and layout['udp_batch']==batch and path==''
+with patch.object(vps,'check_media_dns') as probe:
+    u.check_dns(cfg,'class.example.org','newmedia.example.org','1.1.1.1')
+    assert [(c.args[0]['media'],c.args[0]['ipv4']) for c in probe.call_args_list]==[('newmedia.example.org','1.1.1.1'),('class.example.org','1.1.1.1')]
+print('PASS new IPv4 for both DNS checks, direct and NAT binding')

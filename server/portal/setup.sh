@@ -52,6 +52,8 @@ if [[ ! -e $cfg ]]; then
     read -r media ip old profile < <(python3 -c 'import json; s=json.load(open("/etc/school-classroom/offline-vps.json")); print(s["media"],s["ipv4"],s["origin"],s["profile"])')
     read -rp "Media hostname [$media]: " replacement
     media=${replacement:-$media}
+    read -rp "Public VPS IPv4 for DNS A records [$ip]: " replacement
+    ip=${replacement:-$ip}
     [[ https://$domain != "$old" ]] || { echo 'Use a distinct portal hostname.'; exit 1; }
   else
     read -rp 'Media hostname: ' media
@@ -72,7 +74,7 @@ if [[ ! -e $cfg ]]; then
   [[ $shared =~ ^[a-fA-F0-9]{64}$ ]] || exit 2
   if $full || $upgrade; then
     if $full; then read -rp 'Public VPS IPv4: ' ip; fi
-    if $upgrade; then python3 -IB server/portal/upgrade.py dns "$domain" "$media"; fi
+    if $upgrade; then python3 -IB server/portal/upgrade.py dns "$domain" "$media" "$ip"; fi
     getent ahostsv4 "$domain" | awk '{print $1}' | grep -Fx "$ip" >/dev/null || { echo 'Portal DNS must point to this IPv4'; exit 1; }
     if $full; then bash install-vps.sh --tls auto --profile "$profile" --site "https://$domain" --media "$media" --ipv4 "$ip"; fi
     read -r api secret recsecret < <(python3 -c 'import json; p=json.load(open("/etc/school-classroom/site-pairing.json")); print(p["api_key"],p["api_secret"],p["recording_secret"])')
@@ -186,7 +188,7 @@ CRON
 chmod 644 /etc/cron.d/baci-portal
 if $upgrade; then
   cp -R server/migration "$base/server/"
-  printf '%s %s\n' "$connection" "$media" >/etc/baci/pending-upgrade
+  printf '%s %s %s\n' "$connection" "$media" "$ip" >/etc/baci/pending-upgrade
   exec bash "$base/server/portal/cutover.sh"
 fi
 if $full; then

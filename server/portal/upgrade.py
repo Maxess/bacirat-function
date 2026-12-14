@@ -48,9 +48,10 @@ def inspect_state(detached=False):
     return cfg, keys, dep
 
 
-def routes(cfg, dep, origin, yaml, edge, host=None):
+def routes(cfg, dep, origin, yaml, edge, host=None, ip=None):
     # Preserve network binding, codec and existing UDP tuning exactly.
-    _, _, path = media.installed_layout(yaml, dep)
+    current, layout, path = media.installed_layout(yaml, dep)
+    need(current == cfg['ipv4'], 'Managed LiveKit address differs from installation state.')
     need(path == cfg['site_path'], 'Unexpected webhook path.')
     old = media.webhook_url(cfg['origin'], path)
     new = media.webhook_url(origin, '')
@@ -60,12 +61,16 @@ def routes(cfg, dep, origin, yaml, edge, host=None):
     updated = vps.edge_config(cfg | {'origin':origin,'media':host or cfg['media']})
     # The original media host with manual TLS still has its explicit certificate.
     updated = updated.replace('    auto_https off\n', '    auto_https disable_redirects\n')
+    if ip and ip != current:
+        # Re-evaluate interface binding on direct-IP versus provider NAT deployments.
+        layout['bound_udp'] = vps.local_ipv4(ip)
+        yaml = media.engine_config(ip,dep['api_key'],dep['api_secret'],**layout) + media.native_webhook_block(dep['api_key'],old)
     return yaml.replace(old, new), updated + '\nimport /etc/baci/portal.caddy\n'
 
 
-def plan(cfg, keys, dep, origin, host):
-    target = cfg | vps.names(origin, host, cfg['ipv4'])
-    yaml, edge = routes(cfg, dep, origin, ENGINE.read_text(), EDGE.read_text(), host)
+def plan(cfg, keys, dep, origin, host, ip):
+    target = cfg | vps.names(origin, host, ip)
+    yaml, edge = routes(cfg, dep, origin, ENGINE.read_text(), EDGE.read_text(), host, target['ipv4'])
     encode = lambda obj: json.dumps(obj, sort_keys=True) + '\n'
     changes = {ENGINE:yaml, EDGE:edge, ADMISSION:encode(dep | {'school_origin':origin}),
                vps.PAIR:encode(keys | {'site':origin,'signal_url':'wss://'+host}), vps.STATE:encode(target),
@@ -119,9 +124,9 @@ def restart(cfg, metrics):
     vps.wait_ready(lambda: vps.local_checks(cfg),150,'Local media checks failed.')
 
 
-def migrate(cfg, keys, dep, domain, host=None):
+def migrate(cfg, keys, dep, domain, host=None, ip=None):
     origin = 'https://' + domain
-    target, changes = plan(cfg,keys,dep,origin,host or cfg['media'])
+    target, changes = plan(cfg,keys,dep,origin,host or cfg['media'],ip or cfg['ipv4'])
     need(origin != cfg['origin'], 'Choose a new portal hostname.')
     with tempfile.TemporaryDirectory(dir=vps.CFG) as d:
         os.chmod(d,0o755)
@@ -159,8 +164,8 @@ def migrate(cfg, keys, dep, domain, host=None):
     print('Media management updated to',vps.VERSION,'Portal:',origin)
 
 
-def check_dns(cfg, domain, host):
-    target = vps.names('https://' + domain, host, cfg['ipv4'])
+def check_dns(cfg, domain, host, ip):
+    target = vps.names('https://' + domain, host, ip)
     need(host == cfg['media'] or cfg.get('tls_mode') == 'auto', 'Media rename requires automatic TLS.')
     for name in (target['media'], domain):
         vps.check_media_dns(target | {'media':name})
@@ -173,7 +178,7 @@ def main():
         return
     apply = sys.argv[1:] == ['apply']
     if apply:
-        mode,host = Path('/etc/baci/pending-upgrade').read_text().split()
+        mode,host,ip = Path('/etc/baci/pending-upgrade').read_text().split()
     else:
         mode = sys.argv[2]
     need(mode in ('detached','connected'), 'Invalid connection mode.')
@@ -186,8 +191,8 @@ def main():
             print('Managed configuration and local idle checks passed.')
             return
         domain = PORTAL.read_text().split()[0]
-        check_dns(cfg,domain,host)
-        migrate(cfg,keys,dep,domain,host)
+        check_dns(cfg,domain,host,ip)
+        migrate(cfg,keys,dep,domain,host,ip)
 
 
 if __name__ == '__main__':
