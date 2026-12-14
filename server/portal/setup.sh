@@ -11,15 +11,24 @@ if [[ ${1:-} == --check ]]; then
 fi
 [[ $EUID == 0 ]] || exit 2
 upgrade=false
+connection=connected
+if (( $# > 1 )); then
+  [[ $# == 2 && $2 == --detached && ( $1 == --upgrade-check || $1 == --upgrade ) ]] || exit 2
+  connection=detached
+fi
 case ${1:-} in
   --upgrade-check|--upgrade)
     [[ -f /etc/school-classroom/offline-vps.json ]] || { echo 'No managed offline media installation. Refusing to overwrite.'; exit 1; }
-    python3 -IB server/portal/upgrade.py check
+    python3 -IB server/portal/upgrade.py check "$connection"
     for path in /etc/php/8.3/fpm /var/lib/mysql /etc/baci /opt/baci-portal /var/lib/baci-portal; do
       [[ ! -e $path ]] || { echo "Existing $path: cannot install a second portal. For pending cutover use sudo bash /opt/baci-portal/server/portal/cutover.sh"; exit 1; }
     done
     if [[ $1 == --upgrade-check ]]; then exit; fi
     upgrade=true
+    if [[ $connection == detached ]]; then
+      read -rp 'Old site queue cannot be checked. Confirm no pending lessons or recordings and old site retired. Type DETACHED: ' consent
+      [[ $consent == DETACHED ]] || exit 1
+    fi
     read -rp 'Snapshot taken, new lessons disabled, and ready for service restart? Type UPGRADE: ' confirm
     [[ $confirm == UPGRADE ]] || exit 1;;
   --install|--full) ;;
@@ -41,18 +50,29 @@ if [[ ! -e $cfg ]]; then
   read -rp 'Portal hostname (class.example.org): ' domain
   if $upgrade; then
     read -r media ip old profile < <(python3 -c 'import json; s=json.load(open("/etc/school-classroom/offline-vps.json")); print(s["media"],s["ipv4"],s["origin"],s["profile"])')
+    read -rp "Media hostname [$media]: " replacement
+    media=${replacement:-$media}
     [[ https://$domain != "$old" ]] || { echo 'Use a distinct portal hostname.'; exit 1; }
   else
     read -rp 'Media hostname: ' media
   fi
   for host in "$domain" "$media"; do [[ $host =~ ^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$ ]] || exit 2; done
   [[ $domain != "$media" ]] || exit 2
-  read -rp 'School bridge HTTPS URL: ' url
-  [[ $url =~ ^https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]+$ ]] || exit 2
+  read -rp 'School base URL (https://school.example.org or https://school.example.org/subfolder): ' school
+  school=${school%/}
+  [[ $school =~ ^https://([a-z0-9.-]+)(/[a-zA-Z0-9_.-]+)*$ && $school != *..* ]] || { echo 'Invalid school URL'; exit 2; }
+  schoolhost=${BASH_REMATCH[1]}
+  [[ $schoolhost != "$domain" && $schoolhost != "$media" ]] || { echo 'Use distinct school, portal and media hosts.'; exit 2; }
+  read -rp 'Bridge path relative to school URL [class-bridge]: ' bridge
+  bridge=${bridge:-class-bridge}
+  [[ $bridge =~ ^[a-zA-Z0-9_./-]+$ && $bridge != *..* ]] || exit 2
+  url="$school/${bridge#/}"
+  echo "School bridge: $url"
   read -rsp 'Shared bridge key (64 hex): ' shared; echo
   [[ $shared =~ ^[a-fA-F0-9]{64}$ ]] || exit 2
   if $full || $upgrade; then
     if $full; then read -rp 'Public VPS IPv4: ' ip; fi
+    if $upgrade; then python3 -IB server/portal/upgrade.py dns "$domain" "$media"; fi
     getent ahostsv4 "$domain" | awk '{print $1}' | grep -Fx "$ip" >/dev/null || { echo 'Portal DNS must point to this IPv4'; exit 1; }
     if $full; then bash install-vps.sh --tls auto --profile "$profile" --site "https://$domain" --media "$media" --ipv4 "$ip"; fi
     read -r api secret recsecret < <(python3 -c 'import json; p=json.load(open("/etc/school-classroom/site-pairing.json")); print(p["api_key"],p["api_secret"],p["recording_secret"])')
@@ -100,7 +120,7 @@ SQL
   cat > "$cfg" <<PHP
 <?php
 return ['dsn'=>'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=baci_classroom;charset=utf8mb4',
-'user'=>'baci_portal','password'=>'$pass','private'=>'$private','url'=>'$url','key'=>'$shared',
+'user'=>'baci_portal','password'=>'$pass','private'=>'$private','school_url'=>'$school','url'=>'$url','key'=>'$shared',
 'config'=>['site_origin'=>'https://$domain','signal_url'=>'wss://$media','enabled'=>true,
 'record_lessons'=>$recording,'recording_secret'=>'$recsecret',
 'room_prefix'=>'test-$(openssl rand -hex 10)','api_key'=>'$api','api_secret'=>'$secret','max_participants'=>40,
@@ -166,7 +186,7 @@ CRON
 chmod 644 /etc/cron.d/baci-portal
 if $upgrade; then
   cp -R server/migration "$base/server/"
-  touch /etc/baci/pending-upgrade
+  printf '%s %s\n' "$connection" "$media" >/etc/baci/pending-upgrade
   exec bash "$base/server/portal/cutover.sh"
 fi
 if $full; then

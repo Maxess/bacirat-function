@@ -22,7 +22,7 @@ METRIC_UNIT = vps.SYSTEMD / vps.METRICS
 PORTAL = Path('/etc/baci/portal.caddy')
 
 
-def inspect_state():
+def inspect_state(detached=False):
     cfg = vps.json_file(vps.STATE)
     version = cfg['version']
     print(f"Installed media={version} profile={cfg.get('profile')} target={vps.VERSION}", flush=True)
@@ -40,11 +40,15 @@ def inspect_state():
         need(not any(re.fullmatch('[a-f0-9]{32}', f.name) for f in vps.SPOOL.iterdir()),
              'Wait for all local recording jobs to finish.')
         worker = vps.json_file(vps.SPOOL / 'worker.json')['id']
-        vps.recorder_idle(cfg, keys, worker)
+        need(isinstance(worker,str) and re.fullmatch('[a-f0-9]{32}',worker), 'Invalid Recorder identity.')
+        if detached:
+            print('Detached: old school queue NOT verified. Local rooms and recording spool are clear.')
+        else:
+            vps.recorder_idle(cfg, keys, worker)
     return cfg, keys, dep
 
 
-def routes(cfg, dep, origin, yaml, edge):
+def routes(cfg, dep, origin, yaml, edge, host=None):
     # Preserve network binding, codec and existing UDP tuning exactly.
     _, _, path = media.installed_layout(yaml, dep)
     need(path == cfg['site_path'], 'Unexpected webhook path.')
@@ -53,18 +57,18 @@ def routes(cfg, dep, origin, yaml, edge):
     need(yaml.count(old) == 1, 'Missing managed webhook.')
     edge, _ = media.caddy_capacity_insert(edge)
     need(edge == vps.edge_config(cfg), 'Custom Caddy configuration: refusing automatic migration.')
-    updated = vps.edge_config(cfg | {'origin':origin})
+    updated = vps.edge_config(cfg | {'origin':origin,'media':host or cfg['media']})
     # The original media host with manual TLS still has its explicit certificate.
     updated = updated.replace('    auto_https off\n', '    auto_https disable_redirects\n')
     return yaml.replace(old, new), updated + '\nimport /etc/baci/portal.caddy\n'
 
 
-def plan(cfg, keys, dep, origin):
-    target = cfg | vps.names(origin, cfg['media'], cfg['ipv4'])
-    yaml, edge = routes(cfg, dep, origin, ENGINE.read_text(), EDGE.read_text())
+def plan(cfg, keys, dep, origin, host):
+    target = cfg | vps.names(origin, host, cfg['ipv4'])
+    yaml, edge = routes(cfg, dep, origin, ENGINE.read_text(), EDGE.read_text(), host)
     encode = lambda obj: json.dumps(obj, sort_keys=True) + '\n'
     changes = {ENGINE:yaml, EDGE:edge, ADMISSION:encode(dep | {'school_origin':origin}),
-               vps.PAIR:encode(keys | {'site':origin}), vps.STATE:encode(target),
+               vps.PAIR:encode(keys | {'site':origin,'signal_url':'wss://'+host}), vps.STATE:encode(target),
                METRIC_UNIT:media.metrics_unit()}
     target['media_base_version'] = cfg.get('media_base_version', cfg['version'])
     if vps.with_recording(cfg):
@@ -112,12 +116,12 @@ def restart(cfg, metrics):
     if vps.with_recording(cfg): services.append(vps.RECORDER)
     if metrics: services.append(vps.METRICS)
     sp.run(['systemctl','restart',*services],check=True,timeout=120)
-    vps.wait_ready(lambda: vps.local_checks(cfg),30,'Local media checks failed.')
+    vps.wait_ready(lambda: vps.local_checks(cfg),150,'Local media checks failed.')
 
 
-def migrate(cfg, keys, dep, domain):
+def migrate(cfg, keys, dep, domain, host=None):
     origin = 'https://' + domain
-    target, changes = plan(cfg,keys,dep,origin)
+    target, changes = plan(cfg,keys,dep,origin,host or cfg['media'])
     need(origin != cfg['origin'], 'Choose a new portal hostname.')
     with tempfile.TemporaryDirectory(dir=vps.CFG) as d:
         os.chmod(d,0o755)
@@ -155,17 +159,35 @@ def migrate(cfg, keys, dep, domain):
     print('Media management updated to',vps.VERSION,'Portal:',origin)
 
 
+def check_dns(cfg, domain, host):
+    target = vps.names('https://' + domain, host, cfg['ipv4'])
+    need(host == cfg['media'] or cfg.get('tls_mode') == 'auto', 'Media rename requires automatic TLS.')
+    for name in (target['media'], domain):
+        vps.check_media_dns(target | {'media':name})
+
+
 def main():
     vps.system_preflight()
+    if sys.argv[1] == 'dns':
+        check_dns(vps.json_file(vps.STATE), *sys.argv[2:])
+        return
     apply = sys.argv[1:] == ['apply']
+    if apply:
+        mode,host = Path('/etc/baci/pending-upgrade').read_text().split()
+    else:
+        mode = sys.argv[2]
+    need(mode in ('detached','connected'), 'Invalid connection mode.')
     with media.locked_config(apply):
-        cfg, keys, dep = inspect_state()
+        cfg, keys, dep = inspect_state(mode == 'detached')
         if not apply:
             routes(cfg,dep,cfg['origin'],ENGINE.read_text(),EDGE.read_text())
-            print('Managed configuration and idle checks passed.')
+            try: vps.check_media_dns(cfg)
+            except vps.Refused as error: print('Warning:',error)
+            print('Managed configuration and local idle checks passed.')
             return
         domain = PORTAL.read_text().split()[0]
-        migrate(cfg,keys,dep,domain)
+        check_dns(cfg,domain,host)
+        migrate(cfg,keys,dep,domain,host)
 
 
 if __name__ == '__main__':

@@ -48,3 +48,24 @@ if os.geteuid()==0:
             else: raise AssertionError('Expected health failure')
             assert f.read_text()=='old' and f.stat().st_mode & 0o777 == 0o640 and restart.call_count==2
     print('PASS rollback after simulated failed restart')
+from contextlib import ExitStack
+cfg['profile']='full'
+keys['recording_secret']='c'*64
+with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+    spool=Path(folder)
+    stack.enter_context(patch.object(vps,'SPOOL',spool))
+    stack.enter_context(patch.object(media,'pilot_deployment',return_value=dep))
+    stack.enter_context(patch.object(media,'local_rooms',return_value=[]))
+    stack.enter_context(patch.object(vps,'json_file',side_effect={vps.STATE:cfg,vps.PAIR:keys,vps.REC_CFG:{'site':cfg['school'],'secret':keys['recording_secret']},spool/'worker.json':{'id':'b'*32}}.__getitem__))
+    probe=stack.enter_context(patch.object(vps,'recorder_idle'))
+    u.inspect_state(True)
+    probe.assert_not_called()
+    u.inspect_state()
+    probe.assert_called_once()
+    (spool/('d'*32)).mkdir()
+    try: u.inspect_state(True)
+    except vps.Refused as e: assert 'local recording' in str(e)
+    else: raise AssertionError('Local pending recording ignored')
+    _,changed=u.routes(cfg,dep,new,yaml,edge,'newmedia.example.org')
+    assert 'newmedia.example.org {' in changed and 'media.example.org {' not in changed.replace('newmedia.example.org {','')
+print('PASS detached isolation, local recording guard, connected probe and media rename')
