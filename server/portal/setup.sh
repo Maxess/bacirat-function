@@ -9,7 +9,22 @@ source /etc/os-release
 if [[ ${1:-} == --check ]]; then
   df -h /; free -h; echo 'No changes made. Check memory headroom for MariaDB and PHP-FPM.'; exit
 fi
-[[ $EUID == 0 && ( ${1:-} == --install || ${1:-} == --full ) ]] || exit 2
+[[ $EUID == 0 ]] || exit 2
+upgrade=false
+case ${1:-} in
+  --upgrade-check|--upgrade)
+    [[ -f /etc/school-classroom/offline-vps.json ]] || { echo 'No managed offline media installation. Refusing to overwrite.'; exit 1; }
+    python3 -IB server/portal/upgrade.py check
+    for path in /etc/php/8.3/fpm /var/lib/mysql /etc/baci /opt/baci-portal /var/lib/baci-portal; do
+      [[ ! -e $path ]] || { echo "Existing $path: cannot install a second portal. For pending cutover use sudo bash /opt/baci-portal/server/portal/cutover.sh"; exit 1; }
+    done
+    if [[ $1 == --upgrade-check ]]; then exit; fi
+    upgrade=true
+    read -rp 'Snapshot taken, new lessons disabled, and ready for service restart? Type UPGRADE: ' confirm
+    [[ $confirm == UPGRADE ]] || exit 1;;
+  --install|--full) ;;
+  *) exit 2;;
+esac
 full=false
 if [[ $1 == --full ]]; then
   full=true
@@ -24,20 +39,25 @@ private=/var/lib/baci-portal
 cfg=/etc/baci/portal.php
 if [[ ! -e $cfg ]]; then
   read -rp 'Portal hostname (class.example.org): ' domain
-  read -rp 'Media hostname: ' media
+  if $upgrade; then
+    read -r media ip old profile < <(python3 -c 'import json; s=json.load(open("/etc/school-classroom/offline-vps.json")); print(s["media"],s["ipv4"],s["origin"],s["profile"])')
+    [[ https://$domain != "$old" ]] || { echo 'Use a distinct portal hostname.'; exit 1; }
+  else
+    read -rp 'Media hostname: ' media
+  fi
   for host in "$domain" "$media"; do [[ $host =~ ^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$ ]] || exit 2; done
   [[ $domain != "$media" ]] || exit 2
   read -rp 'School bridge HTTPS URL: ' url
   [[ $url =~ ^https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]+$ ]] || exit 2
   read -rsp 'Shared bridge key (64 hex): ' shared; echo
   [[ $shared =~ ^[a-fA-F0-9]{64}$ ]] || exit 2
-  if $full; then
-    read -rp 'Public VPS IPv4: ' ip
+  if $full || $upgrade; then
+    if $full; then read -rp 'Public VPS IPv4: ' ip; fi
     getent ahostsv4 "$domain" | awk '{print $1}' | grep -Fx "$ip" >/dev/null || { echo 'Portal DNS must point to this IPv4'; exit 1; }
-    bash install-vps.sh --tls auto --profile "$profile" --site "https://$domain" --media "$media" --ipv4 "$ip"
+    if $full; then bash install-vps.sh --tls auto --profile "$profile" --site "https://$domain" --media "$media" --ipv4 "$ip"; fi
     read -r api secret recsecret < <(python3 -c 'import json; p=json.load(open("/etc/school-classroom/site-pairing.json")); print(p["api_key"],p["api_secret"],p["recording_secret"])')
     [[ $recsecret =~ ^[a-f0-9]{64}$ ]] || exit 2
-    recording=true
+    if [[ $profile != live ]]; then recording=true; fi
   else
     read -rsp 'LiveKit API key: ' api; echo
     read -rsp 'LiveKit API secret: ' secret; echo
@@ -48,7 +68,7 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 umask 022
 apt-get update
 apt-get install -y --no-install-recommends php8.3-cli php8.3-fpm php8.3-mysql php8.3-curl php8.3-zip php8.3-mbstring php8.3-gd mariadb-server unzip cron
-if $full; then
+if $full || $upgrade; then
   # Only tune the new dedicated installation. Leave existing PHP and SQL servers alone.
   cat >/etc/mysql/mariadb.conf.d/95-baci.cnf <<SQL
 [mariadb]
@@ -138,12 +158,17 @@ php_admin_value[post_max_size] = 22M
 POOL
 php-fpm8.3 -t
 systemctl reload php8.3-fpm
-if $full; then mariadb -e "REVOKE CREATE ON baci_classroom.* FROM 'baci_portal'@'localhost'"; fi
+if $full || $upgrade; then mariadb -e "REVOKE CREATE ON baci_classroom.* FROM 'baci_portal'@'localhost'"; fi
 cat >/etc/cron.d/baci-portal <<CRON
 * * * * * www-data flock -n $private/tick.lock php $base/server/portal/cli.php tick
 * * * * * www-data flock -n $private/deliver.lock php $base/server/portal/cli.php deliver
 CRON
 chmod 644 /etc/cron.d/baci-portal
+if $upgrade; then
+  cp -R server/migration "$base/server/"
+  touch /etc/baci/pending-upgrade
+  exec bash "$base/server/portal/cutover.sh"
+fi
 if $full; then
   touch /etc/baci/full-install
   exec bash "$base/server/portal/finish.sh"

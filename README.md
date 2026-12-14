@@ -1,3 +1,5 @@
+[تشخیص نسخه و ارتقای سرور رسانهٔ موجود به پرتال — ۰٫۵٫۲ RC1](docs/portal-upgrade.fa.md)
+
 [نصب یکپارچهٔ رسانه و رابط کلاس از صفر با یک فرمان — ۰٫۵٫۱ RC1](docs/portal-full.fa.md)
 
 [نصب مستقیم پرتال آزمایشی VPS](docs/portal-install.fa.md)
