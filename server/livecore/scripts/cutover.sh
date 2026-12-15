@@ -23,6 +23,9 @@ reload(){
   systemctl restart school-classroom-https.service
   systemctl reload php8.3-fpm
 }
+disable_sync(){
+  if [[ -f $state/school ]]; then rm -f /etc/cron.d/baci-pion-school; fi
+}
 disable_network(){
   [[ -f $state/network ]] || return 0
   rm -f /etc/systemd/system/baci-live.service.d/80-pion-test.conf /etc/baci/pion-network.json
@@ -40,6 +43,7 @@ check
 if [[ ${1:-} == --rollback ]]; then
   [[ -f $state/active && -f $base/server/portal/live-adapter.php ]]
   if systemctl is-active --quiet baci-movies.service; then exit 1; fi
+  disable_sync
   disable_movies
   disable_network
   swap
@@ -49,7 +53,7 @@ if [[ ${1:-} == --rollback ]]; then
   mv "$state/active" "$state/restored"
   echo 'RESTORED: preserve the swap tree and configuration backups until review'; exit
 fi
-[[ ${1:-} == --activate && ${2:-} =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ && ( $# == 2 || ( $# == 3 && $3 == --movies ) ) ]]
+[[ ${1:-} == --activate && ( ${2:-} == all || ${2:-} =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ) && ( $# == 2 || ( $# == 3 && $3 == --movies ) ) ]]
 [[ ! -e $state && ! -e $base.pion-swap && ! -e /etc/baci/live-pilot-class && ! -e /etc/baci/pion-lab.json ]]
 grep -Fxq 'import /etc/baci/portal.caddy' "$edge"
 [[ $(grep -c '^    @portal path ' "$route") == 1 ]] && ! grep -q '/live/ws' "$route" || exit 1
@@ -65,6 +69,7 @@ work=$(mktemp -d); changed=0; configured=0
 cleanup(){
   rc=$?; set +e
   if ((rc && configured)); then
+    disable_sync
     disable_movies
     disable_network
     if ((changed)); then swap || echo 'RESTORE TREE FAILED' >&2; fi
@@ -82,7 +87,13 @@ python3 -I server/livecore/scripts/portal_swap.py prepare "$work/old" "$work/new
 mkdir "$state"; cp -p "$route" "$state/portal.caddy"
 configured=1
 printf '%s\n' "$2" >/etc/baci/live-pilot-class
-printf '{"classes":[%s],"schedule":true,"movies":false}\n' "$2" >/etc/baci/pion-lab.json
+classes="[$2]"
+if [[ $2 == all ]]; then
+  [[ ! -e /etc/cron.d/baci-pion-school && ! -L /etc/cron.d/baci-pion-school ]]
+  systemctl is-active --quiet cron
+  classes='"all"'
+fi
+printf '{"classes":%s,"schedule":true,"movies":false}\n' "$classes" >/etc/baci/pion-lab.json
 chown root:www-data /etc/baci/{live-pilot-class,pion-lab.json}; chmod 640 /etc/baci/{live-pilot-class,pion-lab.json}
 sed -i '/^    @portal path /i\    handle /live/ws {\n        reverse_proxy 127.0.0.1:7896\n    }' "$route"
 check; swap; changed=1
@@ -142,5 +153,13 @@ with socket.create_connection(('127.0.0.1',443),timeout=8) as raw:
             raise SystemExit('PION: WSS probe failed')
 print('PION: WSS OK')
 PY
+if [[ $2 == all ]]; then
+  touch "$state/school"
+  printf '%s\n' '*/30 * * * * www-data flock -n /var/lib/baci-portal/pion-sync.lock php /opt/baci-portal/server/portal/cli.php school-sync >/dev/null' >/etc/cron.d/baci-pion-school
+  chmod 644 /etc/cron.d/baci-pion-school
+fi
 touch "$state/active"; configured=0
+if [[ $2 == all ]]; then
+  runuser -u www-data -- php "$base/server/portal/cli.php" school-sync || echo 'SCHOOL: using previous local snapshot; check school bridge' >&2
+fi
 echo 'PION: selected classes active'

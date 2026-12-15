@@ -10,8 +10,10 @@ trap 'echo "PION: توقف در خط $LINENO؛ گزارش خطای بالا را
 case ${1:---check} in
  --rollback) exec bash server/livecore/scripts/cutover.sh --rollback;;
  --check) ;;
+ --activate-all) [[ $# == 1 ]] || exit 2; set -- --activate all;;
+ --sync) exec runuser -u www-data -- php /opt/baci-portal/server/portal/cli.php school-sync;;
  --activate) [[ $# == 2 && $2 =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail 'نمونه: --activate 10,11';;
- *) fail '--check | --activate CLASS_IDS | --rollback';;
+ *) fail '--check | --activate-all | --sync | --activate CLASS_IDS | --rollback';;
 esac
 base=/opt/baci-portal
 [[ ! -e /etc/baci/pion-swap && ! -e $base.pion-swap && ! -e /etc/baci/live-pilot-class && ! -e /etc/baci/pion-lab.json ]] || fail 'آزمایش یا پشتیبان قبلی موجود است؛ دوباره نصب نکنید.'
@@ -40,7 +42,7 @@ require "/opt/baci-portal/server/portal/bootstrap.php";
 if (!$snapshot) exit(1);
 foreach(["active","pion_active","pion_pending","pion_movies"] as $b) if($s->rows($b,1))exit(1);
 foreach(cl_rec_pending($s) as $j) if (($j["flight"]["until"]??0)>time())exit(1);
-if (!empty($argv[1])) {
+if (!empty($argv[1]) && $argv[1]!=="all") {
  $classes=cl_all_classes($s,$config,$db,cl_current_year($db));
  foreach(explode(",",$argv[1]) as $id) if(!isset($classes[$id])) {fwrite(STDERR,"Unknown class: $id\n");exit(1);}
 }' "${2:-}" || fail 'کلاس، وضعیت همگام‌سازی و صف‌های فعال را بررسی کنید.'
