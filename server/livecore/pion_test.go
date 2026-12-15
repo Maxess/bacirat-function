@@ -26,8 +26,8 @@ func negotiate(t *testing.T, s *Session, pc *webrtc.PeerConnection, c command) e
 	return pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer})
 }
 func TestPionRelay(t *testing.T) {
-	for _, source := range []Rights{Mic, Camera, Screen} {
-		t.Run(map[Rights]string{Mic: "opus", Camera: "camera", Screen: "screen"}[source], func(t *testing.T) {
+	for _, source := range []Rights{Mic, Camera, Screen, ScreenSound, CameraLow} {
+		t.Run(map[Rights]string{Mic: "opus", Camera: "camera", Screen: "screen", ScreenSound: "sound", CameraLow: "low"}[source], func(t *testing.T) {
 			r, e := New(Key{"pion:lab", "one"}, time.Now().Add(time.Minute))
 			if e != nil {
 				t.Fatal(e)
@@ -47,7 +47,7 @@ func TestPionRelay(t *testing.T) {
 			mime := webrtc.MimeTypeOpus
 			kind := webrtc.RTPCodecTypeAudio
 			data := []byte{0xf8, 0xff, 0xfe}
-			if source != Mic {
+			if source != Mic && source != ScreenSound {
 				mime = webrtc.MimeTypeVP8
 				kind = webrtc.RTPCodecTypeVideo
 				data = []byte{0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
@@ -63,7 +63,7 @@ func TestPionRelay(t *testing.T) {
 			if e = negotiate(t, pupil, up, publish); e != ErrDenied {
 				t.Fatalf("ungranted %v", e)
 			}
-			if e = teacher.Grant("student", "P", source); e != nil {
+			if e = teacher.Grant("student", "P", (&link{source: source}).required()); e != nil {
 				t.Fatal(e)
 			}
 			publish.SDP = up.LocalDescription().SDP

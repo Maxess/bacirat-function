@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -66,20 +67,26 @@ func (st *state) load(dir string) error {
 		}
 		size += int64(len(line))
 		st.seq = e.Seq
-		st.attendance.Observe(e)
+		st.observe(e)
 		switch e.Kind {
 		case Posted:
 			st.appendChat(Message{e.Member.User, e.Text})
 		case Drawn:
-			if len(st.board) >= MaxStrokes || len(e.Points) > MaxPoints {
+			if st.strokes >= MaxStrokes || len(e.Points) > MaxPoints {
 				return ErrFull
 			}
+			st.strokes++
 			st.board = append(st.board, Stroke{e.Member.User, e.Points})
+		case PageChanged:
+			if e.Page == nil || st.switchPage(*e.Page) != nil {
+				return ErrInvalid
+			}
 		case Cleared:
+			st.strokes -= len(st.board)
 			st.board = nil
 		case Ended:
 			return ErrClosed
-		case Joined, Left, Granted, Restarted: // Never restore membership or grants from disk.
+		case Joined, Left, Granted, Restarted, MediaUp, MediaDown: // Never restore membership or grants from disk.
 		default:
 			return ErrInvalid
 		}
@@ -129,4 +136,20 @@ func (a *Attendance) Observe(e Event) {
 		clear(a.active)
 		a.staff = 0
 	}
+}
+
+// Pion rooms require a connected transport, not a chat session. Multiple
+// concurrent paths count once. Replaying the journal uses the same reducer.
+func (st *state) observe(e Event) {
+	if strings.HasPrefix(st.r.key.Lesson, "pion:") {
+		switch e.Kind {
+		case Joined:
+			return
+		case MediaUp:
+			e.Kind = Joined
+		case MediaDown:
+			e.Kind = Left
+		}
+	}
+	st.attendance.Observe(e)
 }

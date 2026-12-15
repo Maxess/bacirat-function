@@ -5,6 +5,8 @@ export class ClassroomMedia {
         this.socket = socket;
         this.config = config;
         this.links = new Map();
+        this.intents = new Set();
+        this.weak=false;
         this.message = ({data}) => {
             const {ID, SDP, error} = JSON.parse(data);
             const entry = this.links.get(ID);
@@ -13,7 +15,125 @@ export class ClassroomMedia {
             else if (SDP) entry.resolve(SDP);
         };
         socket.addEventListener('message', this.message);
-        socket.addEventListener('close', () => this.close(), {once:true});
+        this.disconnect=()=>{
+            for(const w of this.intents) w.reset();
+            for(const link of this.links.values()) link.detach();
+        };
+        socket.addEventListener('close',this.disconnect,{once:true});
+    }
+    rebind(socket,config,people) {
+        this.socket.removeEventListener('message',this.message);
+        this.socket.removeEventListener('close',this.disconnect);
+        this.disconnect();
+        this.socket=socket;
+        this.config=config;
+        socket.addEventListener('message',this.message);
+        socket.addEventListener('close',this.disconnect,{once:true});
+        for(const w of this.intents) {
+            if(w.member&&!people.some(p=>p.User===w.member.User&&p.SID===w.member.SID)) w.stop();
+            else w.start();
+        }
+    }
+    // Stable intent across ICE failures. Rebind after a fresh portal admission;
+    // never recapture screen or camera and never carry a remote SID across joins.
+    maintain(source, track, member, onTrack) {
+        const want={source,track,member,onTrack,tries:0,generation:0};
+        this.intents.add(want);
+        want.reset=()=>{
+            ++want.generation;
+            clearTimeout(want.retry);
+            clearTimeout(want.grace);
+            want.live?.detach();
+            want.live=null;
+        };
+        want.start=async()=>{
+            want.reset();
+            const generation=want.generation;
+            if (!this.intents.has(want)||this.socket.readyState!==1||track?.readyState==='ended') return;
+            if (this.weak && (source==='camera'||source==='screen') && member) return;
+            const retry=()=>{
+                if (generation!==want.generation) return;
+                want.reset();
+                want.retry=setTimeout(want.start,Math.min(15000,500*2**Math.min(want.tries++,5))+Math.random()*400);
+            };
+            try {
+                const live=await this.open(source,track,member,onTrack);
+                if (generation!==want.generation) return live.detach();
+                want.live=live;
+                const check=()=>{
+                    if (generation!==want.generation) return;
+                    const state=live.pc.connectionState;
+                    if (state==='failed'||state==='closed') return retry();
+                    if (state==='connected') {clearTimeout(want.grace);want.tries=0;}
+                    else if (state==='disconnected') {clearTimeout(want.grace);want.grace=setTimeout(retry,4500);}
+                };
+                live.pc.onconnectionstatechange=check;
+                check();
+            } catch (e) {
+                if (e.message!=='media denied') retry();
+            }
+        };
+        const stop=()=>{this.intents.delete(want);want.reset();track?.removeEventListener('ended',stop);};
+        want.stop=stop;
+        track?.addEventListener('ended',stop,{once:true});
+        want.start();
+        return stop;
+    }
+    // Browser-local RTC counters only. No HTTP or signalling traffic.
+    monitor() {
+        clearInterval(this.monitorTimer);
+        let good=0,busy=false;
+        const previous=new WeakMap();
+        const sample=async()=>{
+            if (busy) return;
+            busy=true;
+            try {
+                let bad=false, measured=false;
+                for(const w of this.intents){
+                    const pc=w.live?.pc;
+                    if(!pc||pc.connectionState!=='connected') continue;
+                    const stats=await pc.getStats();
+                    stats.forEach(row=>{
+                        if(row.type==='candidate-pair'&&row.nominated&&row.currentRoundTripTime!=null){
+                            measured=true;
+                            bad ||= row.currentRoundTripTime>0.45;
+                        }
+                        if(row.type==='inbound-rtp'&&row.packetsReceived!=null&&row.packetsLost!=null){
+                            const last=previous.get(pc);previous.set(pc,row);
+                            if(!last||last.ssrc!==row.ssrc) return;
+                            const lost=row.packetsLost-last.packetsLost;
+                            const total=row.packetsReceived-last.packetsReceived+lost;
+                            if(total>=20){measured=true;bad ||= lost/total>0.07;}
+                        }
+                    });
+                }
+                if(!measured) return;
+                if(bad){good=0;this.setConstrained(true);}
+                else if(++good>=5) this.setConstrained(false);
+            } catch { good=0; } finally {busy=false;}
+        };
+        this.monitorTimer=setInterval(sample,3000);
+    }
+    setConstrained(weak) {
+        if (this.weak===weak) return;
+        this.weak=weak;
+        for (const w of this.intents) {
+            if (!['camera','screen'].includes(w.source)) continue;
+            if (w.member) w.start();
+            else if (w.live) this.limit(w.live.pc,w.source).catch(()=>{});
+        }
+    }
+    async limit(pc,source) {
+        const sender=pc.getSenders()[0];
+        const params=sender.getParameters();
+        if (!params.encodings?.length) return;
+        const audio=['mic','screenAudio'].includes(source);
+        const encoding=params.encodings[0];
+        encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:25000,
+            camera:this.weak?50000:350000,screen:this.weak?70000:500000})[source];
+        if (!audio) encoding.maxFramerate=source==='cameraLow'||this.weak?8:15;
+        if (source==='cameraLow') encoding.scaleResolutionDownBy=3;
+        await sender.setParameters(params);
     }
     publish(source, track) {
         return this.open(source, track, null);
@@ -22,8 +142,8 @@ export class ClassroomMedia {
         return this.open(source, null, member, onTrack);
     }
     async open(source, track, member, onTrack) {
-        const Rights = {mic:1, camera:2, screen:4}[source];
-        const kind = Rights === 1 ? 'audio' : 'video';
+        const Rights = {mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32}[source];
+        const kind = Rights === 1 || Rights === 16 ? 'audio' : 'video';
         if (!Rights || (track ? track.kind !== kind : !member?.SID)) throw Error('invalid media source');
         const ID = crypto.randomUUID();
         const pc = new RTCPeerConnection(this.config);
@@ -57,11 +177,15 @@ export class ClassroomMedia {
                     ...(track ? {Op:'publish'} : {Op:'subscribe',User:member.User,SID:member.SID})}));
             });
             await pc.setRemoteDescription({type:'answer',sdp});
+            if (track) await this.limit(pc,source);
             return {pc,detach};
         } catch (error) { detach(); throw error; }
         finally { clearTimeout(timeout); }
     }
     close() {
+        clearInterval(this.monitorTimer);
+        for(const w of this.intents) w.stop();
+        this.socket.removeEventListener('close',this.disconnect);
         this.socket.removeEventListener('message',this.message);
         for (const link of this.links.values()) link.detach();
     }

@@ -18,6 +18,8 @@ import (
 // Gateway has two trust boundaries. Control is ONLY for a filesystem-protected
 // Unix socket. Public sockets cannot specify identities, roles or room names.
 type Gateway struct {
+	network     *pionNetwork
+	Capture     *Capture
 	SFU         *LiveKit
 	ScreenAudio bool
 	Origin      string
@@ -130,6 +132,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	Page                Page
 	ID, SDP             string
 	Op, User, SID, Text string
 	Rights              Rights
@@ -154,6 +157,8 @@ func (g *Gateway) execute(s *Session, c command) error {
 	switch c.Op {
 	case "post":
 		return s.Post(c.Text)
+	case "page":
+		return s.Show(c.Page)
 	case "draw":
 		return s.Draw(c.Points)
 	case "clear":
@@ -214,7 +219,15 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ws.SetReadLimit(49152)
 	}
 	answers := make(chan map[string]string, 4)
-	if send(ws, struct{ Snapshot Snapshot }{snap}) != nil {
+	welcome := map[string]any{"Snapshot": snap}
+	if pionRoom {
+		s.network = g.network
+		s.capture = g.Capture
+		if g.network != nil {
+			welcome["iceServers"] = g.network.cfg.ice(s.until)
+		}
+	}
+	if send(ws, welcome) != nil {
 		return
 	}
 	ws.SetReadDeadline(time.Now().Add(45 * time.Second))

@@ -22,12 +22,34 @@ func main() {
 	dir := flag.String("journal", "", "optional private event journal directory")
 	port := flag.Uint("port", 7896, "loopback port")
 	media := flag.String("media-credentials", "", "optional private JSON for isolated media rooms only")
+	network := flag.String("pion-config", "", "private JSON with Network and optional Capture")
 	flag.Parse()
 	u, e := url.Parse(*origin)
 	if e != nil || u.Scheme != "https" || u.Host == "" || *origin != "https://"+u.Host {
 		log.Fatal("invalid origin")
 	}
 	g := livecore.NewGateway(*origin, *dir)
+	if *network != "" {
+		info, e := os.Lstat(*network)
+		if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
+			log.Fatal("private Pion config required")
+		}
+		var cfg struct {
+			Network livecore.Network
+			Capture *livecore.Capture
+		}
+		raw, e := os.ReadFile(*network)
+		if e != nil || json.Unmarshal(raw, &cfg) != nil || g.ConfigureNetwork(cfg.Network) != nil {
+			log.Fatal("invalid network")
+		}
+		if c := cfg.Capture; c != nil {
+			d, e := os.Lstat(c.Directory)
+			if e != nil || !d.IsDir() || d.Mode().Perm()&0077 != 0 || c.Room.Epoch == "" || c.Room.Lesson == "" {
+				log.Fatal("invalid capture scope")
+			}
+			g.Capture = c
+		}
+	}
 	if *media != "" {
 		info, err := os.Lstat(*media)
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {

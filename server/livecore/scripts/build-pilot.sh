@@ -18,6 +18,7 @@ node --check "$work/lab/school-addon/upload/online-classroom/assets/classroom.js
    [[ -n "$module" && "$module" != baci/livecore ]] || continue
    install -Dm644 "$dir/LICENSE" "$work/licenses/$module/LICENSE"
  done
+ node --test pilot/pion-client.test.mjs
  go test -race ./...
  go vet ./...
  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/baci-live" ./cmd/livecore
@@ -25,8 +26,9 @@ node --check "$work/lab/school-addon/upload/online-classroom/assets/classroom.js
 node server/livecore/scripts/pilot-test.cjs "$work/baci-live" "$work/lab/school-addon/upload/online-classroom/assets/classroom.js"
 (cd "$work/lab"; bash server/portal/prepare-assets.sh "$work/lab"; cp -R --parents server/portal/{bootstrap.php,live-adapter.php,public/index.php,static-livepilot1} school-addon/upload/online-classroom/{lesson.php,api.php,events.php,index.php,room-view.php,assets/classroom.js} "$work/overlay")
 cp server/livecore/pilot/{baci-live.service,LAB-fa.md} "$work/"
+cp server/livecore/pilot/pion-client.mjs "$work/"
 cp server/livecore/scripts/soak.cjs "$work/"
 cp "$(cd server/livecore && go list -m -f '{{.Dir}}' github.com/gorilla/websocket)/LICENSE" "$work/GORILLA-LICENSE"
 cp server/livecore/pilot/GO-LICENSE "$work/GO-LICENSE"
-tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 -czf "$out" overlay baci-live baci-live.service LAB-fa.md soak.cjs GORILLA-LICENSE GO-LICENSE licenses
+tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 -czf "$out" overlay baci-live baci-live.service LAB-fa.md pion-client.mjs soak.cjs GORILLA-LICENSE GO-LICENSE licenses
 sha256sum "$out"

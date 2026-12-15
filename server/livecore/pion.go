@@ -12,14 +12,30 @@ import (
 // Links belong to the room actor. Packet readers use only the atomic gate;
 // neither ICE nor RTP blocks the classroom command loop.
 type link struct {
-	pc       *webrtc.PeerConnection
-	track    *webrtc.TrackLocalStaticRTP
-	upstream *link
-	source   Rights
-	stopped  atomic.Bool
-	ssrc     atomic.Uint32
+	connected bool
+	pc        *webrtc.PeerConnection
+	track     *webrtc.TrackLocalStaticRTP
+	upstream  *link
+	source    Rights
+	stopped   atomic.Bool
+	ssrc      atomic.Uint32
 }
 
+const (
+	ScreenSound Rights = 16
+	CameraLow   Rights = 32
+)
+
+func (l *link) audio() bool { return l.source == Mic || l.source == ScreenSound }
+func (l *link) required() Rights {
+	switch l.source {
+	case ScreenSound:
+		return Screen
+	case CameraLow:
+		return Camera
+	}
+	return l.source
+}
 func (l *link) stop() {
 	if l.stopped.CompareAndSwap(false, true) {
 		go l.pc.Close()
@@ -45,7 +61,7 @@ func (s *Session) unpublish(id string) error {
 	})
 }
 func (l *link) keyframe() {
-	if id := l.ssrc.Load(); id != 0 && l.source != Mic && !l.stopped.Load() {
+	if id := l.ssrc.Load(); id != 0 && !l.audio() && !l.stopped.Load() {
 		_ = l.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: id}})
 	}
 }
@@ -55,15 +71,15 @@ func (s *Session) offer(c command) (string, error) {
 	}
 	var codec webrtc.RTPCodecCapability
 	switch c.Rights {
-	case Mic:
+	case Mic, ScreenSound:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}
-	case Camera, Screen:
+	case Camera, Screen, CameraLow:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}
 	default:
 		return "", ErrInvalid
 	}
 	kind := "video"
-	if c.Rights == Mic {
+	if c.Rights == Mic || c.Rights == ScreenSound {
 		kind = "audio"
 	}
 	if !strings.Contains(c.SDP, "\nm="+kind+" ") {
@@ -73,7 +89,11 @@ func (s *Session) offer(c command) (string, error) {
 	if pub && c.User != "" || !pub && c.Op != "subscribe" {
 		return "", ErrInvalid
 	}
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	makePC := webrtc.NewPeerConnection
+	if s.network != nil {
+		makePC = s.network.api.NewPeerConnection
+	}
+	pc, err := makePC(webrtc.Configuration{})
 	if err != nil {
 		return "", err
 	}
@@ -90,7 +110,7 @@ func (s *Session) offer(c command) (string, error) {
 			return ErrFull
 		}
 		if pub {
-			if s.member.Rights&c.Rights == 0 {
+			if s.member.Rights&l.required() == 0 {
 				return ErrDenied
 			}
 			for _, v := range s.links {
@@ -138,6 +158,13 @@ func (s *Session) offer(c command) (string, error) {
 		}
 	}()
 	pc.OnConnectionStateChange(func(v webrtc.PeerConnectionState) {
+		s.apply(func(st *state) error {
+			if s.links[c.ID] != l {
+				return nil
+			}
+			l.connected = v == webrtc.PeerConnectionStateConnected
+			return nil
+		})
 		if v == webrtc.PeerConnectionStateFailed {
 			cleanup()
 		}
@@ -151,10 +178,20 @@ func (s *Session) offer(c command) (string, error) {
 				return
 			}
 			defer cleanup()
+			q := s.capture.start(s.room.key, l)
+			if q != nil {
+				defer close(q)
+			}
 			for {
 				pkt, _, err := t.ReadRTP()
 				if err != nil || l.stopped.Load() {
 					return
+				}
+				if q != nil {
+					select {
+					case q <- pkt.Clone():
+					default:
+					}
 				}
 				_ = l.track.WriteRTP(pkt)
 			}

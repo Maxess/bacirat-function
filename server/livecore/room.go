@@ -57,11 +57,17 @@ type Stroke struct {
 }
 type Message struct{ User, Text string }
 type Snapshot struct {
+	Page   Page
+	Pages  []PageInk
 	Room   Key
 	Seq    uint64
 	People []Member
 	Chat   []Message
 	Board  []Stroke
+}
+type PageInk struct {
+	Page  Page
+	Board []Stroke
 }
 type Kind uint8
 
@@ -74,9 +80,13 @@ const (
 	Cleared
 	Ended
 	Restarted
+	MediaUp
+	MediaDown
+	PageChanged
 )
 
 type Event struct {
+	Page   *Page `json:",omitempty"`
 	Seq    uint64
 	Kind   Kind
 	Member Member
@@ -87,12 +97,15 @@ type Event struct {
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
-	links  map[string]*link
-	room   *Room
-	events chan Event
-	member Member
-	until  time.Time
-	reason error
+	online  bool
+	network *pionNetwork
+	capture *Capture
+	links   map[string]*link
+	room    *Room
+	events  chan Event
+	member  Member
+	until   time.Time
+	reason  error
 }
 
 func (s *Session) Events() <-chan Event { return s.events }
@@ -108,6 +121,9 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
+	page        Page
+	pages       map[Page][]Stroke
+	strokes     int
 	attendance  Attendance
 	log         *journal
 	r           *Room
@@ -195,6 +211,25 @@ func (r *Room) do(fn func(*state) error) error {
 			reply <- ErrClosed
 		} else {
 			err := fn(st)
+			if !st.ended && strings.HasPrefix(st.r.key.Lesson, "pion:") {
+				for _, p := range st.people {
+					online := false
+					for _, l := range p.links {
+						if l.connected {
+							online = true
+							break
+						}
+					}
+					if online != p.online {
+						p.online = online
+						kind := MediaDown
+						if online {
+							kind = MediaUp
+						}
+						st.emit(Event{Kind: kind, Member: p.member})
+					}
+				}
+			}
 			if st.writeFailed {
 				err = ErrClosed
 			}
@@ -221,7 +256,7 @@ func (st *state) emit(e Event) {
 		st.seq++
 		e.Seq = st.seq
 		e.At = st.now
-		st.attendance.Observe(e)
+		st.observe(e)
 		if st.log != nil && st.log.writer.Encode(e) != nil {
 			st.writeFailed = true
 			st.ended = true
@@ -297,9 +332,16 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 			return ErrClosed
 		}
 		st.people[a.User] = s
-		snap = Snapshot{Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap = Snapshot{Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		for _, p := range st.people {
 			snap.People = append(snap.People, p.member)
+		}
+		for page, lines := range st.pages {
+			ink := PageInk{Page: page}
+			for _, line := range lines {
+				ink.Board = append(ink.Board, Stroke{line.User, append([]Point(nil), line.Points...)})
+			}
+			snap.Pages = append(snap.Pages, ink)
 		}
 		for _, line := range st.board {
 			snap.Board = append(snap.Board, Stroke{line.User, append([]Point(nil), line.Points...)})
@@ -322,7 +364,7 @@ func (s *Session) Leave() error {
 func (st *state) setRights(p *Session, r Rights) {
 	if p.member.Rights != r {
 		for _, l := range p.links {
-			if l.upstream == nil && l.source&r == 0 {
+			if l.upstream == nil && l.required()&r == 0 {
 				st.detach(l)
 			}
 		}
@@ -367,10 +409,11 @@ func (s *Session) Draw(points []Point) error {
 		if s.member.Rights&Write == 0 {
 			return ErrDenied
 		}
-		if len(st.board) >= MaxStrokes {
+		if st.strokes >= MaxStrokes {
 			return ErrFull
 		}
 		line := Stroke{s.member.User, append([]Point(nil), points...)}
+		st.strokes++
 		st.board = append(st.board, line)
 		st.emit(Event{Kind: Drawn, Member: s.member, Points: line.Points})
 		return nil
@@ -382,6 +425,7 @@ func (s *Session) Clear() error {
 			return ErrDenied
 		}
 		if len(st.board) > 0 {
+			st.strokes -= len(st.board)
 			st.board = nil
 			st.emit(Event{Kind: Cleared, Member: s.member})
 		}

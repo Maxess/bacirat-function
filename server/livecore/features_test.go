@@ -1,0 +1,90 @@
+package livecore
+
+import (
+	"github.com/pion/rtp"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNetwork(t *testing.T) {
+	g := NewGateway("https://test.invalid", "")
+	if g.ConfigureNetwork(Network{PublicIP: "127.0.0.1"}) == nil {
+		t.Fatal("loopback")
+	}
+	n := Network{PublicIP: "203.0.113.3", MinUDP: 41000, MaxUDP: 41099, TURN: "turn:relay.example.org:3478", Secret: strings.Repeat("a", 32)}
+	if g.ConfigureNetwork(n) != nil {
+		t.Fatal("network")
+	}
+	a, b := n.ice(time.Now()), n.ice(time.Now())
+	if a[0].Credential == b[0].Credential || a[0].Credential == n.Secret {
+		t.Fatal("credential")
+	}
+}
+func TestPages(t *testing.T) {
+	d := t.TempDir()
+	os.Chmod(d, 0700)
+	c := Core{JournalDir: d}
+	k := Key{"pion:test", "epoch"}
+	until := time.Now().Add(time.Minute)
+	r, e := c.Open(k, until)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a, _ := join(t, r, "a", "T", true)
+	b, _ := join(t, r, "b", "P", false)
+	p := Page{"book", 1}
+	if b.Show(p) != ErrDenied || a.Show(Page{"../x", 1}) != ErrInvalid {
+		t.Fatal("access")
+	}
+	a.Draw([]Point{{1, 2}})
+	a.Show(p)
+	a.Draw([]Point{{3, 4}})
+	c.Stop()
+	c2 := Core{JournalDir: d}
+	defer c2.Stop()
+	r, e = c2.Open(k, until)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, snap := join(t, r, "a", "T", true)
+	if snap.Page != p || snap.Board[0].Points[0].X != 3 || snap.Pages[0].Board[0].Points[0].X != 1 {
+		t.Fatal(snap)
+	}
+}
+func TestCapture(t *testing.T) {
+	c := Capture{Key{"pion:lab", "one"}, t.TempDir()}
+	l := &link{source: ScreenSound}
+	if c.start(Key{}, l) != nil {
+		t.Fatal("scope")
+	}
+	q := c.start(c.Room, l)
+	for i := 1; i <= 4; i++ {
+		q <- &rtp.Packet{Header: rtp.Header{Timestamp: uint32(i * 960), SequenceNumber: uint16(i)}, Payload: []byte{0xf8, 0xff, 0xfe}}
+	}
+	close(q)
+	for i := 0; i < 100; i++ {
+		time.Sleep(10 * time.Millisecond)
+		files, _ := filepath.Glob(c.Directory + "/*.ogg")
+		if len(files) == 1 {
+			data, _ := os.ReadFile(files[0])
+			if len(data) > 100 && string(data[:4]) == "OggS" {
+				return
+			}
+		}
+	}
+	t.Fatal("no audio")
+}
+func TestConnectedOnly(t *testing.T) {
+	st := state{r: &Room{key: Key{"pion:test", "epoch"}}}
+	start := time.Now()
+	for i, e := range []Event{{Kind: Joined, Member: Member{User: "t", Staff: true}}, {Kind: Joined, Member: Member{User: "s"}}, {Kind: MediaUp, Member: Member{User: "s"}}, {Kind: MediaUp, Member: Member{User: "t", Staff: true}}, {Kind: MediaDown, Member: Member{User: "s"}}, {Kind: Ended}} {
+		e.At = start.Add(time.Duration(i) * time.Second)
+		st.observe(e)
+	}
+	if st.attendance.Elapsed["s"] != time.Second {
+		t.Fatal(st.attendance.Elapsed)
+	}
+}
