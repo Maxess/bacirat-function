@@ -4,6 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 module.exports=async function test(browser,origin,ticket,fixture){
     const read=name=>fs.readFileSync(path.join(fixture,name),'utf8');
     const errors=[],requests=[];
+    let started=false;
     async function enter(role){
         const p=await browser.newPage();
         p.on('pageerror',err=>errors.push(err));
@@ -12,14 +13,20 @@ module.exports=async function test(browser,origin,ticket,fixture){
             const route=new URL(req.url()).pathname;
             const reply=(contentType,body)=>req.respond({contentType,body});
             if(route==='/ticket'){
-                requests.push(JSON.parse(req.postData()).action);
-                return reply('application/json',JSON.stringify({ok:true,...await ticket(role)}));
+                const body=JSON.parse(req.postData());requests.push(body.action);
+                if(body.action==='pion-open'&&role==='teacher'&&body.slot==='11')started=true;
+                if(!started)return reply('application/json',JSON.stringify({ok:true,waiting:true}));
+                return reply('application/json',JSON.stringify({ok:true,epoch:'test',period:'زنگ ۱',subject:'ریاضی',...await ticket(role)}));
             }
             if(route==='/pion-room.js')return reply('application/javascript',read('assets/pion-room.js'));
             if(route==='/classroom.css')return reply('text/css',read('assets/classroom.css'));
             return reply('text/html; charset=utf-8',`<!doctype html><html dir="rtl" lang="fa"><link rel="stylesheet" href="/classroom.css"><script type="module" src="/pion-room.js"></script><main class="school-main room-main">${read(role+'.html')}</main></html>`);
         });
         await p.goto(origin);
+        if(role==='teacher'){
+            await p.waitForSelector('#staff-start:not([hidden])',{timeout:4000});
+            await p.select('#slot','11');await p.click('#open');
+        }
         await p.waitForSelector('#live-panel:not([hidden])',{timeout:5000});
         return p;
     }
@@ -38,7 +45,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});
         await b.evaluate(()=>document.querySelector('#audio-only').click());
         await b.waitForFunction(()=>!document.querySelector('#camera-strip video')&&!!document.querySelector('#audio-tracks audio'));
-        assert.deepEqual(requests,['pion-ticket','pion-ticket']);assert.deepEqual(errors,[]);
-        console.log('PASS portal template: chat, page, grant, microphone, camera, audio only; two admissions, no status polling');
+        assert.deepEqual(requests,['pion-ticket','pion-open','pion-ticket']);assert.deepEqual(errors,[]);
+        console.log('PASS portal template: chat, page, grant, microphone, camera, audio only; bell start + two admissions, no status polling');
     }finally{errors.forEach(e=>console.error(e));}
 };

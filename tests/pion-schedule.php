@@ -1,0 +1,35 @@
+<?php
+declare(strict_types=1);
+require __DIR__.'/../school-addon/upload/online-classroom/events.php';
+require __DIR__.'/../server/livecore/pilot/adapter.php';
+function checkBell(bool $ok): void {if (!$ok) throw new RuntimeException('bell test failed');}
+$db=new PDO('sqlite::memory:');
+$table='mtg_plug_store_'.str_repeat('b',32);
+$db->exec("CREATE TABLE `$table` (bucket TEXT,item TEXT,payload TEXT,PRIMARY KEY(bucket,item));
+CREATE TABLE class_schedules(id INTEGER,teacher_id INTEGER,class_name TEXT,academic_year TEXT,day_of_week TEXT,period_num TEXT,subject_name TEXT);
+CREATE TABLE teachers(id INTEGER,full_name TEXT,academic_year TEXT,status INTEGER,is_deputy INTEGER);
+INSERT INTO teachers VALUES(1,'آزمون',NULL,1,0);
+INSERT INTO class_schedules VALUES(11,1,'هفتم1','1405/1406','چهارشنبه','زنگ ۱','ریاضی');");
+$s=new ClassroomStore($db,$table);
+$class=['id'=>10,'name'=>'هفتم1','key'=>cl_class_key('هفتم1'),'year'=>'1405/1406'];
+$teacher=['role'=>'teacher','office'=>null,'id'=>1,'identity'=>'teacher-1'];
+$student=['role'=>'student','year'=>$class['year'],'class'=>$class['key'],'identity'=>'student-1'];
+$t=(new DateTimeImmutable('2026-11-18 08:30:00',new DateTimeZone('Asia/Tehran')))->getTimestamp();
+$cfg=['bell_hours'=>[cl_period_key('زنگ ۱')=>['start'=>'08:00','end'=>'09:00']]];
+$calls=[];
+$control=static function($cmd,$room,$claims,$pion)use(&$calls){checkBell($pion);$calls[]=[$cmd,$room,$claims];return ['ticket'=>str_repeat('a',64)];};
+$run=static fn($who,$body,$at)=>pionScheduled($s,$cfg,$class,$who,$body,$at,$control);
+$deny=static function($who,$body,$at)use($run){try{$run($who,$body,$at);}catch(ClassroomError $e){return;}throw new RuntimeException('unexpected admission');};
+$open=['action'=>'pion-open','slot'=>11];$join=['action'=>'pion-ticket'];
+checkBell($run($student,$join,$t)['waiting']);
+$deny($student,$open,$t);$deny($teacher,$open,$t-3600);
+$a=$run($teacher,$open,$t);$epoch=$a['epoch'];checkBell($calls[0][2]['Deadline']===$t+1800);
+checkBell($run($teacher,$open,$t+1)['epoch']===$epoch);
+checkBell($run($student,$join+['Staff'=>true,'Deadline'=>PHP_INT_MAX],$t+2)['epoch']===$epoch);
+checkBell(!$calls[2][2]['Staff']&&$calls[2][2]['Deadline']===$t+1800);
+$deny($student,$join+['epoch'=>'old'],$t+3);
+$close=['action'=>'pion-close','epoch'=>$epoch];$deny($student,$close,$t+4);
+checkBell($run($teacher,$close,$t+5)['closed']);
+$deny($teacher,$open,$t+6);$deny($student,$join+['epoch'=>$epoch],$t+7);
+checkBell($run($student,$join,$t+8)['waiting']);
+echo "PION-SCHEDULE OK\n";

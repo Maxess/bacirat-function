@@ -25,6 +25,13 @@ patch(room/'api.php',"        if ($action === 'board-sync') {", """        if ($
         }
         if ($action === 'board-sync') {""")
 lesson=room/'lesson.php'
+patch(room/'store.php','function scheduledLessons(array $ids): array','function scheduledLessons(array $ids, bool $pilot=false): array')
+patch(room/'store.php',"WHERE bucket='lesson' AND item IN ($marks)\", array_values($ids)","WHERE bucket=? AND item IN ($marks)\", array_merge([$pilot?'pion_bell':'lesson'],array_values($ids))")
+patch(lesson,'    $prior = $s->scheduledLessons(array_unique($ids));', '''    $prior = $s->scheduledLessons(array_unique($ids));
+    $scheduledPilot = function_exists('pionLab') && !empty(pionLab($class['id'])['schedule']);
+    $pilotPrior = $scheduledPilot ? $s->scheduledLessons(array_unique($ids),true) : [];''')
+patch(lesson,'        $previous = $prior[$base] ?? null;', '''        $previous = $prior[$base] ?? null;
+        if ($scheduledPilot && ($previous || isset($pilotPrior[$base]))) continue;''')
 patch(lesson,'function cl_observe(array $lesson, array $observed, array $staff, int $at, int $now): array',
       'function cl_observe(array $lesson, array $observed, array $staff, int $at, int $now, bool $useCore=false): array')
 patch(lesson,'cl_observe($lesson, $observed, $staff, $now, $now);',
@@ -45,7 +52,7 @@ patch(room/'events.php','    try { cl_event_apply(','''    if (function_exists('
     try { cl_event_apply(''')
 patch(room/'room-view.php','<section id="classroom"','''<section data-pilot="<?= !empty(cl_context()['portal']) && pilotClass($class['id']) ? 'yes' : 'no' ?>" id="classroom"''')
 patch(room/'index.php',"$connect = $cfg['api_url'] . ' ' . $cfg['signal_url'];", """$connect = $cfg['api_url'] . ' ' . $cfg['signal_url'];
-        $pionLab = !empty(cl_context()['portal']) && pionLab($class['id']) !== null;
+        $pionLab = !empty(cl_context()['portal']) ? pionLab($class['id']) : null;
         if (function_exists('pilotClass') && pilotClass($class['id'])) $connect .= ' wss://' . parse_url($cfg['site_origin'], PHP_URL_HOST);""")
 j=room/'assets/classroom.js'
 patch(j,'    function pushChat(values) {',(src/'chat.js').read_text()+'\n    function pushChat(values) {')
@@ -65,6 +72,7 @@ for f in [portal/'public/index.php',portal/'prepare-assets.sh']:
 changes[portal/'public/index.php']=changes[portal/'public/index.php'].replace('portal-529','portal-livepilot1')
 changes[portal/'live-adapter.php']=(src/'adapter.php').read_text()
 patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($context['portal']) && ($lab=pionLab($class['id'])) !== null) {
+        if (($lab['schedule'] ?? false)===true) return cl_class_lock($s,$cfg,$class['id'],static fn()=>pionScheduled($s,$cfg,$class,$actor,$body,time(),'pilotControl'));
         if ($action !== 'pion-ticket') throw new ClassroomError(409,'صفحهٔ کلاس آزمایشی را دوباره باز کنید.');
         return cl_class_lock($s,$cfg,$class['id'],static fn()=>pionAdmission($s,$class,$actor,$lab));
     }
@@ -72,6 +80,6 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
     <script type="module" src="<?= cl_html(cl_asset('pion-room.js')) ?>"></script>
     <?php elseif ($roomPage): ?>''')
-patch(room/'room-view.php','<section data-pilot=', '''<section data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
+patch(room/'room-view.php','<section data-pilot=', '''<section data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
 for path,text in changes.items():path.write_text(text)

@@ -179,6 +179,9 @@ func (g *Gateway) execute(s *Session, c command) error {
 		}
 		return s.Grant(c.User, c.SID, c.Rights)
 	case "end":
+		if strings.HasPrefix(s.room.key.Lesson, "pion:bell-") {
+			return ErrDenied
+		} // close through locked timetable adapter
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if err := s.End(); err != nil {

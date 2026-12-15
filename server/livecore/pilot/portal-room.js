@@ -121,12 +121,66 @@ for(const panel of ['chat','people']){
 el('chat-form').onsubmit=e=>{e.preventDefault();const text=el('chat-text').value;if(text.trim())send({Op:'post',Text:text});};
 el('audio-only').onchange=()=>{for(const user of room.people.keys())room.view(user,!el('audio-only').checked);};
 el('play-class-audio').onclick=()=>Promise.all([...root.querySelectorAll('audio,video')].map(n=>n.play())).then(()=>el('play-class-audio').hidden=true).catch(()=>info('پخش صدا را دوباره فعال کنید.'));
-if(staff){el('staff-start').hidden=true;el('room-permissions').replaceWith(el('leave'));bar.append(button('پایان کلاس',()=>{if(confirm('کلاس برای همه پایان یابد؟'))send({Op:'end'});}));}
+const scheduled=root.dataset.scheduled==='yes';
+let epoch=null,opening=false;
+async function request(action,extra={},signal){
+    const response=await fetch(root.dataset.api,{method:'POST',signal,cache:'no-store',
+        headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
+        body:JSON.stringify({action,class:Number(root.dataset.class),...extra})});
+    const data=await response.json();
+    if(!response.ok||!data.ok)throw Object.assign(Error(data.message||'پاسخ پرتال کامل نشد.'),
+        {permanent:[401,403,410].includes(response.status)});
+    return data;
+}
+async function endBell(){
+    if(!ready||!confirm('کلاس برای همه پایان یابد؟'))return;
+    if(!scheduled)return send({Op:'end'});
+    try{await request('pion-close',{epoch},AbortSignal.timeout(8000));finish('کلاس پایان یافت.');}
+    catch{info('پایان زنگ تأیید نشد؛ دوباره تلاش کنید.');}
+}
+if(staff){
+    el('staff-start').hidden=true;el('room-permissions').replaceWith(el('leave'));
+    bar.append(button('پایان کلاس',endBell));
+}
 window.addEventListener('pagehide',()=>finish('خروج از کلاس'));
-room.connect(async signal=>{
-    const response=await fetch(root.dataset.api,{method:'POST',signal,cache:'no-store',headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},body:JSON.stringify({action:'pion-ticket',class:Number(root.dataset.class)})});
-    if([401,403,410].includes(response.status)){finish('زمان یا مجوز کلاس معتبر نیست.');return null;}
-    if(!response.ok){info('در حال تلاش مجدد برای ورود…');throw Error('admission');}
-    const auth=await response.json();
-    if(!auth.ticket)throw Error('ticket');return auth;
-});
+function connect(first){
+    epoch=first?.epoch||null;
+    room.connect(async signal=>{
+        if(first){const auth=first;first=null;return auth;}
+        try{
+            const auth=await request('pion-ticket',epoch?{epoch}:{},signal);
+            if(auth.waiting||epoch&&auth.epoch!==epoch){finish('این زنگ پایان یافته است.');return null;}
+            if(!auth.ticket)throw Error('ticket');return auth;
+        }catch(e){
+            if(e.permanent){finish(e.message);return null;}
+            info('در حال تلاش مجدد برای ورود…');throw e;
+        }
+    });
+}
+async function enter(slot){
+    if(opening||closed||room.recovery)return;
+    opening=true;
+    try{
+        const result=await request(slot?'pion-open':'pion-ticket',slot?{slot}:{},AbortSignal.timeout(10000));
+        if(closed)return;
+        if(result.ticket&&result.epoch){
+            if(staff)el('staff-start').hidden=true;
+            el('join').hidden=true;el('wait-message').textContent=result.period+' • '+result.subject;
+            connect(result);return;
+        }
+        el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'پس از شروع زنگ، ورود را بزنید.';
+        if(staff)el('staff-start').hidden=false;
+    }catch(e){el('wait-message').textContent=e.message;}
+    finally{opening=false;}
+    el('join').hidden=false;
+}
+if(scheduled){
+    el('join').textContent='ورود به زنگ فعال';el('join').onclick=()=>enter();
+    if(staff){
+        const select=el('slot');
+        for(const opt of [...select.options])if(opt.value&&!/^[1-9][0-9]*$/.test(opt.value))opt.remove();
+        select.onchange=()=>el('open').disabled=!select.value;
+        el('open').onclick=()=>enter(select.value);
+    }
+    enter();
+}else connect();
