@@ -24,7 +24,8 @@ async function run(){
  const store=path.join(dir,'capture');fs.mkdirSync(store,{mode:0o700});
  const cfg=path.join(dir,'settings.json');fs.writeFileSync(cfg,JSON.stringify({Network:{SharedUDP:Number(process.env.SHARED_UDP||0)},Capture:{Room:{Lesson:'pion:browser',Epoch:'test'},Directory:store}}),{mode:0o600});
  service=spawn(process.argv[2],['-pion-config',cfg,'-port','18968','-socket',socketPath,'-origin',origin],{stdio:'inherit'});
- browser=await puppeteer.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--ignore-certificate-errors','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling'],headless:true});
+ browser=await puppeteer.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--ignore-certificate-errors','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling'],headless:true});
+ if(process.env.PORTAL_FIXTURE)return require('./portal-browser.cjs')(browser,origin,ticket,process.env.PORTAL_FIXTURE);
  async function page(user){const p=await browser.newPage();p.on('pageerror',e=>console.error(e));p.on('console',m=>console.log(user,m.text()));await p.exposeFunction("issue",()=>ticket(user));await p.goto(origin);
  await p.evaluate(async user=>{
  const {PionRoom}=await import('/media.mjs');window.tracks={};window.received=[];

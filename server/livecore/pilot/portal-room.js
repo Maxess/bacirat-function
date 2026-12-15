@@ -1,0 +1,132 @@
+// Appended to the ES module in the isolated overlay only.
+const el=id=>document.getElementById(id), root=el('classroom');
+const identity=root.dataset.identity, staff=root.dataset.moderator==='yes';
+const controls=[['mic','microphone',1],['camera','camera',2],['screen','screen-toggle',4]];
+const local=new Map(), tiles=new Map(), pages=new Map();
+let ready=false,page=0,points=[],rights=0,closed=false;
+const info=text=>{el('notice').hidden=!text;el('notice').textContent=text;};
+const send=cmd=>{if(ready&&room.ws?.readyState===1)room.ws.send(JSON.stringify(cmd));};
+const button=(text,click)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=click;return b;};
+function display(m,name,track) {
+    const key=JSON.stringify([m.User,name]);
+    tiles.get(key)?.remove();tiles.delete(key);
+    if(track){
+        const node=document.createElement(track.kind);
+        node.autoplay=true;node.playsInline=true;node.muted=track.kind==='video';
+        node.srcObject=new MediaStream([track]);
+        const box=track.kind==='audio'?el('audio-tracks'):name==='screen'?el('screen-panel'):el('camera-strip');
+        const tile=track.kind==='audio'?node:document.createElement('figure');
+        if(tile!==node){tile.append(node);tile.title=m.User;}
+        tiles.set(key,tile);box.append(tile);
+        node.play().catch(()=>{el('play-class-audio').hidden=false;});
+    }
+    el('camera-strip').hidden=!el('camera-strip').children.length;
+    el('screen-panel').hidden=!el('screen-panel').querySelector('figure');
+}
+function stop(source){
+    const entry=local.get(source);if(!entry)return;
+    local.delete(source);for(const cancel of entry.stops)cancel();
+    entry.stream?.getTracks().forEach(t=>t.stop());
+    display({User:identity},source,null);
+    el(entry.id).setAttribute('aria-pressed','false');
+}
+async function toggle(source,id,bit){
+    if(local.has(source))return stop(source);
+    if(!ready||!(rights&bit))return;
+    const entry={id,stops:[]};local.set(source,entry);
+    try{
+        const stream=source==='screen'?await navigator.mediaDevices.getDisplayMedia({video:true,audio:true}):
+            await navigator.mediaDevices.getUserMedia(source==='mic'?{audio:true}:{video:{width:{ideal:480},frameRate:{ideal:15}}});
+        if(closed||local.get(source)!==entry||!(rights&bit)){stream.getTracks().forEach(t=>t.stop());return;}
+        entry.stream=stream;
+        for(const t of stream.getTracks()){
+            const kind=source==='screen'&&t.kind==='audio'?'screenAudio':source;
+            entry.stops.push(room.media.maintain(kind,t));
+            if(kind!=='screenAudio')t.onended=()=>{if(local.get(source)===entry)stop(source);};
+            if(t.kind==='video')display({User:identity},source,t);
+        }
+        el(id).setAttribute('aria-pressed','true');
+    }catch{if(local.get(source)===entry){stop(source);info('دسترسی به دستگاه فراهم نشد.');}}
+}
+function roster(){
+    rights=room.people.get(identity)?.Rights||0;
+    for(const [name,id,bit] of controls){
+        if(!(rights&bit))stop(name);
+        el(id).hidden=false;el(id).disabled=!(rights&bit);
+    }
+    el('people-count').textContent=room.people.size.toLocaleString('fa-IR');
+    el('people').replaceChildren();
+    for(const m of room.people.values()){
+        const item=document.createElement('li');item.textContent=m.User;
+        if(staff&&!m.Staff)for(const [label,bit] of [['صدا',1],['تصویر',2],['صفحه',4],['قلم',8]]){
+            const b=button((m.Rights&bit?'قطع ':'اجازهٔ ')+label,()=>send({Op:'grant',User:m.User,SID:m.SID,Rights:m.Rights^bit}));
+            item.append(b);
+        }
+        el('people').append(item);
+    }
+}
+function chat(user,text){
+    const li=document.createElement('li');li.textContent=`${user}: ${text}`;
+    const log=el('chat-log');log.prepend(li);if(log.children.length>120)log.lastChild.remove();el('chat-empty').hidden=true;
+}
+const canvas=el('board-ink'),ctx=canvas.getContext('2d');canvas.width=1280;canvas.height=800;
+const bar=root.querySelector('.board-toolbar'),label=document.createElement('span');bar.replaceChildren(label);
+function flip(n){if(n>=0&&n<=4096)send({Op:'page',Page:{Book:n?'notes':'',Number:n}});}
+if(staff)bar.append(button('قبلی',()=>flip(page-1)),button('بعدی',()=>flip(page+1)),button('پاک‌کردن',()=>send({Op:'clear'})));
+function stroke(line){
+    ctx.strokeStyle='#168e85';ctx.lineWidth=4;ctx.lineCap='round';ctx.beginPath();
+    for(const p of line)ctx.lineTo(p.X*1280/65535,p.Y*800/65535);ctx.stroke();
+}
+function paint(){
+    label.textContent='تخته • '+(page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1280,800);
+    for(const line of pages.get(page)||[])stroke(line.Points);
+}
+function draw(e){
+    const r=canvas.getBoundingClientRect(),unit=n=>Math.round(65535*Math.max(0,Math.min(n,1)));
+    points.push({X:unit((e.clientX-r.left)/r.width),Y:unit((e.clientY-r.top)/r.height)});
+    if(points.length>1)stroke(points.slice(-2));
+    if(points.length===96){send({Op:'draw',Points:points});points=points.slice(-1);}
+}
+canvas.onpointerdown=e=>{if(ready&&rights&8){canvas.setPointerCapture(e.pointerId);points=[];draw(e);}};
+canvas.onpointermove=e=>{if(points.length&&canvas.hasPointerCapture(e.pointerId))draw(e);};
+canvas.onpointerup=()=>{if(points.length>1)send({Op:'draw',Points:points});points=[];};
+canvas.onpointercancel=()=>{points=[];paint();};
+function event({Snapshot:s,Event:e}){
+    if(s){
+        ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
+        info('کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
+        pages.clear();for(const p of s.Pages||[])pages.set(p.Page.Number,p.Board||[]);
+        page=s.Page.Number;pages.set(page,s.Board||[]);points=[];paint();
+        el('chat-log').replaceChildren();el('chat-empty').hidden=true;
+        for(const m of s.Chat||[])chat(m.User,m.Text);
+        if(el('audio-only').checked)for(const user of room.people.keys())room.view(user,false);
+        room.ws.addEventListener('close',()=>{ready=false;if(!closed)info('در حال بازیابی ارتباط…');},{once:true});
+        return;
+    }
+    if([1,2,3].includes(e.Kind))roster();
+    if(e.Kind===1&&el('audio-only').checked)room.view(e.Member.User,false);
+    if(e.Kind===4){chat(e.Member.User,e.Text);if(e.Member.User===identity&&el('chat-text').value===e.Text)el('chat-text').value='';}
+    if(e.Kind===5){if(!pages.has(page))pages.set(page,[]);pages.get(page).push(e);stroke(e.Points);}
+    if(e.Kind===6){pages.delete(page);paint();}
+    if(e.Kind===11){page=e.Page.Number;points=[];paint();}
+    if(e.Kind===7)finish('کلاس پایان یافت.');
+}
+const room=new PionRoom(identity,display,event);
+function finish(text){closed=true;ready=false;for(const name of local.keys())stop(name);room.close();info(text);}
+for(const [name,id,bit] of controls)el(id).onclick=()=>toggle(name,id,bit);
+for(const panel of ['chat','people']){
+    const b=el('toggle-'+panel),box=el(panel+'-panel');b.disabled=false;
+    b.onclick=()=>{box.hidden=!box.hidden;b.setAttribute('aria-expanded',String(!box.hidden));};
+}
+el('chat-form').onsubmit=e=>{e.preventDefault();const text=el('chat-text').value;if(text.trim())send({Op:'post',Text:text});};
+el('audio-only').onchange=()=>{for(const user of room.people.keys())room.view(user,!el('audio-only').checked);};
+el('play-class-audio').onclick=()=>Promise.all([...root.querySelectorAll('audio,video')].map(n=>n.play())).then(()=>el('play-class-audio').hidden=true).catch(()=>info('پخش صدا را دوباره فعال کنید.'));
+if(staff){el('staff-start').hidden=true;el('room-permissions').replaceWith(el('leave'));bar.append(button('پایان کلاس',()=>{if(confirm('کلاس برای همه پایان یابد؟'))send({Op:'end'});}));}
+window.addEventListener('pagehide',()=>finish('خروج از کلاس'));
+room.connect(async signal=>{
+    const response=await fetch(root.dataset.api,{method:'POST',signal,cache:'no-store',headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},body:JSON.stringify({action:'pion-ticket',class:Number(root.dataset.class)})});
+    if([401,403,410].includes(response.status)){finish('زمان یا مجوز کلاس معتبر نیست.');return null;}
+    if(!response.ok){info('در حال تلاش مجدد برای ورود…');throw Error('admission');}
+    const auth=await response.json();
+    if(!auth.ticket)throw Error('ticket');return auth;
+});

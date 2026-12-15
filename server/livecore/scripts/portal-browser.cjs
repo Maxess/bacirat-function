@@ -1,0 +1,44 @@
+// PORTAL_FIXTURE points to a disposable overlay's online-classroom directory.
+// Render teacher.html and student.html with portal-fixture.php first.
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+module.exports=async function test(browser,origin,ticket,fixture){
+    const read=name=>fs.readFileSync(path.join(fixture,name),'utf8');
+    const errors=[],requests=[];
+    async function enter(role){
+        const p=await browser.newPage();
+        p.on('pageerror',err=>errors.push(err));
+        await p.setRequestInterception(true);
+        p.on('request',async req=>{
+            const route=new URL(req.url()).pathname;
+            const reply=(contentType,body)=>req.respond({contentType,body});
+            if(route==='/ticket'){
+                requests.push(JSON.parse(req.postData()).action);
+                return reply('application/json',JSON.stringify({ok:true,...await ticket(role)}));
+            }
+            if(route==='/pion-room.js')return reply('application/javascript',read('assets/pion-room.js'));
+            if(route==='/classroom.css')return reply('text/css',read('assets/classroom.css'));
+            return reply('text/html; charset=utf-8',`<!doctype html><html dir="rtl" lang="fa"><link rel="stylesheet" href="/classroom.css"><script type="module" src="/pion-room.js"></script><main class="school-main room-main">${read(role+'.html')}</main></html>`);
+        });
+        await p.goto(origin);
+        await p.waitForSelector('#live-panel:not([hidden])',{timeout:5000});
+        return p;
+    }
+    try{
+        const a=await enter('teacher'), b=await enter('student');
+        await a.waitForFunction(()=>document.querySelectorAll('#people li').length===2);
+        await a.evaluate(()=>{document.querySelector('#chat-text').value='سلام';document.querySelector('#chat-form').requestSubmit();});
+        await b.waitForFunction(()=>document.querySelector('#chat-log').textContent.includes('سلام'));
+        await a.evaluate(()=>document.querySelectorAll('.board-toolbar button')[1].click());
+        await b.waitForFunction(()=>document.querySelector('.board-toolbar').textContent.includes('۲'));
+        await a.evaluate(()=>document.querySelector('#people button').click());
+        await b.waitForFunction(()=>!document.querySelector('#microphone').disabled);
+        await a.evaluate(()=>document.querySelector('#microphone').click());
+        await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
+        await a.evaluate(()=>document.querySelector('#camera').click());
+        await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});
+        await b.evaluate(()=>document.querySelector('#audio-only').click());
+        await b.waitForFunction(()=>!document.querySelector('#camera-strip video')&&!!document.querySelector('#audio-tracks audio'));
+        assert.deepEqual(requests,['pion-ticket','pion-ticket']);assert.deepEqual(errors,[]);
+        console.log('PASS portal template: chat, page, grant, microphone, camera, audio only; two admissions, no status polling');
+    }finally{errors.forEach(e=>console.error(e));}
+};
