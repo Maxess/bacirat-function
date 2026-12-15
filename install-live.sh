@@ -9,8 +9,15 @@ bin=/usr/local/libexec/baci-live
 envfile=/etc/baci/live-pilot.env
 marker=/etc/baci/live-staged
 sock=/run/baci-live/control.sock
-sha=14cec5ef23b452b33d850246b8e774c238bde8c739702257fbbcf4bdaf51cad3
-rev=9e8b80eff9e31809f37368589b1ace669fd7b0f7
+latest=8f12a88f7fc3c644d28718f0e9399a6487443d6a8f4c999531003597d35ca680
+previous=14cec5ef23b452b33d850246b8e774c238bde8c739702257fbbcf4bdaf51cad3
+previous_rev=9e8b80eff9e31809f37368589b1ace669fd7b0f7
+sha=8f12a88f7fc3c644d28718f0e9399a6487443d6a8f4c999531003597d35ca680
+rev=8150f626b52ddb315de7016317b494acdb5fda10
+if [[ ${1:-} == --rollback ]]; then
+  [[ -f $marker ]] || exit 2
+  sha=$previous; rev=$previous_rev; shift
+fi
 archive=livecore-pilot-linux-amd64.tar.gz
 exec 9>/run/baci-install.lock
 flock -n 9 || { echo 'نصب دیگری در حال اجراست'; exit 1; }
@@ -18,7 +25,10 @@ work=$(mktemp -d)
 changed=0
 cleanup(){
   rc=$?; set +e
-  if ((changed)); then
+  if ((changed==2)); then
+    systemctl stop baci-live.service
+    install -m755 "$work/old-bin" "$bin" && install -m644 "$work/old-unit" "$unit" && cp "$work/old-marker" "$marker" && systemctl daemon-reload && systemctl start baci-live.service || echo 'LIVE: RESTORE FAILED' >&2
+  elif ((changed)); then
     echo 'LIVE: نصب کامل نشد؛ بازگردانی سرویس جدید' >&2
     systemctl disable --now baci-live.service
     rm -f "$unit" "$bin" "$envfile" "$marker"
@@ -36,7 +46,8 @@ foreach(cl_rec_pending($s) as $j) if (($j["flight"]["until"]??0)>time()) {fwrite
 echo $config["site_origin"];')
 [[ $origin =~ ^https://[A-Za-z0-9.-]+$ && $origin == https://$(awk 'NR==1{print $1}' /etc/baci/portal.caddy) ]] || { echo 'LIVE: ORIGIN'; exit 1; }
 if [[ -f $marker ]]; then
-  [[ $(cat "$marker") == "$sha" ]] || exit 1
+  installed=$(cat "$marker")
+  [[ $installed == "$latest" || $installed == "$previous" ]] || exit 1
   if [[ ${1:-} == --remove ]]; then
     systemctl disable --now baci-live.service
     rm -f "$unit" "$bin" "$envfile" "$marker"
@@ -49,7 +60,7 @@ else
   if systemctl cat baci-live.service &>/dev/null; then exit 1; fi
 fi
 [[ $# == 0 ]] || exit 2
-if [[ -f $(dirname "$0")/artifacts/$archive ]]; then
+if [[ $sha == "$latest" && -f $(dirname "$0")/artifacts/$archive ]]; then
   cp "$(dirname "$0")/artifacts/$archive" "$work/package"
 else
   curl -fsSL --retry 3 --max-time 180 "https://raw.githubusercontent.com/Maxess/bacirat-function/$rev/artifacts/$archive" -o "$work/package"
@@ -69,6 +80,15 @@ if [[ ! -f $marker ]]; then
   install -m600 "$work/env" "$envfile"
   systemctl daemon-reload
   systemctl enable --now baci-live.service
+elif [[ $installed != "$sha" ]]; then
+  cmp "$work/env" "$envfile"
+  cp "$bin" "$work/old-bin"; cp "$unit" "$work/old-unit"; cp "$marker" "$work/old-marker"
+  changed=2
+  systemctl stop baci-live.service
+  install -m755 "$work/baci-live" "$bin"
+  install -m644 "$work/baci-live.service" "$unit"
+  systemctl daemon-reload
+  systemctl start baci-live.service
 else
   cmp "$work/baci-live" "$bin"; cmp "$work/baci-live.service" "$unit"; cmp "$work/env" "$envfile"
   systemctl start baci-live.service
