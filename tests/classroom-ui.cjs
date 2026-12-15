@@ -1552,3 +1552,23 @@ test('slow portal readmission prioritizes a compact pulse then catches up withou
     assert.ok(reads.length>=3 && !reads[2].pulseOnly); assert.equal(f.room,room);
     assert.equal(f.elements['live-panel'].inert,false);
 });
+
+test('portal rechecks status after a ticket conflict and joins the fresh epoch without another ticket request',async()=>{
+    const f=fixture(false); f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; f.srv.fault=input=>{
+        if(input.action==='ticket') { f.srv.epoch='epoch-B'; f.srv.inlineTicket=true; return 409; }
+    };
+    await f.advance(6000);
+    assert.equal(f.requests.filter(x=>x.action==='ticket').length,1);
+    assert.ok(f.requests.some(x=>x.action==='status' && x.epoch==='epoch-B' && x.sid));
+    assert.equal(f.elements['live-panel'].hidden,false);
+});
+
+test('portal can join directly from the authorized status and does not request tokens on admitted pulses',async()=>{
+    const f=fixture(false); f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; f.srv.inlineTicket=true;
+    await f.advance(8000);
+    assert.equal(f.requests.filter(x=>x.action==='ticket').length,0);
+    assert.ok(f.requests.some(x=>x.wantTicket)); assert.ok(!f.requests.some(x=>x.sid && x.wantTicket));
+    assert.equal(f.elements['live-panel'].hidden,false);
+});

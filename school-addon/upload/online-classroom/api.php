@@ -19,7 +19,7 @@ cl_json_reply(static function (): array {
         throw new ClassroomError(400, 'عملیات شناخته نشد.');
     }
     // Compress only status JSON, never credentials, files or ticket responses.
-    if ($action === 'status' && !empty($context['portal']) && function_exists('ob_gzhandler')
+    if ($action === 'status' && empty($body['wantTicket']) && !empty($context['portal']) && function_exists('ob_gzhandler')
         && !ini_get('zlib.output_compression') && !headers_sent()) ob_start('ob_gzhandler');
     if ($isUpload) $body['board'] = cl_id($body['board'] ?? null);
     $s = cl_store();
@@ -102,6 +102,12 @@ cl_json_reply(static function (): array {
                     'graceLeft'=>max(0, CL_TEACHER_GRACE - $outage),
                     'abandonLeft'=>max(0, CL_TEACHER_ABANDON - $outage),
                     'boardLeft'=>max(0, CL_TEACHER_BOARD_KEEP - $outage)]];
+            // Sign against exactly the generation just reconciled under this lock. Never
+            // attach credentials to heartbeats, or to an unauthorized/closed lesson.
+            if (!empty($context['portal']) && ($body['wantTicket'] ?? false) === true && !isset($body['sid'])
+                && $result['joinable'] && (!$isTest || !cl_is_staff($actor) || ($body['practice'] ?? false) === true)) {
+                $result['joinTicket'] = cl_ticket($cfg,$lesson,$actor,$result,$now);
+            }
             if ($phase === 'paused' && isset($lesson['start_failure'])) $result['startFailure'] = $lesson['start_failure'];
             $result += cl_rec_status($s, $cfg, $lesson, $actor, $allowed && cl_controls_board($lesson, $actor, $now));
             if ($allowed) {

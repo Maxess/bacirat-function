@@ -69,6 +69,10 @@ checkPortal(cl_matches_slot($makeup,cl_session_slot($db,$class,8,$now,true)));
 $s->delete("active");
 echo "PASS weekly teacher/admin selection and local makeup session\n";
 $lesson=cl_open_lesson($s,$ctx,$cfg,$class,$teacher,['slot'=>1],$now,$rpc);
+checkPortal(cl_starting($lesson,$now+65) && !cl_starting($lesson,$now+90));
+checkPortal(!cl_starting(array_replace($lesson,['deadline'=>$now+40]),$now+40));
+try { cl_ticket($cfg,$lesson,$teacher,['lesson'=>$lesson['id'],'epoch'=>'old'],$now+45); checkPortal(false); }
+catch (ClassroomError $e) { checkPortal($e->status===409); }
 $ticket=cl_ticket($cfg,$lesson,$teacher,['lesson'=>$lesson['id'],'epoch'=>cl_epoch($lesson)],$now);
 checkPortal($ticket['url']===$cfg['signal_url'] && substr_count($ticket['token'],'.')===2);
 echo "PASS offline portal starts a scheduled lesson and signs teacher ticket locally\n";

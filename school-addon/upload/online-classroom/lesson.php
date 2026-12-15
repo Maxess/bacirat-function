@@ -464,6 +464,7 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
     $lesson['phase'] = 'starting';
     $lesson['board_host'] = $actor['identity'];
     $lesson['transport_at'] = $now;
+    if (!empty($ctx['portal'])) $lesson['startup_seconds'] = 90;
     $lesson['seen'] = $lesson['staff'] = $lesson['pulses'] = [];
     $lesson['sample'] = 0;
     $lesson['last_attempt'] = 0;
@@ -517,7 +518,7 @@ function cl_leave_lesson(ClassroomStore $s, array $lesson, array $actor, array $
 function cl_starting(array $lesson, int $now): bool
 {
     return $lesson['phase'] === 'starting' && $lesson['room'] !== null
-        && $now < min($lesson['transport_at'] + CL_START_SECONDS, $lesson['deadline'])
+        && $now < min($lesson['transport_at'] + ($lesson['startup_seconds'] ?? CL_START_SECONDS), $lesson['deadline'])
         && $lesson['date'] === cl_day($now)->format('Y-m-d');
 }
 

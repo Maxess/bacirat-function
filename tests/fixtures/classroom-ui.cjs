@@ -202,6 +202,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
                 if (srv.beforeStatus) await srv.beforeStatus();
                 const phased = ['idle','reserved'].includes(srv.phase) ? {phase:srv.phase} : {phase:srv.phase,slot:srv.slot ?? 11, lesson:srv.lesson,epoch:srv.epoch,resumable:srv.resumable,startTime:srv.startTime ?? null,subject:'ریاضی',period:'زنگ یک'};
                 reply={...reply,ready:srv.ready,...phased,joinable:srv.ready&&(srv.phase==='live'||(staff&&srv.phase==='starting'&&srv.staffCanJoin))};
+                if (srv.inlineTicket && input.wantTicket && !input.sid && reply.joinable) reply.joinTicket={url:'wss://media.example.test',token:'opaque',lesson:srv.lesson,epoch:srv.epoch};
                 if (srv.startFailure) Object.assign(reply,{startFailure:srv.startFailure,callbackMissing:srv.startFailure==='callback'});
                 if (srv.recording) reply.recording=srv.recording;
                 if (staff && srv.phase==='idle') reply.schedule=srv.schedule;

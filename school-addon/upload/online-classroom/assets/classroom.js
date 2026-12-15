@@ -65,7 +65,7 @@
     // that was what left pupils staring at "the teacher put the class on hold" for no reason, so
     // the window is generous: thirteen seconds is shorter than a single slow school response.
     const liveRetryLimit = 4, startRetryLimit = 3, readmitGrace = 40000;
-    const openTimeout = 75000; // At most the original startup and one fresh transport.
+    const openTimeout = portalRoom() ? 190000 : 75000; // At most the original startup and one fresh transport.
     const isRepeatSlot = value => typeof value === 'string' && /^repeat-[a-f0-9]{32}$/.test(value);
     const staff = root.dataset.moderator === 'yes';
     const roomClass = Number(root.dataset.class);
@@ -1324,7 +1324,7 @@
         opening ??= {slot, lesson:state.slot === slot ? state.lesson : null, until:performance.now() + openTimeout, restarted:false};
         return enter('open',{slot},gesture);
     }
-    async function enter(action, data, gesture = false) {
+    async function enter(action, data, gesture = false, issued = null) {
         if (active || retiring || connecting || dormant || !wanted || stopped || permanent || since() < statusRetryAt) return;
         const pending = ++flow;
         connecting = true;
@@ -1340,7 +1340,7 @@
             render();
             room = makeRoom();
             if (gesture) room.startAudio().catch(() => {});
-            ticket = await api(action,data);
+            ticket = issued ?? await api(action,data);
             if (pending !== flow || !wanted || stopped || permanent) { await disposeRoom(room); return; }
             if (!['url','token','lesson','epoch'].every(key => typeof ticket[key] === 'string' && ticket[key])) {
                 throw new PublicError('پاسخ معتبر از پرتال نرسید.',502);
@@ -1452,10 +1452,18 @@
                 room.connect(ticket.url, ticket.token, {autoSubscribe:false, maxRetries:1, websocketTimeout:12000, peerConnectionTimeout:15000}),
                 new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('RTC deadline')), 28000); }),
             ]);
-            if (active === link) entryStage = 'confirm';
+            if (active === link) {
+                entryStage = 'confirm';
+                if (portalRoom()) link.confirmBy = since()+confirmationTimeout;
+            }
         } catch (error) {
             const current = link ? active === link : pending === flow;
-            if (current) retryEntry(link ? mediaFailure(error,entryStage) : schoolFailure(error,entryStage,action));
+            if (current && portalRoom() && action === 'ticket' && !link && error?.status === 409) {
+                // The room changed or the class lock was busy. Refresh authority first;
+                // never retry an obsolete epoch or consume the media retry budget.
+                entryIssue = null;
+                statusRetryAt = since()+500+Math.random()*700;
+            } else if (current) retryEntry(link ? mediaFailure(error,entryStage) : schoolFailure(error,entryStage,action));
             if (link && active === link) release(link,true);
             else if (room && !link) await disposeRoom(room);
         } finally {
@@ -1527,12 +1535,15 @@
             }
             const people = !document.hidden && !el('people-panel').hidden;
             const slowLink = portalRoom() && (requestedAt < slowUntil || network?.saveData || ['slow-2g','2g','3g'].includes(network?.effectiveType));
-            const pulseOnly = portalRoom() && !!local.sid && (statusFailures > 0 || (slowLink && !active.confirmed));
-            const result = await api('status', {...local, ...(pulseOnly ? {} : position), chat:chatCursor, people:people && !pulseOnly,
+            const pulseOnly = portalRoom() && !!local.sid && (statusFailures > 0 || !active.confirmed);
+            const wantTicket = portalRoom() && !!lk?.Room && !active && !retiring && !connecting && !dormant && wanted && since() >= retryAt;
+            const result = await api('status', {...local, ...(wantTicket ? {wantTicket:true,practice:optedIntoTest} : {}), ...(pulseOnly ? {} : position), chat:chatCursor, people:people && !pulseOnly,
                 ...(slowLink ? {slowLink:true} : {}), ...(pulseOnly ? {pulseOnly:true,compact:true} : {}),
                 profilesRev:hasAccess() ? state.profilesRev : undefined, qualityRev:hasAccess() ? state.qualityRev : undefined});
             if (captured !== flow || stopped) return;
             if (since()-requestedAt > 1800) slowUntil = since()+90000;
+            const issued = result.joinTicket;
+            delete result.joinTicket;
             const siteReturned = statusFailures > 0;
             statusLostAt = null;
             statusFailures = statusRetryAt = 0;
@@ -1597,7 +1608,8 @@
                 && (!staff || state.slot !== fridaySlot || optedIntoTest)) {
                 if (state.joinable) {
                     const info = {lesson:state.lesson,epoch:state.epoch};
-                    enter('ticket',info);
+                    const fresh = issued && issued.lesson === info.lesson && issued.epoch === info.epoch;
+                    enter('ticket',info,false,fresh ? issued : null);
                 } else if (staff && state.resumable && state.slot) {
                     // Try one fresh generation after an unconfirmed start, never after a lasting error.
                     if (!state.startFailure && !state.callbackMissing) openSlot(state.slot);

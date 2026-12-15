@@ -267,7 +267,8 @@ function cl_room_lock(PDO $pdo, string $room, callable $work): mixed
 
 function cl_create_room(string $room, int $max, callable $rpc): array
 {
-    return $rpc('CreateRoom', $room, ['name'=>$room,'maxParticipants'=>$max,'emptyTimeout'=>60,'departureTimeout'=>20]);
+    $portal = !empty(cl_manager_context()['portal']);
+    return $rpc('CreateRoom', $room, ['name'=>$room,'maxParticipants'=>$max,'emptyTimeout'=>$portal ? 100 : 60,'departureTimeout'=>$portal ? 90 : 20]);
 }
 
 function cl_delete_room(string $room, callable $rpc): void
