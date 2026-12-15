@@ -1414,7 +1414,7 @@ test('portal wait distinguishes status failure from ordinary connection',async()
     f.elements.classroom.dataset.api='/?app=room&route=api';
     f.srv.fault=input=>input.action==='status' ? 503 : 0;
     await f.advance(1000);
-    assert.match(f.elements['wait-message'].textContent,/SITE-STATUS 503/);
+    assert.match(f.elements['wait-message'].textContent,/PORTAL-STATUS 503/);
 });
 
 test('portal shows the media stage while waiting for a real peer connection',async()=>{

@@ -13,7 +13,12 @@ if ($route==='asset') {
     $name = $_GET['name'] ?? '';
     if (!preg_match('~^assets/[a-zA-Z0-9.-]+\.(js|css)$~D',$name,$m)) { http_response_code(404); exit; }
     header('Content-Type: '.($m[1]==='css'?'text/css':'application/javascript'));
-    readfile($name==='assets/livekit-client.umd.js' ? $portal['private'].'/livekit-client.umd.js' : $room.'/'.$name);
+    $path=$name==='assets/livekit-client.umd.js' ? $portal['private'].'/livekit-client.umd.js' : $room.'/'.$name;
+    if (!is_file($path)) { http_response_code(404); exit; }
+    if (($_GET['v'] ?? '')==='portal-512') header('Cache-Control: private, max-age=604800, immutable');
+    header('Vary: Accept-Encoding');
+    if (function_exists('ob_gzhandler') && !ini_get('zlib.output_compression')) ob_start('ob_gzhandler');
+    readfile($path);
     exit;
 }
 if ($route==="pdf") {
@@ -99,7 +104,7 @@ if ($actor && $s->get('blocked',$actor['identity'])) { session_destroy(); http_r
 if ($actor && ($_GET['app'] ?? '')==='room') {
     $file = [''=>'index','api'=>'api','content'=>'content'][$route] ?? null;
     if (!$file) { http_response_code(404); exit; }
-    $GLOBALS['MTAG_PLUGIN_CONTEXT']['asset_hashes']=array_fill_keys(['assets/classroom.js','assets/classroom-entry.js'],'portal-511');
+    $GLOBALS['MTAG_PLUGIN_CONTEXT']['asset_hashes']=array_fill_keys(['assets/classroom.js','assets/classroom-entry.js','assets/board.js','assets/room-attention.js','assets/classroom.css','assets/livekit-client.umd.js'],'portal-512');
     require $room.'/'.$file.'.php'; exit;
 }
 $admin = cl_is_super_admin($db,$actor);

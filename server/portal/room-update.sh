@@ -7,6 +7,8 @@ flock -n 9 || exit 1
 src=school-addon/upload/online-classroom
 dst=/opt/baci-portal/$src
 declare -A pins=(
+  [$src/lesson.php]=028f37a1cd57413d0c570a022612d1bb52540ed2ead60e606b48f299f8ab214d
+  [server/portal/bootstrap.php]=41809450c1b816e52c4875f3398752214af7ba7c96a91888ad4e9ac49fb26b5a
   [$src/core.php]=67e80d4393f92752c4ad10039df08bec901a578fce1b0f4906429d9e66ae96df
   [$src/assets/classroom.js]=56a3b22a5b5154f70cbacdd3c90866f97e38beb24dba0f381bce92cbcbc65850
   [$src/assets/classroom-entry.js]=4a8419aa3439e6e686c0f0d0ce32ad339ff150a69c80c152397075bedd6e3cdd
@@ -19,6 +21,8 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
+  if [[ $file == "$src/assets/classroom.js" && $hash == d7d5ffe9d646888e2e56504186e19a3b79a995dab7e97edf2872fb82000dc8c4 ]]; then continue; fi
+  if [[ $file == server/portal/public/index.php && $hash == 75f3044efc927334a506b659518146d0ffd94e541071d4f23457fc66792bf886 ]]; then php -l "$file"; continue; fi
   if [[ $hash != "${pins[$file]}" && ! ( $file == "$src/assets/classroom.js" && $hash == 3870ba7665bcec5584c8d37becb5ee6a635035c8c8777911d6b4e4ced5654d24 ) ]]; then
     echo "فایل محلی متفاوت است: $file"; exit 1
   fi
@@ -27,7 +31,7 @@ done
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file##*/}.before-511"
+  install -m 0600 "$target" "/etc/baci/${file##*/}.before-512"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"

@@ -408,7 +408,8 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
     $lesson['event_received'] = false;
     unset($lesson['camera_codec'], $lesson['media_pending'], $lesson['screen'], $lesson['screen_used'], $lesson['start_probe'], $lesson['start_failure']);
     // Record this generation before asking the SFU; a failed reply must not orphan it.
-    ($ctx['write_runtime'])('scheduled-v2');
+    // Only managed host plugins need the manager lifecycle marker. The portal owns its local ledger.
+    if (empty($ctx['portal'])) ($ctx['write_runtime'])('scheduled-v2');
     $s->tx(static function () use ($s, $class, $lesson, $id) {
         if (!cl_is_friday_test($lesson) && $s->get('activity',$id) === null) {
             $state = cl_activity($s,$id);

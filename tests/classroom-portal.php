@@ -31,3 +31,20 @@ checkPortal($version===$s->get('portal','snapshot')['version']);
 checkPortal($hash===$db->query('SELECT login_hash FROM students')->fetchColumn());
 foreach (array_merge(glob(__DIR__.'/../server/portal/*.php'),glob(__DIR__.'/../server/portal/public/*.php')) as $file) token_get_all(file_get_contents($file),TOKEN_PARSE);
 echo "PASS portal: filtered snapshot, local identity, books and rollback\n";
+// Use only the portal schema and a simulated media service, no manager callbacks or school transport.
+$db->exec("INSERT INTO teachers VALUES (1,'دبیر','تست',1,0,'teacher','unused')");
+$db->exec("INSERT INTO class_schedules VALUES (1,'1405-1406','هفتم','چهارشنبه','زنگ ۱','ریاضی',1)");
+$now=strtotime('2026-12-16 10:00:00 Asia/Tehran');
+$class=cl_classes($db,$year)[1];
+$teacher=cl_school_user($db,['teacher_id'=>1],$year);
+$cfg=['room_prefix'=>'test-'.str_repeat('a',20),'max_participants'=>40,'api_key'=>'test-local-key','api_secret'=>str_repeat('b',40),'signal_url'=>'wss://media.example.org'];
+$ctx=['portal'=>true,'pdo'=>$db,'store'=>LOCAL_STORE,'config'=>$cfg];
+$GLOBALS['MTAG_PLUGIN_CONTEXT']=$ctx;
+$rpc=static function ($method,$room,$payload) use ($s) {
+    checkPortal($method==='CreateRoom' && cl_active($s,1)['room']===$room);
+    return [];
+};
+$lesson=cl_open_lesson($s,$ctx,$cfg,$class,$teacher,['slot'=>1],$now,$rpc);
+$ticket=cl_ticket($cfg,$lesson,$teacher,['lesson'=>$lesson['id'],'epoch'=>cl_epoch($lesson)],$now);
+checkPortal($ticket['url']===$cfg['signal_url'] && substr_count($ticket['token'],'.')===2);
+echo "PASS offline portal starts a scheduled lesson and signs teacher ticket locally\n";

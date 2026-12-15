@@ -1,7 +1,9 @@
 <?php
 declare(strict_types=1);
 require __DIR__.'/data.php';
-require __DIR__.'/transport.php';
+// Classroom requests cannot use the school client. CLI sync/delivery and explicit
+// dashboard refresh are the only callers; even the dashboard loads it lazily.
+if (PHP_SAPI==='cli') require_once __DIR__.'/transport.php';
 $room = dirname(__DIR__,2).'/school-addon/upload/online-classroom';
 require_once $room.'/activity.php';
 $portal = require '/etc/baci/portal.php';
@@ -17,6 +19,7 @@ $GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['portal'=>true,'pdo'=>$db,'store'=>LOCAL_STOR
     'config'=>$config,'plugin_dir'=>$portal['private'],'site_root'=>$portal['private']];
 function syncPortal(array $portal,ClassroomStore $s,?int $admin): void
 {
+    require_once __DIR__.'/transport.php';
     $data = exchangeSchool($portal,'snapshot');
     if ($s->rows('active',1)) throw new RuntimeException('Active classes');
     importSchool($s,$data,$admin);

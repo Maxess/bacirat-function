@@ -971,7 +971,11 @@
         let detail = waitMessage;
         if (portalRoom() && !live) {
             const stage = connecting || active ? entryStage : '';
-            if (issue) detail = `${issueLabels[issue.code] || issue.text} (${issue.code}${issue.http ? ' '+issue.http : ''})`;
+            if (issue) {
+                const code = issue.code.replace(/^(SITE|SCHOOL)-/, 'PORTAL-');
+                const message = (issueLabels[issue.code] || issue.text).replace(/(?:سایت |هاست )?مدرسه/g,'پرتال');
+                detail = `${message} (${code}${issue.http ? ' '+issue.http : ''})`;
+            }
             else if (stage && stages[stage]) detail = `${stages[stage]}… (${stage.toUpperCase()})`;
             else if (state.ready === null) detail = 'دریافت وضعیت کلاس… (STATUS)';
             else if (phase === 'starting') detail = 'در انتظار تأیید شروع زنگ (STARTING)';
