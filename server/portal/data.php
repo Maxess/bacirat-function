@@ -26,6 +26,13 @@ function baciDigits(string $value): string
     return strtr($value,array_combine(preg_split('//u','۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',-1,PREG_SPLIT_NO_EMPTY),str_split('01234567890123456789')));
 }
 
+function baciSerialProof(string $key, int $id, string $serial): ?string
+{
+    $digits=ltrim(preg_replace('/[^0-9]/','',baciDigits($serial)), '0');
+    if (strlen($digits)<4 || strlen($key)!==64) return null;
+    return hash_hmac('sha256',"portal-serial-v1:$id:$digits",$key);
+}
+
 function exportSchool(PDO $db, array $mapping, array $bells): array
 {
     $data = ['bells'=>$bells];
@@ -47,6 +54,7 @@ function exportSchool(PDO $db, array $mapping, array $bells): array
                 if (!preg_match('/^[a-zA-Z_][a-zA-Z_0-9]*$/D',$source)) throw new InvalidArgumentException();
                 $select[] = "`$source` AS `$field`";
             }
+            if ($table==='students' && isset($mapping[$table]['serial_number'])) $select[]='`serial_number`';
             $where = $table === 'settings' ? " WHERE key_name IN ('school_name','current_academic_year')" : '';
             $data[$table] = $db->query('SELECT '.implode(',',$select)." FROM `$table`".$where)->fetchAll(PDO::FETCH_ASSOC);
         }
@@ -87,6 +95,12 @@ function importSchool(ClassroomStore $store, array $data, ?int $admin): void
                     throw new UnexpectedValueException('Unsupported login fields');
                 }
                 $stmt->execute(array_map(fn($key)=>$row[$key],$fields));
+            }
+        }
+        $store->delete('student-serial');
+        foreach ($data['students'] as $student) {
+            if (!empty($student['serial_proofs'])) {
+                $store->put('student-serial',(string)$student['id'],$student['serial_proofs']);
             }
         }
         foreach ($data['books'] ?? [] as $bucket=>$items) {

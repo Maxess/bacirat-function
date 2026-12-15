@@ -8,6 +8,7 @@ if [[ -f /etc/baci/full-install && -f /etc/baci/portal.php && -f /etc/baci/porta
   echo 'پرتال موجود شناسایی شد؛ بررسی بدون نصب مجدد یا جایگزینی اطلاعات.'
   systemctl start mariadb php8.3-fpm cron school-classroom-https.service
   bash server/portal/login-fix.sh
+  bash server/portal/auth-update.sh
   bash server/portal/finish.sh
 else
   echo 'نصب اختصاصی Ubuntu 24.04 — ابتدا افزونه مدرسه و اجازه همگام‌سازی را فعال کنید.'
@@ -18,7 +19,7 @@ ip=$(python3 -IB -c 'import json;print(json.load(open("/etc/school-classroom/off
 python3 -IB server/portal/wizard.py ip "$domain" | grep -Fxq "$ip" || { echo "رکورد A مستقیم $domain باید فقط $ip باشد."; exit 1; }
 echo "صفحه ورود روی سرور سالم است. در مرورگر خود باز کنید: https://$domain/"
 read -rp 'صفحه ورود نمایش داده شد؟ [y/N] ' answer || answer=n
-if [[ $answer != [Yy] && $answer != بله ]]; then
+if [[ ${answer,,} != yes && ${answer,,} != y && $answer != بله ]]; then
   echo "دسترسی بیرونی تأیید نشد. در پنل میزبان ورودی TCP 443 به $ip و رکورد A بدون پروکسی را بررسی کنید. برای رسانه TCP 7881 و UDP 7882 نیز لازم است. نصب را پاک نکنید."
   exit 1
 fi

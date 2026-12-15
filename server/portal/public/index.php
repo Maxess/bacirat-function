@@ -60,7 +60,17 @@ if ($post && $_SERVER['REQUEST_URI']==='/login' && isset($_POST['login'])) {
     if ($role!=='admin') $login=baciDigits($login);
     $password=$role==='student' ? baciDigits($_POST['password']) : $_POST['password'];
     $row = cl_query($db,"SELECT id,login_hash FROM `{$role}s` WHERE login_name=?",[$login])->fetch(PDO::FETCH_ASSOC);
-    if ($row && password_verify($password,$row['login_hash']) && cl_school_account($db,$role,(int)$row['id'],$year)) {
+    if (!$row && $role==='admin') {
+        $row=cl_query($db,'SELECT id,login_hash FROM admins WHERE login_name=?',[htmlspecialchars($login,ENT_QUOTES,'UTF-8')])->fetch(PDO::FETCH_ASSOC);
+    }
+    $valid=$row && password_verify($password,$row['login_hash']);
+    if ($row && !$valid && $role==='student') {
+        $proof=baciSerialProof($portal['key'],(int)$row['id'],$password);
+        if ($proof!==null) foreach ($s->get('student-serial',(string)$row['id']) ?? [] as $saved) {
+            if (hash_equals($saved,$proof)) { $valid=true; break; }
+        }
+    }
+    if ($valid && cl_school_account($db,$role,(int)$row['id'],$year)) {
         $s->delete('login-limit',$address);
         session_regenerate_id(true);
         $_SESSION=['version'=>$snapshot['version'],$role.'_id'=>(int)$row['id']];

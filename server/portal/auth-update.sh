@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+src=$(dirname "$0")
+dst=/opt/baci-portal/server/portal
+for file in data.php public/index.php; do
+  cmp -s "$src/$file" "$dst/$file" && continue
+  pin=45fdf06262a7f32124ae3313a5d6d6ba1aae6bcbaf6f10d7d3080b44120e57e9
+  if [[ $file == public/index.php ]]; then pin=de93175ff18e73403e17e1fab1b6158f477adfeba6ac48cc4c1987d1fbd7e449; fi
+  echo "$pin  $dst/$file" | sha256sum --status -c - || { echo "فایل محلی متفاوت است: $file"; exit 1; }
+  php -l "$src/$file"
+done
+for file in data.php public/index.php; do
+  cmp -s "$src/$file" "$dst/$file" && continue
+  install -m 0600 "$dst/$file" "/etc/baci/${file##*/}.before-serial"
+  tmp=$(mktemp "$dst/$file.XXXXXX")
+  install -m 0644 "$src/$file" "$tmp"
+  mv "$tmp" "$dst/$file"
+  changed=yes
+done
+if [[ ${changed:-} == yes ]]; then systemctl reload php8.3-fpm; fi
+read -rp 'با افزونه فعال 0.5.2، اطلاعات مدرسه جایگزین و نشست‌ها بسته شوند؟ خارج از کلاس [y/N] ' consent || consent=n
+case ${consent,,} in
+  y|yes|بله)
+    runuser -u www-data -- php -r '
+      require "/opt/baci-portal/server/portal/bootstrap.php";
+      try {
+        $data=exchangeSchool($portal,"snapshot");
+        foreach ($data["students"] as $student) if (!isset($student["serial_proofs"])) exit(2);
+        if ($s->rows("active",1)) exit(3);
+        importSchool($s,$data,null);
+        echo "Student serials: ",iterator_count($s->scan("student-serial")),PHP_EOL;
+      } catch (Throwable $e) { exit(1); }
+    ' || { echo 'دریافت انجام نشد. نسخه و فعال بودن پل، مجوز دریافت و نبود کلاس فعال را بررسی کنید.'; exit 1; };;
+esac

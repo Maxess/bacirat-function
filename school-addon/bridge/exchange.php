@@ -26,6 +26,7 @@ function cl_bridge_exchange(ClassroomStore $s,array $cfg,string $body,string $ma
         foreach (['students','teachers','admins'] as $table) {
             $mapping[$table]=['login_name'=>$table==='admins'?'username':'national_id','login_hash'=>'password'];
         }
+        $mapping['students']['serial_number']=true;
         $result = exportSchool($s->db,$mapping,$cfg['bell_hours'] ?? []);
         $year=cl_current_year($s->db);
         $result['subjects']=$s->db->query('SELECT id,name,code,grade_level FROM subjects ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
@@ -48,11 +49,27 @@ function cl_bridge_exchange(ClassroomStore $s,array $cfg,string $body,string $ma
             }
             $result[$table]=[];
             foreach ($users as $row) {
+                if ($table==='students') {
+                    $raw=(string)$row['serial_number'];
+                    unset($row['serial_number']);
+                    $values=[$raw];
+                    if (function_exists('student_serial_parts')) {
+                        $parts=student_serial_parts($raw);
+                        if ($parts['recognized'] && $parts['letter']!=='' && $parts['suffix']!=='') $values[]=$parts['number'];
+                    } elseif (preg_match('~^\s*\p{L}\s*/\s*[0-9]{2}\s*/\s*([0-9]{6})\s*$~u',baciDigits($raw),$m)) {
+                        $values[]=$m[1];
+                    }
+                    $row['serial_proofs']=[];
+                    foreach ($values as $value) {
+                        $proof=baciSerialProof($key,(int)$row['id'],$value);
+                        if ($proof!==null) $row['serial_proofs'][]=$proof;
+                    }
+                }
                 if (!password_get_info((string)$row['login_hash'])['algo']) {
                     // Keep roster membership without transferring plaintext or using IDs as passwords.
                     $disabledHash ??= password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT);
                     $row['login_hash']=$disabledHash;
-                    $locked++;
+                    if (empty($row['serial_proofs'])) $locked++;
                 } elseif ($table==='admins' && $row['role']==='super_admin') $hasRoot=true;
                 $result[$table][]=$row;
             }
