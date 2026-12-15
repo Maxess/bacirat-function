@@ -599,23 +599,21 @@ function cl_retire_transport(ClassroomStore $s, array $cfg, array $lesson, int $
 }
 
 /**
- * Fetch one media sample before the per-class lock is taken, so the short critical section every
- * polling tab shares never waits on SFU latency. The tiny claim lock stamps last_attempt exactly
+ * Claim the sample under the class lock, release it before the network call, then reconcile
+ * under the same lock as webhooks and attendance. The claim stamps last_attempt exactly
  * like the inline path, which keeps the sampling cadence at one lookup per class per interval
  * while the fetch itself runs lock-free. Best-effort by design: a busy lock, a changed bell or a
  * throttled window returns null and cl_reconcile falls back to its inline RPC. Callers that never
  * consume the snapshot (board-sync) must not prime: the claim alone would stall sampling.
  */
-function cl_prime_presence(ClassroomStore $s, array $class, callable $rpc, int $now): ?array
+function cl_prime_presence(ClassroomStore $s, array $class, callable $rpc, int $now, array $cfg): ?array
 {
     try {
-        $lesson = cl_active($s, $class['id']);
-        if (!$lesson || $lesson['room'] === null) return null;
-        $id = $lesson['id'];
-        $epoch = cl_epoch($lesson);
-        $claimed = cl_room_lock($s->db, 'presence:class:' . $class['id'], static function () use ($s, $class, $id, $epoch, $now): ?array {
+        // A claim writes the lesson blob and pulse index. Serialize it with join/leave,
+        // webhook and close, not a separate lock that can resurrect stale participants.
+        $claimed = cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $class, $now): ?array {
             $live = cl_active($s, $class['id']);
-            if (!$live || $live['id'] !== $id || cl_epoch($live) !== $epoch) return null;
+            if (!$live) return null;
             // Mirror the throttle and the sampling preconditions of cl_reconcile so a claim is
             // never spent on a bell that would not have reached the media server under the lock.
             $starting = $live['phase'] === 'starting';
@@ -629,7 +627,7 @@ function cl_prime_presence(ClassroomStore $s, array $class, callable $rpc, int $
             return $live;
         });
         if ($claimed === null) return null;
-        $snapshot = ['at'=>$now, 'lesson'=>$id, 'epoch'=>$epoch];
+        $snapshot = ['at'=>$now, 'lesson'=>$claimed['id'], 'epoch'=>cl_epoch($claimed)];
         try {
             $peers = [];
             $observed = cl_room_presence($claimed, $now, $rpc, $peers);
@@ -678,7 +676,8 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
     // A sample primed outside the lock applies only to the lesson and transport epoch it was
     // taken for; anything else falls back to the inline RPC below.
     $primed = $presence !== null && ($presence['lesson'] ?? null) === $lesson['id']
-        && ($presence['epoch'] ?? null) === cl_epoch($lesson) ? $presence : null;
+        && ($presence['epoch'] ?? null) === cl_epoch($lesson)
+        && ($presence['at'] ?? -1) >= ($lesson['last_attempt'] ?? 0) ? $presence : null;
     // Don't throttle the first retirement at a bell deadline or an expired startup, and never
     // throttle away a sample this request already fetched outside the lock.
     if ($primed === null && !$closingNow && !$startTimedOut && $now - ($lesson['last_attempt'] ?? 0) < $interval) {

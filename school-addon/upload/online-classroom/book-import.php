@@ -101,6 +101,7 @@ function cl_book_import(ClassroomStore $s, array $cfg, array $class, array $acto
         $priorAbort = ignore_user_abort(true);
         $reason = '';
         $bytes = 0;
+        if (!empty(cl_manager_context()['portal'])) $download='cl_portal_book_copy';
         try { $bytes = ($download ?? 'cl_book_download')($job['edition'],$fp,$needed); }
         catch (ClassroomError $error) { $reason = $error->getMessage(); }
         finally { fclose($fp); $fp = null; }
@@ -197,4 +198,68 @@ function cl_book_close(ClassroomStore $s, array $lesson): void
     }
     unset($state['book']);
     $s->put('activity',$id,$state);
+}
+
+// Portal rooms only read published local PDFs. Never hold a PHP web worker waiting
+// on the publisher. Key by approved edition, not by a student or live lesson.
+function cl_portal_book_path(array $edition): string
+{
+    $id=hash('sha256',json_encode([$edition['year'],$edition['pdf'],$edition['sha256'] ?? ''],JSON_THROW_ON_ERROR));
+    return cl_context()['plugin_dir'].'/edition-'.$id.'.pdf';
+}
+
+function cl_portal_book_copy(array $edition,$out,callable $needed): int
+{
+    $path=cl_portal_book_path($edition);
+    $source=is_link($path) ? false : @fopen($path,'rb');
+    if (!$source) throw new ClassroomError(409,'نسخهٔ محلی این کتاب هنوز آماده نیست. می‌توانید PDF را روی تخته بارگذاری کنید.');
+    try {
+        if (!$needed()) throw new ClassroomError(409,'زنگ فعال نیست.');
+        $bytes=stream_copy_to_stream($source,$out,CL_BOOK_LIMIT+1);
+        if (!$bytes || $bytes!==fstat($source)['size']) throw new ClassroomError(503,'کپی نسخهٔ محلی کامل نشد.');
+        cl_book_validate_bytes($out,$bytes);
+        return $bytes;
+    } finally { fclose($source); }
+}
+
+// One background transfer per tick after a new snapshot. Never re-fetch a cached
+// edition or start a transfer during class. Failed editions get three attempts.
+function cl_portal_book_warm(ClassroomStore $s,string $version,?callable $fetch=null): void
+{
+    $progress=$s->get('portal','book-cache') ?? [];
+    if (($progress['version'] ?? null)!==$version) $progress=['version'=>$version,'failures'=>[]];
+    if (!empty($progress['done']) || $s->rows('active',1)) return;
+    $year=cl_current_year($s->db);
+    $editions=iterator_to_array($s->scan('textbook:'.$year));
+    foreach (cl_classes($s->db,$year) as $class) {
+        $grade=cl_book_grade($s,$class);
+        foreach (cl_book_seed($year) as $key=>$edition) {
+            if (str_starts_with($key,$grade.':')) $editions[$key] ??= $edition;
+        }
+    }
+    foreach ($editions as $edition) {
+        if (($edition['year'] ?? '')!==$year || !cl_book_url($edition['pdf'] ?? '')) continue;
+        $path=cl_portal_book_path($edition);
+        $key=basename($path);
+        if (is_file($path) || ($progress['failures'][$key] ?? 0)>=3) continue;
+        if (disk_free_space(dirname($path)) < CL_BOOK_LIMIT*4) return;
+        $tmp=$path.'.part';
+        @unlink($tmp); // protected by tick.lock
+        $fp=@fopen($tmp,'x+b');
+        if (!$fp) return;
+        try {
+            chmod($tmp,0600);
+            $bytes=($fetch ?? 'cl_book_download')($edition,$fp);
+            cl_book_validate_bytes($fp,$bytes);
+            if (!rename($tmp,$path)) throw new ClassroomError(503,'ذخیره کتاب کامل نشد.');
+            unset($progress['failures'][$key]);
+        } catch (ClassroomError $error) {
+            $progress['failures'][$key]=1+($progress['failures'][$key] ?? 0);
+            error_log('Portal book preparation: '.$error->status);
+        } finally { fclose($fp); @unlink($tmp); }
+        $s->put('portal','book-cache',$progress);
+        return;
+    }
+    $progress['done']=true;
+    $s->put('portal','book-cache',$progress);
 }

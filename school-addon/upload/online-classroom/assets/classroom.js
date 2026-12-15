@@ -15,12 +15,21 @@
             if (multipart) body = data;
             else { headers['Content-Type'] = 'application/json'; body = JSON.stringify({action, ...data}); }
             const priority = ['status','open','ticket','leave'].includes(action) ? 'high' : action === 'book-import' ? 'low' : 'auto';
-            const res = await fetch(root.dataset.api, {method:'POST', credentials:'same-origin', cache:'no-store',
+            // A standalone classroom never follows a school URL, even if the template is stale.
+            const endpoint = root.dataset.portal === 'yes' ? '/?app=room&route=api' : root.dataset.api;
+            const res = await fetch(endpoint, {method:'POST', credentials:'same-origin', cache:'no-store',
                 headers, body, signal:ctl.signal, keepalive, priority, redirect:'manual'});
-            if (res.type === 'opaqueredirect' || res.redirected) throw new PublicError('صفحهٔ کلاس را از پنل مدرسه دوباره باز کن.', 401);
+            if (res.type === 'opaqueredirect' || res.redirected) throw new PublicError('صفحهٔ کلاس را از پرتال دوباره باز کن.', 401);
             const reply = await res.json().catch(() => ({}));
-            if (!res.ok || reply?.ok !== true) throw new PublicError((typeof reply?.message === 'string' && reply.message) || 'پاسخ معتبر از سایت مدرسه نرسید.', res.ok ? 502 : res.status);
+            if (!res.ok || reply?.ok !== true) throw new PublicError((typeof reply?.message === 'string' && reply.message) || 'پاسخ معتبر از پرتال نرسید.', res.ok ? 502 : res.status);
             return reply;
+        } catch (error) {
+            if (portalRoom() && !(error instanceof PublicError)) {
+                const transport = new PublicError('ارتباط با پرتال برقرار نشد.', 0);
+                transport.transport = ctl.signal.aborted ? 'TIMEOUT' : 'NETWORK';
+                throw transport;
+            }
+            throw error;
         } finally {
             clearTimeout(timer);
         }
@@ -28,7 +37,7 @@
 
     const root = el('classroom');
     if (!root) return;
-    const portalRoom = () => root.dataset.api.startsWith('/?app=room&');
+    const portalRoom = () => root.dataset.portal === 'yes' || root.dataset.api.startsWith('/?app=room&');
     const stages = {sdk:'دریافت ابزار کلاس',site:'دریافت مجوز زنگ',signal:'اتصال به سرور رسانه',media:'برقراری صدا و تصویر',confirm:'تأیید حضور در کلاس'};
     let lk = window.LivekitClient, sdkLoad;
     let cameraSource = lk?.Track.Source.Camera, micSource = lk?.Track.Source.Microphone, screenSource = lk?.Track.Source.ScreenShare;
@@ -944,7 +953,7 @@
     function render() {
         const live = hasAccess();
         const phase = state.phase;
-        const serverIssue = state.ready === false || state.startFailure === 'media' ? failure('SCHOOL-MEDIA','ارتباط هاست مدرسه با سرور رسانه تأیید نشد.')
+        const serverIssue = state.ready === false || state.startFailure === 'media' ? failure('SCHOOL-MEDIA','ارتباط پرتال با سرور رسانه تأیید نشد.')
             : state.callbackMissing ? failure('SCHOOL-CALLBACK','اتصال دبیر دیده شد، اما رویداد امضاشدهٔ LiveKit نرسید. مدیر مدرسه دریافت وب‌هوک را بررسی کند.')
             : state.startFailure === 'presence' ? failure('ENTRY-CONFIRM','ورود اولیه در مهلت تعیین‌شده تأیید نشد.') : null;
         const issue = siteIssue || serverIssue || entryIssue;
@@ -971,12 +980,13 @@
         let detail = waitMessage;
         if (portalRoom() && !live) {
             const stage = connecting || active ? entryStage : '';
-            if (issue) {
-                const code = issue.code.replace(/^(SITE|SCHOOL)-/, 'PORTAL-');
+            if (active?.reconnecting) detail = 'در حال بازیابی ارتباط رسانه…';
+            else if (issue) {
+                const code = issue.code.replace(/^SCHOOL-/, 'PORTAL-');
                 const message = (issueLabels[issue.code] || issue.text).replace(/(?:سایت |هاست )?مدرسه/g,'پرتال');
                 detail = `${message} (${code}${issue.http ? ' '+issue.http : ''})`;
             }
-            else if (stage && stages[stage]) detail = `${stages[stage]}… (${stage.toUpperCase()})`;
+            else if (stage && stages[stage]) detail = `${stages[stage]}…`;
             else if (state.ready === null) detail = 'دریافت وضعیت کلاس… (STATUS)';
             else if (phase === 'starting') detail = 'در انتظار تأیید شروع زنگ (STARTING)';
             else if (phase === 'live') detail = 'در انتظار مجوز پیوستن به زنگ (JOIN)';
@@ -1169,21 +1179,26 @@
             publishDefaults:{audioPreset:{maxBitrate:12000,priority:'high'},dtx:true,red:false,forceStereo:false},
         });
     }
-    const temporaryEntryError = error => !(error instanceof PublicError) || [408,409,429].includes(error.status) || error.status >= 500;
+    const temporaryEntryError = error => !!error?.transport || !(error instanceof PublicError) || [408,409,429].includes(error.status) || error.status >= 500;
     const awaitingConfirmation = () => active && !active.confirmed && since() < active.confirmBy;
     const failure = (code, text, retry = true, http = null) => ({code,text,retry,http});
     const browserFailure = () => failure('BROWSER-RTC', 'ورود صوتی به HTTPS معتبر و مرورگر سازگار با WebRTC نیاز دارد.', false);
     const confirmationFailure = () => failure('ENTRY-CONFIRM', 'اتصال رسانه برقرار شد، اما سایت هنوز ورود دستگاه را تأیید نکرد.');
     const disconnectedFailure = () => failure('RTC-RECONNECT','ارتباط زندهٔ رسانه قطع شد.');
     function schoolFailure(error, stage, action) {
+        if (portalRoom() && stage === 'status') {
+            if (error?.transport === 'TIMEOUT') return failure('PORTAL-TIMEOUT','پاسخ پرتال طول کشید؛ تلاش دوباره…');
+            if (error?.transport === 'NETWORK') return failure('PORTAL-NETWORK','ارتباط با پرتال قطع شد؛ تلاش دوباره…');
+            if (!(error instanceof PublicError)) return failure('ROOM-UI','اجرای رابط کلاس کامل نشد؛ صفحه را تازه کنید.');
+        }
         const status = error instanceof PublicError ? error.status : null;
-        if (status === 401) return failure('SCHOOL-SESSION','نشست مدرسه به پایان رسیده است؛ از پنل مدرسه دوباره وارد شو.',false,status);
+        if (status === 401) return failure('SCHOOL-SESSION','نشست مدرسه به پایان رسیده است؛ از پرتال دوباره وارد شو.',false,status);
         if (status === 403) return failure('SCHOOL-ACCESS',action === 'open' ? error.message
-            : 'سایت مدرسه اجازهٔ ورود از این حساب یا صفحه را نداد؛ از پنل مدرسه دوباره بررسی کن.',false,status);
+            : 'پرتال اجازهٔ ورود از این حساب یا صفحه را نداد؛ از پرتال دوباره بررسی کن.',false,status);
         if (status === 409 && action === 'open') return failure('SCHOOL-SLOT',error.message,false,status);
-        const text = stage === 'sdk' ? 'بخش صدا و تصویر از سایت بارگیری نشد.'
-            : stage === 'site' ? 'دریافت مجوز ورود از سایت مدرسه کامل نشد.' : 'پاسخ معتبر از سایت مدرسه نرسید.';
-        return failure(stage === 'sdk' ? 'MEDIA-ASSETS' : stage === 'site' ? 'SITE-TICKET' : 'SITE-STATUS',
+        const text = stage === 'sdk' ? 'بخش صدا و تصویر از پرتال بارگیری نشد.'
+            : stage === 'site' ? 'دریافت مجوز ورود از پرتال کامل نشد.' : 'پاسخ معتبر از پرتال نرسید.';
+        return failure(stage === 'sdk' ? 'MEDIA-ASSETS' : stage === 'site' ? 'PORTAL-TICKET' : 'PORTAL-STATUS',
             text, temporaryEntryError(error), status);
     }
     function mediaFailure(error, stage) {
@@ -1265,7 +1280,7 @@
             ticket = await api(action,data);
             if (pending !== flow || !wanted || stopped || permanent) { await disposeRoom(room); return; }
             if (!['url','token','lesson','epoch'].every(key => typeof ticket[key] === 'string' && ticket[key])) {
-                throw new PublicError('پاسخ معتبر از سایت مدرسه نرسید.',502);
+                throw new PublicError('پاسخ معتبر از پرتال نرسید.',502);
             }
             entryStage = 'signal';
             if (opening) opening.lesson ??= ticket.lesson;
@@ -1320,11 +1335,14 @@
                 if (active !== link || link.reconnecting) return;
                 link.reconnecting = true;
                 flow++; // A status begun before signal loss cannot readmit this SID.
-                if (staff) {
+                // Revoke the pulse immediately, but let the SDK repair a transient
+                // signal loss without competing with a second teacher connection.
+                if (staff && (!portalRoom() || !link.confirmed)) {
                     if (!connecting) retryEntry(disconnectedFailure());
                     release(link, true); // Stop the staff lease at the first signal-loss event, not just after ICE timeout.
                 } else {
                     const last = scope(link);
+                    link.confirmed = false;
                     suspendActivity();
                     if (last.sid) api('leave', last, {keepalive:true}).catch(() => {});
                     link.reconnectTimer = setTimeout(() => {
@@ -1342,6 +1360,8 @@
                 if (active !== link) return;
                 clearTimeout(link.reconnectTimer);
                 link.reconnecting = false;
+                link.confirmBy = since()+confirmationTimeout;
+                statusRetryAt = 0;
                 render(); refresh();
             });
             room.on(lk.RoomEvent.Disconnected, (reason) => {
@@ -1532,7 +1552,7 @@
             statusFailures++;
             calmPolls = 0;
             statusRetryAt = performance.now() + Math.min(20000, 600 * 2 ** Math.min(6, statusFailures-1)) * (1+Math.random()*.45);
-            if (offline()) siteIssue.text = 'مرورگر قطع شبکه را گزارش می‌کند و پاسخ سایت مدرسه نرسید.';
+            if (offline()) siteIssue.text = 'مرورگر قطع شبکه را گزارش می‌کند و پاسخ پرتال نرسید.';
             suspendActivity();
             if (active && !awaitingConfirmation() && statusFailures >= 3) release(active);
             if (opening && since() >= opening.until) {

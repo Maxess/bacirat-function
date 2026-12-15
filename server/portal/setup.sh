@@ -183,6 +183,7 @@ cp -R school-addon/upload/online-classroom "$base/school-addon/upload/"
 chmod -R a+rX "$base/server" "$base/school-addon"
 unzip -jo artifacts/school-classroom-plugin-v0.4.44.zip assets/livekit-client.umd.js assets/pdf-resources.zip -d "$private"
 chmod 644 "$private/livekit-client.umd.js" "$private/pdf-resources.zip"
+bash server/portal/prepare-assets.sh "$base"
 runuser -u www-data -- php "$base/server/portal/cli.php" install
 edgegroup=www-data; if getent group caddy >/dev/null; then edgegroup=caddy; fi
 if getent group school-classroom-tls >/dev/null; then edgegroup=school-classroom-tls; fi

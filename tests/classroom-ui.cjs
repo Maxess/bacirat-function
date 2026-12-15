@@ -1423,5 +1423,31 @@ test('portal shows the media stage while waiting for a real peer connection',asy
     f.srv.phase='live';
     f.srv.onConnect=room=>{ room.emit('SignalConnected'); return new Promise(()=>{}); };
     await f.advance(1000);
-    assert.match(f.elements['wait-message'].textContent,/MEDIA/);
+    assert.equal(f.elements.classroom.dataset.entryStep,'media');
+});
+
+test('portal staff briefly losing signal keep one transport but need a fresh pulse for access',async()=>{
+    const f=fixture(true);
+    f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live';
+    await f.advance(1400);
+    const same=f.room;
+    assert.equal(f.elements['live-panel'].hidden,false);
+    same.emit('SignalReconnecting');
+    assert.equal(f.elements['live-panel'].hidden,true);
+    assert.ok(f.requests.some(r=>r.action==='leave'));
+    await f.advance(300);
+    same.emit('Reconnected');
+    await f.advance(1000);
+    assert.equal(f.room,same);
+    assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
+    assert.equal(f.elements['live-panel'].hidden,false);
+});
+
+test('a browser failure processing a valid status is not reported as unreachable school',async()=>{
+    const f=fixture(true,0,{onBoard(){throw new Error('fixture rendering fault');}});
+    f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live';
+    await f.advance(1000);
+    assert.match(f.elements['wait-message'].textContent,/ROOM-UI/);
 });

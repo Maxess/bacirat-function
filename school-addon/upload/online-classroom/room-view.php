@@ -43,7 +43,7 @@ function cl_room_icon(string $name): string
     return '<svg class="room-icon icon-' . $name . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' . $mark . '</svg>';
 }
 ?>
-<section id="classroom" class="room-shell" data-api="<?= cl_html(cl_href(['route'=>'api'])) ?>" data-csrf="<?= cl_html(cl_context()['csrf']) ?>"
+<section id="classroom" class="room-shell" data-portal="<?= !empty(cl_context()['portal']) ? 'yes' : 'no' ?>" data-api="<?= cl_html(cl_href(['route'=>'api'])) ?>" data-csrf="<?= cl_html(cl_context()['csrf']) ?>"
   data-sdk="<?= cl_html(cl_asset('livekit-client.umd.js')) ?>" data-audio="<?= ($_GET['audio'] ?? null) === '1' ? 'yes' : 'no' ?>"
   data-class="<?= $class['id'] ?>" data-bell-date="<?= cl_html($bellDate) ?>" data-moderator="<?= $staff ? 'yes' : 'no' ?>"
   data-page-delivery="1" data-content="<?= cl_html(cl_href(['route'=>'content','class'=>$class['id']])) ?>"
@@ -168,7 +168,7 @@ function cl_room_icon(string $name): string
     <p id="notice" role="status" class="room-toast" hidden></p>
     <section class="waiting" id="waiting" data-wait="yes" aria-label="وضعیت ورود به کلاس">
         <div class="waiting-copy">
-            <p id="wait-message" role="status"><?= !empty(cl_context()['portal']) ? 'آماده‌سازی مرورگر (BOOT)' : 'در حال اتصال به کلاس' ?></p>
+            <p id="wait-message" role="status"><?= !empty(cl_context()['portal']) ? 'آماده‌سازی کلاس…' : 'در حال اتصال به کلاس' ?></p>
             <?php if (!$staff): ?>
             <ul class="waiting-devices" id="waiting-devices" aria-label="وضعیت دوربین و میکروفون">
                 <?php foreach (['microphone'=>'میکروفون','camera'=>'دوربین'] as $device=>$label): ?>

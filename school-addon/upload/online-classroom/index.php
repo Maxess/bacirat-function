@@ -103,6 +103,9 @@ $pageTitle = $roomPage ? trim($schoolName . ' ' . $classLabel)
     <title><?= cl_html($pageTitle) ?><?= $roomPage ? '' : ' | مدرسه' ?></title>
     <link rel="stylesheet" href="<?= cl_html(cl_asset('classroom.css')) ?>">
     <?php if ($roomPage): ?>
+    <?php if ($staff && !empty(cl_context()['portal'])): ?>
+    <link rel="preload" as="script" href="<?= cl_html(cl_asset('livekit-client.umd.js')) ?>">
+    <?php endif; ?>
     <script defer src="<?= cl_html(cl_asset('classroom-entry.js')) ?>"></script>
     <script defer src="<?= cl_html(cl_asset('board.js')) ?>"></script>
     <script defer src="<?= cl_html(cl_asset('room-attention.js')) ?>"></script>

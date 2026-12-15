@@ -48,3 +48,17 @@ $lesson=cl_open_lesson($s,$ctx,$cfg,$class,$teacher,['slot'=>1],$now,$rpc);
 $ticket=cl_ticket($cfg,$lesson,$teacher,['lesson'=>$lesson['id'],'epoch'=>cl_epoch($lesson)],$now);
 checkPortal($ticket['url']===$cfg['signal_url'] && substr_count($ticket['token'],'.')===2);
 echo "PASS offline portal starts a scheduled lesson and signs teacher ticket locally\n";
+$dir=sys_get_temp_dir().'/portal-'.bin2hex(random_bytes(8));
+mkdir($dir,0700);
+$GLOBALS['MTAG_PLUGIN_CONTEXT']['plugin_dir']=$dir;
+$edition=cl_book_seed($year)['7:math'];
+$bytes="%PDF-1.7\n".str_repeat('A',160)."\n%%EOF";
+$fp=tmpfile();
+try { cl_portal_book_copy($edition,$fp,fn()=>true); checkPortal(false); }
+catch (ClassroomError $e) { checkPortal($e->status===409); }
+file_put_contents(cl_portal_book_path($edition),$bytes);
+checkPortal(cl_portal_book_copy($edition,$fp,fn()=>true)===strlen($bytes));
+rewind($fp); checkPortal(stream_get_contents($fp)===$bytes); fclose($fp);
+cl_portal_book_warm($s,$version,static function(){throw new RuntimeException('active lesson must not download');});
+unlink(cl_portal_book_path($edition)); rmdir($dir);
+echo "PASS local-only classroom PDF read, missing file and live download guard\n";

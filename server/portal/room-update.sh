@@ -6,7 +6,22 @@ exec 9>/run/baci-install.lock
 flock -n 9 || exit 1
 src=school-addon/upload/online-classroom
 dst=/opt/baci-portal/$src
+declare -A previous=(
+  [server/portal/bootstrap.php]=0597765a12c63a635468e8dc0ed522d6c199509157ba8a325b73388dd4487565
+  [server/portal/cli.php]=bfb772606df4f912dce52e00c4fb4858a8400177d0acfcb837fe5955991f9389
+  [$src/book-import.php]=16706a5e5d7edb278eef2f686dc7b74d3ade41aca552bb6ac32d509cc3ebbde1
+  [$src/lesson.php]=9c4455b5c6c07207580a22a4dfc5fe5f2a229b5b7a74d42810546345f77dc453
+  [$src/api.php]=39fa813f9cf95b28f74ad4c4596e7206d1c74be70435aae437e2e3b01b0f4480
+  [$src/index.php]=b1e3000180f2fbddbdfdd520f3aa4cb5550e0288ee9a30f85e6f44d25156a7cc
+  [$src/room-view.php]=154b8164cd5537f09816c987d39fcc1f2ace737a38a342edde135e883dc03da8
+  [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
+  [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
+)
 declare -A pins=(
+  [server/portal/cli.php]=${previous[server/portal/cli.php]}
+  [$src/book-import.php]=${previous[$src/book-import.php]}
+  [$src/api.php]=${previous[$src/api.php]}
+  [$src/index.php]=${previous[$src/index.php]}
   [$src/lesson.php]=028f37a1cd57413d0c570a022612d1bb52540ed2ead60e606b48f299f8ab214d
   [server/portal/bootstrap.php]=41809450c1b816e52c4875f3398752214af7ba7c96a91888ad4e9ac49fb26b5a
   [$src/core.php]=67e80d4393f92752c4ad10039df08bec901a578fce1b0f4906429d9e66ae96df
@@ -21,6 +36,10 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
+  if [[ $hash == "${previous[$file]:-}" ]]; then
+    if [[ $file == *.php ]]; then php -l "$file"; fi
+    continue
+  fi
   if [[ $file == "$src/assets/classroom.js" && $hash == d7d5ffe9d646888e2e56504186e19a3b79a995dab7e97edf2872fb82000dc8c4 ]]; then continue; fi
   if [[ $file == server/portal/public/index.php && $hash == 75f3044efc927334a506b659518146d0ffd94e541071d4f23457fc66792bf886 ]]; then php -l "$file"; continue; fi
   if [[ $hash != "${pins[$file]}" && ! ( $file == "$src/assets/classroom.js" && $hash == 3870ba7665bcec5584c8d37becb5ee6a635035c8c8777911d6b4e4ced5654d24 ) ]]; then
@@ -31,11 +50,12 @@ done
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file##*/}.before-512"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-513"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"
 done
+bash server/portal/prepare-assets.sh /opt/baci-portal
 systemctl start school-classroom-sfu.service school-classroom-admission.service school-classroom-https.service php8.3-fpm
 systemctl reload php8.3-fpm
 runuser -u www-data -- php -r '

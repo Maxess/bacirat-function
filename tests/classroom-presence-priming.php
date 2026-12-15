@@ -60,7 +60,7 @@ $rpc = static function ($method,$room,$payload) use (&$sfus,&$lookups,&$deleted)
     return [];
 };
 
-must(cl_prime_presence($s, $class, $rpc, $t0) === null, 'no active bell, nothing to prime');
+must(cl_prime_presence($s, $class, $rpc, $t0, $cfg) === null, 'no active bell, nothing to prime');
 
 $lesson = cl_open_lesson($s, $ctx, $cfg, $class, $teacher, ['slot'=>11], $t0, $rpc);
 $room = $lesson['room'];
@@ -78,7 +78,7 @@ cl_event_apply($s, $cfg, cl_event_verify($cfg, $raw, $sign($raw, $t0 + 300, $cfg
 $lesson = cl_active($s, 10);
 
 echo "== 1) the claim fetches one sample outside the lock and stamps last_attempt ==\n";
-$snap = cl_prime_presence($s, $class, $rpc, $t0 + 3);
+$snap = cl_prime_presence($s, $class, $rpc, $t0 + 3, $cfg);
 must(is_array($snap) && $snap['lesson'] === $lesson['id'] && $snap['epoch'] === cl_epoch($lesson),
     'the primed sample names its lesson and transport epoch');
 must(($snap['observed']['teacher-1'] ?? null) === $tSid, 'the primed sample carries the verified staff presence');
@@ -86,7 +86,7 @@ must($lookups === 1, 'priming is exactly one media lookup');
 must(($s->get('lesson', $lesson['id'])['last_attempt'] ?? null) === $t0 + 3, 'the claim stamps last_attempt like the inline path');
 
 echo "== 2) the claimed interval is never sampled twice ==\n";
-must(cl_prime_presence($s, $class, $rpc, $t0 + 3) === null && $lookups === 1,
+must(cl_prime_presence($s, $class, $rpc, $t0 + 3, $cfg) === null && $lookups === 1,
     'a second prime inside the interval fetches nothing');
 
 echo "== 3) the locked section consumes the snapshot without another RPC ==\n";
@@ -103,6 +103,9 @@ must($lookups === 2, 'a mismatched epoch is sampled inline exactly as before');
 must($live !== null && $live['phase'] === 'live', 'the fallback still applies the fresh sample');
 
 echo "== 5) a primed media failure rethrows with the inline semantics ==\n";
+$late = ['at'=>$t0+3, 'lesson'=>$lesson['id'], 'epoch'=>cl_epoch($lesson), 'error'=>[409,'gone']];
+$stillLive = cl_reconcile($s, $cfg, $class, cl_active($s,10), $t0+3+CL_SAMPLE_INTERVAL, $rpc, $late);
+must($stillLive['phase']==='live' && $lookups===2, 'late response cannot retire a more recently sampled live room');
 $broken = ['at'=>$t0 + 10, 'lesson'=>$lesson['id'], 'epoch'=>cl_epoch($lesson), 'error'=>[502,'simulated RPC failure']];
 denied(502, fn() => cl_reconcile($s, $cfg, $class, cl_active($s, 10), $t0 + 10, $rpc, $broken));
 must((cl_active($s, 10)['presence_error'] ?? null) === 502, 'a primed failure marks presence_error for the next tick');
@@ -112,6 +115,6 @@ must($paused !== null && $paused['phase'] === 'paused' && $paused['room'] === nu
 must($deleted === 0, 'a room reported gone is not deleted again');
 
 echo "== 6) a retired bell has nothing left to prime ==\n";
-must(cl_prime_presence($s, $class, $rpc, $t0 + 20) === null && $lookups === 2, 'no room, no claim, no lookup');
+must(cl_prime_presence($s, $class, $rpc, $t0 + 20, $cfg) === null && $lookups === 2, 'no room, no claim, no lookup');
 
 echo "PASS presence priming keeps the class lock off the media latency path\n";

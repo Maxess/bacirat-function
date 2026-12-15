@@ -29,7 +29,7 @@ cl_json_reply(static function (): array {
     // One media sample may be fetched before the class lock: the critical section every status
     // poll shares then never waits on SFU latency. Only status consumes the snapshot; board-sync
     // would just stall the sampling cadence and ticket keeps the inline fallback.
-    $presence = $action === 'status' ? cl_prime_presence($s, $class, $rpc, time()) : null;
+    $presence = $action === 'status' ? cl_prime_presence($s, $class, $rpc, time(), $cfg) : null;
     return cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload, $presence) {
         $now = time();
         $lesson = cl_active($s, $class['id']);
