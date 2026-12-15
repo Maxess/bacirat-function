@@ -1,0 +1,132 @@
+package livecore
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// The directory is a private, single-host service directory, never a web root.
+// Each generation is isolated. Only accepted room events go to disk, no tokens.
+type journal struct {
+	file   *os.File
+	writer *json.Encoder
+}
+
+func (j *journal) close() {
+	if j != nil {
+		j.file.Sync()
+		j.file.Close()
+	}
+}
+func (st *state) load(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("journal directory must be private")
+	}
+	k, _ := json.Marshal(st.r.key)
+	path := filepath.Join(dir, fmt.Sprintf("%x.jsonl", sha256.Sum256(k)))
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return err
+	}
+	st.log = &journal{f, json.NewEncoder(f)}
+	reader := bufio.NewReaderSize(f, 32768)
+	var size int64
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err == io.EOF {
+			if len(line) > 0 {
+				return f.Truncate(size)
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var e Event
+		if json.Unmarshal(line, &e) != nil || e.Seq != st.seq+1 {
+			return fmt.Errorf("invalid journal sequence")
+		}
+		size += int64(len(line))
+		st.seq = e.Seq
+		st.attendance.Observe(e)
+		switch e.Kind {
+		case Posted:
+			st.appendChat(Message{e.Member.User, e.Text})
+		case Drawn:
+			if len(st.board) >= MaxStrokes || len(e.Points) > MaxPoints {
+				return ErrFull
+			}
+			st.board = append(st.board, Stroke{e.Member.User, e.Points})
+		case Cleared:
+			st.board = nil
+		case Ended:
+			return ErrClosed
+		case Joined, Left, Granted, Restarted: // Never restore membership or grants from disk.
+		default:
+			return ErrInvalid
+		}
+	}
+}
+func (st *state) appendChat(m Message) {
+	if len(st.chat) == MaxChat {
+		st.chat = st.chat[1:]
+	}
+	st.chat = append(st.chat, m)
+}
+
+// Only intervals bracketed by a live connection and a supervisor count. This
+// projection is for diagnostics, not an attendance certificate from the SFU.
+type Attendance struct {
+	Elapsed map[string]time.Duration
+	active  map[string]bool
+	last    time.Time
+	staff   int
+}
+
+func (a *Attendance) Observe(e Event) {
+	if a.active == nil {
+		a.active = map[string]bool{}
+		a.Elapsed = map[string]time.Duration{}
+	}
+	if e.Kind != Restarted && a.staff > 0 && e.At.After(a.last) {
+		for id, staff := range a.active {
+			if !staff {
+				a.Elapsed[id] += e.At.Sub(a.last)
+			}
+		}
+	}
+	a.last = e.At
+	switch e.Kind {
+	case Joined:
+		a.active[e.Member.User] = e.Member.Staff
+		if e.Member.Staff {
+			a.staff++
+		}
+	case Left:
+		if a.active[e.Member.User] {
+			a.staff--
+		}
+		delete(a.active, e.Member.User)
+	case Ended, Restarted:
+		clear(a.active)
+		a.staff = 0
+	}
+}

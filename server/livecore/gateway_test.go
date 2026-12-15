@@ -1,0 +1,184 @@
+package livecore
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"github.com/gorilla/websocket"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testOrigin = "https://class.example.test"
+
+type lab struct {
+	*Gateway
+	url      string
+	t        *testing.T
+	deadline int64
+}
+
+func start(t *testing.T) *lab {
+	g := &Gateway{Origin: testOrigin}
+	sv := httptest.NewServer(g)
+	t.Cleanup(sv.Close)
+	t.Cleanup(g.Stop)
+	return &lab{g, "ws" + strings.TrimPrefix(sv.URL, "http") + "/live/ws", t, time.Now().Unix() + 600}
+}
+func (l *lab) ticket(id int) string {
+	b, _ := json.Marshal(Request{"test", "epoch", fmt.Sprint(id), fmt.Sprintf("PA_%d", id), id == 0, l.deadline})
+	w := httptest.NewRecorder()
+	l.Control(w, httptest.NewRequest("POST", "/ticket", bytes.NewReader(b)))
+	var token struct{ Ticket string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &token) != nil || len(token.Ticket) != 64 {
+		l.t.Fatal(w.Code, w.Body.String())
+	}
+	return token.Ticket
+}
+func (l *lab) dial(token string) *websocket.Conn {
+	ws, _, err := websocket.DefaultDialer.Dial(l.url, http.Header{"Origin": {testOrigin}})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.t.Cleanup(func() { ws.Close() })
+	ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := ws.WriteJSON(map[string]string{"ticket": token}); err != nil {
+		l.t.Fatal(err)
+	}
+	return ws
+}
+
+type packet struct {
+	Snapshot *Snapshot
+	Event    *Event
+	Error    string
+}
+
+func (l *lab) read(ws *websocket.Conn) packet {
+	var p packet
+	if err := ws.ReadJSON(&p); err != nil {
+		l.t.Fatal(err)
+	}
+	return p
+}
+func TestSocketFlow(t *testing.T) {
+	l := start(t)
+	if ws, res, err := websocket.DefaultDialer.Dial(l.url, http.Header{"Origin": {"https://other.test"}}); err == nil || res.StatusCode != 403 {
+		t.Fatal(ws, err)
+	}
+	key := l.ticket(0)
+	a := l.dial(key)
+	if l.read(a).Snapshot.Seq != 1 {
+		t.Fatal("snapshot")
+	}
+	replay := l.dial(key)
+	if _, _, err := replay.ReadMessage(); err == nil {
+		t.Fatal("replay")
+	}
+	b := l.dial(l.ticket(1))
+	l.read(b)
+	l.read(a)
+	b.WriteJSON(command{Op: "end"})
+	if l.read(b).Error == "" {
+		t.Fatal("escalation")
+	}
+	a.WriteJSON(command{Op: "grant", User: "1", SID: "PA_1", Rights: Write})
+	l.read(a)
+	l.read(b)
+	b.WriteJSON(command{Op: "draw", Points: []Point{{1, 2}}})
+	if l.read(a).Event.Kind != Drawn {
+		t.Fatal("draw")
+	}
+	l.read(b)
+	c := l.dial(l.ticket(1))
+	snap := l.read(c).Snapshot
+	if len(snap.Board) != 1 {
+		t.Fatal("resync")
+	}
+	c.WriteJSON(command{Op: "draw", Points: []Point{{1, 2}}})
+	if l.read(c).Error == "" {
+		t.Fatal("stale grant")
+	}
+	if _, _, err := b.ReadMessage(); err == nil {
+		t.Fatal("duplicate SID remained live")
+	}
+	a.WriteJSON(command{Op: "end"})
+	if l.read(c).Event.Kind != Ended {
+		t.Fatal("end")
+	}
+	if _, err := l.issue(Request{"test", "epoch", "2", "PA_2", false, l.deadline}); err == nil {
+		t.Fatal("reopened")
+	}
+}
+func TestSockets31(t *testing.T) {
+	l := start(t)
+	var clients []*websocket.Conn
+	for i := 0; i < 31; i++ {
+		ws := l.dial(l.ticket(i))
+		p := l.read(ws)
+		if len(p.Snapshot.People) != i+1 {
+			t.Fatal("size")
+		}
+		clients = append(clients, ws)
+	}
+	for i, c := range clients {
+		for j := i + 1; j < 31; j++ {
+			if l.read(c).Event.Kind != Joined {
+				t.Fatal("join")
+			}
+		}
+	}
+	for n := 0; n < 20; n++ {
+		if err := clients[0].WriteJSON(command{Op: "post", Text: "سلام"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range clients {
+			e := l.read(c).Event
+			if e.Seq != uint64(32+n) || e.Text != "سلام" {
+				t.Fatal(e)
+			}
+		}
+	}
+}
+
+func TestPilotLimitsAndMediaRevocation(t *testing.T) {
+	l := start(t)
+	req := Request{"chat:test", "epoch", "teacher-1", "PA_1", true, l.deadline}
+	key, err := l.issue(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := l.consume(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.execute(s, command{Op: "end"}) != ErrDenied {
+		t.Fatal("chat admission controlled lesson")
+	}
+	if l.execute(s, command{Op: "post", Text: "سلام"}) != nil || l.execute(s, command{Op: "post", Text: "again"}) != ErrDenied {
+		t.Fatal("rate")
+	}
+	stale := req
+	stale.SID = "old"
+	l.retire(stale, false)
+	if len(s.events) != 1 {
+		t.Fatal("stale sid")
+	}
+	key, _ = l.issue(req)
+	l.retire(req, false)
+	if _, _, err = l.consume(key); err != ErrDenied {
+		t.Fatal("ticket not removed")
+	}
+	if s.Post("late") != ErrDenied {
+		t.Fatal("left")
+	}
+	if err = l.retire(req, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = l.issue(req); err == nil {
+		t.Fatal("retired")
+	}
+}

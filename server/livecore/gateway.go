@@ -1,0 +1,257 @@
+package livecore
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gorilla/websocket"
+)
+
+// Gateway has two trust boundaries. Control is ONLY for a filesystem-protected
+// Unix socket. Public sockets cannot specify identities, roles or room names.
+type Gateway struct {
+	Origin  string
+	core    Core
+	mu      sync.Mutex
+	pending map[string]ticket
+	closed  map[Key]time.Time
+}
+
+func NewGateway(origin, dir string) *Gateway {
+	g := &Gateway{Origin: origin}
+	g.core.JournalDir = dir
+	return g
+}
+
+type ticket struct {
+	a       Admission
+	expires time.Time
+}
+type Request struct {
+	Lesson, Epoch, User, SID string
+	Staff                    bool
+	Deadline                 int64
+}
+
+func (g *Gateway) issue(req Request) (string, error) {
+	now := time.Now()
+	until := time.Unix(req.Deadline, 0)
+	k := Key{req.Lesson, req.Epoch}
+	if !valid(req.User) || !valid(req.SID) || !until.After(now) || until.After(now.Add(3*time.Hour)) {
+		return "", ErrInvalid
+	}
+	var nonce [32]byte
+	if _, e := rand.Read(nonce[:]); e != nil {
+		return "", e
+	}
+	key := hex.EncodeToString(nonce[:])
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pending == nil {
+		g.pending = map[string]ticket{}
+		g.closed = map[Key]time.Time{}
+	}
+	for name, v := range g.pending {
+		if !v.expires.After(now) || (v.a.Room == k && v.a.User == req.User) {
+			delete(g.pending, name)
+		}
+	}
+	for name, d := range g.closed {
+		if !d.After(now) {
+			delete(g.closed, name)
+		}
+	}
+	if _, ended := g.closed[k]; ended {
+		return "", ErrClosed
+	}
+	if len(g.pending) >= 2048 {
+		return "", ErrFull
+	}
+	if _, err := g.core.Open(k, until); err != nil {
+		return "", err
+	}
+	g.pending[key] = ticket{Admission{k, req.User, req.SID, req.Staff, until}, now.Add(15 * time.Second)}
+	return key, nil
+}
+func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	t, ok := g.pending[key]
+	delete(g.pending, key)
+	if !ok || !time.Now().Before(t.expires) {
+		return nil, Snapshot{}, ErrDenied
+	}
+	// A new portal-confirmed ticket can replace a lost socket on the same media SID.
+	return g.core.join(t.a, true)
+}
+func (g *Gateway) Stop() { g.core.Stop() }
+func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != "POST" || (r.URL.Path != "/ticket" && r.URL.Path != "/retire" && r.URL.Path != "/leave") {
+		http.NotFound(w, r)
+		return
+	}
+	var req Request
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+	d.DisallowUnknownFields()
+	if d.Decode(&req) != nil || d.Decode(&struct{}{}) != io.EOF {
+		http.Error(w, "invalid", 400)
+		return
+	}
+	if r.URL.Path != "/ticket" {
+		if err := g.retire(req, r.URL.Path == "/retire"); err != nil && err != ErrClosed {
+			http.Error(w, "invalid", 400)
+			return
+		}
+		w.WriteHeader(204)
+		return
+	}
+	token, err := g.issue(req)
+	if err != nil {
+		http.Error(w, "denied", 403)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"ticket": token})
+}
+
+type command struct {
+	Op, User, SID, Text string
+	Rights              Rights
+	Points              []Point
+}
+
+func (g *Gateway) execute(s *Session, c command) error {
+	if strings.HasPrefix(s.room.key.Lesson, "chat:") {
+		if c.Op != "post" {
+			return ErrDenied
+		}
+		if utf8.RuneCountInString(c.Text) > 600 {
+			return ErrInvalid
+		}
+		c.Text = strings.Map(func(ch rune) rune {
+			if (ch < 32 && ch != '\n' && ch != '\t' && ch != '\r') || ch == 127 || ch >= 0x202A && ch <= 0x202E || ch >= 0x2066 && ch <= 0x2069 {
+				return -1
+			}
+			return ch
+		}, c.Text)
+	}
+	switch c.Op {
+	case "post":
+		return s.Post(c.Text)
+	case "draw":
+		return s.Draw(c.Points)
+	case "clear":
+		return s.Clear()
+	case "grant":
+		return s.Grant(c.User, c.SID, c.Rights)
+	case "end":
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if err := s.End(); err != nil {
+			return err
+		}
+		g.closed[s.room.key] = s.room.deadline
+		return nil
+	default:
+		return ErrInvalid
+	}
+}
+func send(ws *websocket.Conn, v any) error {
+	ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return ws.WriteJSON(v)
+}
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/live/ws" || r.URL.RawQuery != "" {
+		http.NotFound(w, r)
+		return
+	}
+	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: func(r *http.Request) bool { return g.Origin != "" && r.Header.Get("Origin") == g.Origin }}
+	ws, err := up.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+	ws.SetReadLimit(8192)
+	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var hello struct{ Ticket string }
+	if ws.ReadJSON(&hello) != nil {
+		return
+	}
+	s, snap, err := g.consume(hello.Ticket)
+	if err != nil {
+		return
+	}
+	defer s.Leave()
+	if send(ws, struct{ Snapshot Snapshot }{snap}) != nil {
+		return
+	}
+	ws.SetReadDeadline(time.Now().Add(45 * time.Second))
+	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(45 * time.Second)) })
+	done := make(chan struct{})
+	stop := make(chan struct{})
+	defer close(stop)
+	reject := make(chan string, 4)
+	// One reader and one writer. Neither ever runs on the room owner goroutine.
+	go func() {
+		defer close(done)
+		tokens := 40.0
+		last := time.Now()
+		for {
+			var c command
+			if ws.ReadJSON(&c) != nil {
+				return
+			}
+			now := time.Now()
+			tokens = min(40, tokens+now.Sub(last).Seconds()*20)
+			last = now
+			if tokens < 1 {
+				return
+			}
+			tokens--
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := g.execute(s, c); err != nil {
+				if errors.Is(err, ErrClosed) {
+					return
+				}
+				select {
+				case reject <- err.Error():
+				default:
+					return
+				}
+			}
+		}
+	}()
+	ping := time.NewTicker(15 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ping.C:
+			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
+				return
+			}
+		case msg := <-reject:
+			if send(ws, map[string]string{"error": msg}) != nil {
+				return
+			}
+		case e, ok := <-s.Events():
+			if !ok || send(ws, struct{ Event Event }{e}) != nil {
+				return
+			}
+		}
+	}
+}

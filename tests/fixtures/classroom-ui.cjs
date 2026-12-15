@@ -163,7 +163,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
         lastRoom.emit('ParticipantPermissionsChanged',old,p);
     }
     vm.runInNewContext(classroomScript, {
-        window:{IntersectionObserver:options.observer,isSecureContext:true,LivekitClient:lk,MediaStream,AudioContext:options.mix?AudioContext:undefined,addEventListener(k,f){windowEvents[k]=f;},confirm:()=>true,
+        window:{WebSocket:options.socket,location:{host:"school.fixture.test"},IntersectionObserver:options.observer,isSecureContext:true,LivekitClient:lk,MediaStream,AudioContext:options.mix?AudioContext:undefined,addEventListener(k,f){windowEvents[k]=f;},confirm:()=>true,
             navigator:{connection:options.network,get onLine(){return !srv.offline;},mediaDevices:options.mediaDevices===false?undefined:{async getUserMedia(opts) {
                 if (opts.video && typeof opts.video==='object') {
                     cameraAttempts++; cameraCaptures.push(opts);
@@ -206,7 +206,8 @@ function fixture(staff, autoSlot = 0, options = {}) {
             if (fault==='truncated') return {ok:true,status:200,json:async()=>{throw new SyntaxError('truncated');}};
             if (fault) return {ok:false,status:fault,type:fault===302?'opaqueredirect':'basic',json:async()=>({ok:false,message:'fixture connection error'})};
             let reply={ok:true}, status=200;
-            if(input.action==='status'){
+            if (input.action==='live-ticket' && options.issue) Object.assign(reply,await options.issue(input));
+            else if(input.action==='status'){
                 if (srv.beforeStatus) await srv.beforeStatus();
                 const phased = ['idle','reserved'].includes(srv.phase) ? {phase:srv.phase} : {phase:srv.phase,slot:srv.slot ?? 11, lesson:srv.lesson,epoch:srv.epoch,resumable:srv.resumable,startTime:srv.startTime ?? null,subject:'ریاضی',period:'زنگ یک'};
                 reply={...reply,ready:srv.ready,...phased,joinable:srv.ready&&(srv.phase==='live'||(staff&&srv.phase==='starting'&&srv.staffCanJoin))};

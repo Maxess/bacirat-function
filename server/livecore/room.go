@@ -72,6 +72,7 @@ const (
 	Drawn
 	Cleared
 	Ended
+	Restarted
 )
 
 type Event struct {
@@ -104,21 +105,41 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
-	r      *Room
-	people map[string]*Session
-	seq    uint64
-	chat   []Message
-	board  []Stroke
-	now    time.Time
-	ended  bool
+	attendance  Attendance
+	log         *journal
+	r           *Room
+	people      map[string]*Session
+	seq         uint64
+	lastPost    map[string]time.Time
+	chat        []Message
+	board       []Stroke
+	now         time.Time
+	ended       bool
+	writeFailed bool
 }
 
 func New(key Key, deadline time.Time) (*Room, error) {
+	return newRoom(key, deadline, "")
+}
+func newRoom(key Key, deadline time.Time, dir string) (*Room, error) {
 	if !valid(key.Lesson) || !valid(key.Epoch) || !deadline.After(time.Now()) {
 		return nil, ErrInvalid
 	}
 	r := &Room{key, deadline, make(chan func(*state)), make(chan struct{})}
-	go r.run()
+	st := &state{r: r, people: make(map[string]*Session)}
+	if err := st.load(dir); err != nil {
+		st.log.close()
+		return nil, err
+	}
+	if st.seq > 0 {
+		st.now = time.Now()
+		st.emit(Event{Kind: Restarted})
+		if st.ended {
+			st.log.close()
+			return nil, ErrClosed
+		}
+	}
+	go r.run(st)
 	return r, nil
 }
 func valid(s string) bool {
@@ -127,9 +148,9 @@ func valid(s string) bool {
 func (r *Room) Done() <-chan struct{} { return r.done }
 
 // One timer per room, armed only for an actual expiry. No heartbeat goroutine.
-func (r *Room) run() {
+func (r *Room) run(st *state) {
 	defer close(r.done)
-	st := &state{r: r, people: make(map[string]*Session)}
+	defer st.log.close()
 	timer := time.NewTimer(time.Until(r.deadline))
 	defer timer.Stop()
 	for !st.ended {
@@ -170,7 +191,11 @@ func (r *Room) do(fn func(*state) error) error {
 		if st.ended {
 			reply <- ErrClosed
 		} else {
-			reply <- fn(st)
+			err := fn(st)
+			if st.writeFailed {
+				err = ErrClosed
+			}
+			reply <- err
 		}
 	}:
 	}
@@ -190,6 +215,15 @@ func (st *state) emit(e Event) {
 		st.seq++
 		e.Seq = st.seq
 		e.At = st.now
+		st.attendance.Observe(e)
+		if st.log != nil && st.log.writer.Encode(e) != nil {
+			st.writeFailed = true
+			st.ended = true
+			for _, s := range st.people {
+				st.remove(s, ErrClosed)
+			}
+			return
+		}
 		for _, s := range st.people {
 			out := e
 			out.Points = append([]Point(nil), e.Points...)
@@ -211,8 +245,21 @@ func (st *state) end() {
 }
 
 // Stop is for the trusted host's shutdown path, not a user command.
-func (r *Room) Stop() { _ = r.do(func(st *state) error { st.end(); return nil }); <-r.done }
+func (r *Room) Stop() {
+	_ = r.do(func(st *state) error {
+		for _, s := range st.people {
+			st.remove(s, ErrClosed)
+			st.emit(Event{Kind: Left, Member: s.member})
+		}
+		st.ended = true
+		return nil
+	})
+	<-r.done
+}
 func (r *Room) Join(a Admission) (s *Session, snap Snapshot, err error) {
+	return r.join(a, false)
+}
+func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err error) {
 	err = r.do(func(st *state) error {
 		if a.Room != r.key || !a.Until.After(st.now) {
 			return ErrDenied
@@ -224,19 +271,25 @@ func (r *Room) Join(a Admission) (s *Session, snap Snapshot, err error) {
 			return ErrFull
 		}
 		for _, p := range st.people {
-			if p.member.SID == a.SID {
+			if p.member.SID == a.SID && !(reconnect && p.member.User == a.User) {
 				return ErrInvalid
 			}
 		}
 		if old := st.people[a.User]; old != nil {
 			st.remove(old, ErrDenied)
 			st.emit(Event{Kind: Left, Member: old.member})
+			if st.ended {
+				return ErrClosed
+			}
 		}
 		s = &Session{room: r, events: make(chan Event, 64), member: Member{User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
 		if a.Staff {
 			s.member.Rights = all
 		}
 		st.emit(Event{Kind: Joined, Member: s.member})
+		if st.ended {
+			return ErrClosed
+		}
 		st.people[a.User] = s
 		snap = Snapshot{Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		for _, p := range st.people {
@@ -279,10 +332,16 @@ func (s *Session) Post(text string) error {
 		return ErrInvalid
 	}
 	return s.apply(func(st *state) error {
-		if len(st.chat) == MaxChat {
-			st.chat = st.chat[1:]
+		if strings.HasPrefix(st.r.key.Lesson, "chat:") {
+			if st.lastPost == nil {
+				st.lastPost = map[string]time.Time{}
+			}
+			if st.now.Sub(st.lastPost[s.member.User]) < 2*time.Second {
+				return ErrDenied
+			}
+			st.lastPost[s.member.User] = st.now
 		}
-		st.chat = append(st.chat, Message{s.member.User, text})
+		st.appendChat(Message{s.member.User, text})
 		st.emit(Event{Kind: Posted, Member: s.member, Text: text})
 		return nil
 	})

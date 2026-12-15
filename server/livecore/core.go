@@ -8,10 +8,11 @@ import (
 // Core is the process-wide owner. Only the trusted timetable adapter opens rooms.
 // A second generation cannot displace a live lesson by racing a join.
 type Core struct {
-	mu      sync.Mutex
-	rooms   map[string]*Room
-	stopped bool
-	workers sync.WaitGroup
+	JournalDir string
+	mu         sync.Mutex
+	rooms      map[string]*Room
+	stopped    bool
+	workers    sync.WaitGroup
 }
 
 func (c *Core) Open(k Key, deadline time.Time) (*Room, error) {
@@ -33,7 +34,7 @@ func (c *Core) Open(k Key, deadline time.Time) (*Room, error) {
 			return nil, ErrDenied
 		}
 	}
-	r, err := New(k, deadline)
+	r, err := newRoom(k, deadline, c.JournalDir)
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +52,9 @@ func (c *Core) Open(k Key, deadline time.Time) (*Room, error) {
 	return r, nil
 }
 func (c *Core) Join(a Admission) (*Session, Snapshot, error) {
+	return c.join(a, false)
+}
+func (c *Core) join(a Admission, reconnect bool) (*Session, Snapshot, error) {
 	c.mu.Lock()
 	r := c.rooms[a.Room.Lesson]
 	closed := c.stopped
@@ -58,7 +62,7 @@ func (c *Core) Join(a Admission) (*Session, Snapshot, error) {
 	if closed || r == nil {
 		return nil, Snapshot{}, ErrClosed
 	}
-	return r.Join(a)
+	return r.join(a, reconnect)
 }
 func (c *Core) Stop() {
 	c.mu.Lock()
