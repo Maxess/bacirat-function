@@ -25,3 +25,14 @@ if [[ $EUID == 0 ]]; then
   grep -q 'Fresh VPS required' "$work/log"
 fi
 echo 'PASS installer budgets, syntax, checksum and packaged source'
+form=$work/server/portal/dashboard.php
+route=$(sed -n 's|.*<form method="post" action="\([^"]*\)">.*|\1|p' "$form")
+[[ $route == /login ]]
+grep -Fq "REQUEST_URI']==='$route'" "$work/server/portal/public/index.php"
+grep -Fq "@portal path / $route " "$work/server/portal/setup.sh"
+sed 's@action="/login"@action="/"@' "$form" > "$work/installed.php"
+sed -e "s|/opt/baci-portal/server/portal/dashboard.php|$work/installed.php|g" -e 's/^php -l /true /;s/^systemctl reload /true /' "$work/server/portal/login-fix.sh" > "$work/server/portal/mock.sh"
+bash "$work/server/portal/mock.sh"
+cmp "$form" "$work/installed.php"
+bash "$work/server/portal/mock.sh"
+echo 'PASS login route and idempotent patch'

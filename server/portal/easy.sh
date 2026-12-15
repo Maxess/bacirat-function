@@ -7,6 +7,7 @@ flock -n 9 || { echo 'نصب دیگری در حال اجراست.'; exit 1; }
 if [[ -f /etc/baci/full-install && -f /etc/baci/portal.php && -f /etc/baci/portal.caddy ]]; then
   echo 'پرتال موجود شناسایی شد؛ بررسی بدون نصب مجدد یا جایگزینی اطلاعات.'
   systemctl start mariadb php8.3-fpm cron school-classroom-https.service
+  bash server/portal/login-fix.sh
   bash server/portal/finish.sh
 else
   echo 'نصب اختصاصی Ubuntu 24.04 — ابتدا افزونه مدرسه و اجازه همگام‌سازی را فعال کنید.'
