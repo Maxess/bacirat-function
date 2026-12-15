@@ -61,7 +61,7 @@ function cl_activity_sync(ClassroomStore $s, array $lesson, array $actor, array 
     $id = $lesson['id'];
     $state = cl_book_tick($s,$lesson,cl_activity($s,$id),$at ?? time());
     $n = cl_id($input['chat'] ?? null);
-    $chat = $n !== $state['messages'] ? array_values($s->rows('chat:' . $id, 40, cl_seq($n))) : [];
+    $chat = $n !== $state['messages'] ? array_values($s->rows('chat:' . $id, ($input['slowLink'] ?? false) === true ? 5 : 40, cl_seq($n))) : [];
     $fresh = time() - 6;
     foreach ($chat as &$row) {
         $posted = $row['at'] ?? null;

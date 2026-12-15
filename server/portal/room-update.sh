@@ -17,6 +17,12 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior520=(
+  [$src/assets/classroom.js]=ffe8726c1cc5c425ab146b6957418e88fc567fcd8ca9dfe5b64d36b4947fe264
+  [server/portal/public/index.php]=745d680ea4097de85b0c15cd57907eab55857fb171374137b0b342adb945c9fa
+  [$src/api.php]=94157ac2cc1709c830b10a1563073e9d5672f7726b8d7c4911b5486108ac3d9c
+  [$src/activity.php]=1795f49c10b252308b26a9958a7b749016c23213b583f69f34c3f9d0dfd77cd3
+)
 declare -A prior519=(
   [$src/assets/classroom.js]=6d45d0a77f02721a8e47a08b38d915b5b4149e524b9be55fc2119e5a3ac52acf
   [server/portal/public/index.php]=b097ee4081d517d6e00b06272f1deac653e49fff6e2b97bc986fdb1462315935
@@ -69,6 +75,7 @@ declare -A latest=(
   [server/portal/public/index.php]=aafd4a35b8959a28e2b1aee908bdfb07a58311ddd3ca61642d8b9dac8698d401
 )
 declare -A pins=(
+  [$src/activity.php]=${prior520[$src/activity.php]}
   [$src/media.php]=${prior517[$src/media.php]}
   [server/portal/data.php]=${prior517[server/portal/data.php]}
   [$src/store.php]=${prior516[$src/store.php]}
@@ -93,7 +100,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -111,7 +118,7 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-520"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-521"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"
@@ -156,3 +163,11 @@ if (($result['ok']??false)!==true) {
 }
 echo "ROOM-CALLBACK: OK\n";
 PHP
+# Counts only: never print raw requests, credentials, or client addresses.
+if command -v journalctl >/dev/null; then
+  journalctl --since '30 minutes ago' --no-pager -o cat -u school-classroom-https.service -u php8.3-fpm.service 2>/dev/null | awk '
+    /route=api/ && /"status":[[:space:]]*502/ {gateway++}
+    /baci-portal/ && /max_children/ {pool++}
+    /baci-portal.sock/ && /refused|reset by peer|unavailable|timeout/ {socket++}
+    END {printf "PORTAL-LOG (30m, journal matches): API-502=%d FPM-LIMIT=%d SOCKET=%d\n",gateway,pool,socket}' || true
+fi

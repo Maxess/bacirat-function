@@ -195,6 +195,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
             if (http) return http(input,opt.signal);
             requests.push(input);
             const fault = srv.fault?.(input);
+            if (fault==='truncated') return {ok:true,status:200,json:async()=>{throw new SyntaxError('truncated');}};
             if (fault) return {ok:false,status:fault,type:fault===302?'opaqueredirect':'basic',json:async()=>({ok:false,message:'fixture connection error'})};
             let reply={ok:true}, status=200;
             if(input.action==='status'){
@@ -219,6 +220,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
                     if (staff) Object.assign(reply,{pupilScreenEnabled:!!srv.pupilScreenEnabled,access:structuredClone(srv.access),members:Object.fromEntries([lastRoom.localParticipant,
                         ...lastRoom.remoteParticipants.values()].map(p=>[p.identity,p.sid]))});
                 }
+                if (input.pulseOnly && reply.admitted) { reply.pulseOnly=true; delete reply.board; delete reply.chat; }
                 if (srv.afterStatus) await srv.afterStatus();
             } else if (input.action==='board-sync') {
                 if (srv.phase==='live' && input.epoch===srv.epoch) reply.board=boardReply(input);

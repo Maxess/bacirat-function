@@ -6,7 +6,7 @@
     }
     async function request(root, action, data = {}, {multipart = false, keepalive = false} = {}) {
         const ctl = new AbortController();
-        const timeout = multipart ? (action === 'upload' ? 90000 : 18000) : action === 'board-sync' ? 2300 : action === 'board-ink' && Number.isSafeInteger(data.seq) ? 3000
+        const timeout = action === 'status' && portalRoom() && (!data.sid || data.slowLink) ? (data.sid ? 10000 : 24000) : multipart ? (action === 'upload' ? 90000 : 18000) : action === 'board-sync' ? 2300 : action === 'board-ink' && Number.isSafeInteger(data.seq) ? 3000
             : action === 'book-import' ? 45000 : action === 'open' || action === 'ticket' || (action === 'status' && !data.sid) ? 14000 : 7000;
         const timer = setTimeout(() => ctl.abort(), timeout);
         try {
@@ -20,7 +20,15 @@
             const res = await fetch(endpoint, {method:'POST', credentials:'same-origin', cache:'no-store',
                 headers, body, signal:ctl.signal, keepalive, priority, redirect:'manual'});
             if (res.type === 'opaqueredirect' || res.redirected) throw new PublicError('صفحهٔ کلاس را از پرتال دوباره باز کن.', 401);
-            const reply = await res.json().catch(() => ({}));
+            const reply = await res.json().catch(error => {
+                if (ctl.signal.aborted || (res.ok && error?.name !== 'SyntaxError')) throw error;
+                return null;
+            });
+            if (portalRoom() && action === 'status' && res.ok && (reply?.ok !== true || typeof reply.phase !== 'string')) {
+                const invalid = new PublicError('پاسخ وضعیت کلاس ناقص بود.',0);
+                invalid.transport = 'INCOMPLETE';
+                throw invalid;
+            }
             if (!res.ok || reply?.ok !== true) throw new PublicError((typeof reply?.message === 'string' && reply.message) || 'پاسخ معتبر از پرتال نرسید.', res.ok ? 502 : res.status);
             return reply;
         } catch (error) {
@@ -187,7 +195,7 @@
     let wanted = true, autoStart = staff, optedIntoTest = false, opening = null;
     let state = {phase:'idle', ready:null}, chatCursor = 0, seconds = {}, admitted = false;
     let pollTimer, flow = 0, retryAt = 0, attempts = 0, dormant = false, retiring = null;
-    let statusLostAt = null;
+    let statusLostAt = null, slowUntil = 0;
     let statusFailures = 0, statusRetryAt = 0, siteIssue = null, entryStage = '', entryIssue = null;
     let lastOnline = -Infinity, entryDeviceCheck = 0;
     const offline = () => window.navigator?.onLine === false;
@@ -1011,9 +1019,9 @@
         if (recordClose?.open && closeIntent?.lesson !== state.lesson) recordClose.close();
         // Keep the room frame during a real ICE restart, never the grants. The
         // suspended board/chat are reset and controls stay inert until readmission.
-        const recovering = !live && portalRoom() && !!active?.admittedSid && wanted && !permanent
+        const recovering = !live && portalRoom() && !!active?.admittedSid && wanted && !permanent && issue?.code !== 'ROOM-UI'
             && active.lesson === state.lesson && active.epoch === state.epoch && phase === 'live'
-            && (active.reconnecting || active.room.state === lk.ConnectionState.Reconnecting || !active.confirmed);
+            && (statusFailures > 0 || active.reconnecting || active.room.state === lk.ConnectionState.Reconnecting || !active.confirmed);
         el('live-panel').hidden = !live && !recovering;
         el('live-panel').inert = !live;
         waiting.hidden = live || recovering;
@@ -1027,7 +1035,8 @@
         let detail = waitMessage;
         if (portalRoom() && !live) {
             const stage = connecting || active ? entryStage : '';
-            if (recovering) detail = 'اتصال صدا و تصویر در حال بازیابی است؛ در کلاس بمانید.';
+            if (recovering && statusFailures) detail = 'ارتباط با پورتال ضعیف است؛ بازیابی خودکار…';
+            else if (recovering) detail = 'اتصال صدا و تصویر در حال بازیابی است؛ در کلاس بمانید.';
             else if (active?.reconnecting) detail = 'در حال بازیابی ارتباط رسانه…';
             else if (issue) {
                 const code = issue.code.replace(/^SCHOOL-/, 'PORTAL-');
@@ -1235,6 +1244,8 @@
     const disconnectedFailure = () => failure('RTC-RECONNECT','ارتباط زندهٔ رسانه قطع شد.');
     function schoolFailure(error, stage, action) {
         if (portalRoom() && stage === 'status') {
+            if (error?.transport === 'INCOMPLETE') return failure('PORTAL-INCOMPLETE','پاسخ وضعیت ناقص بود؛ تلاش دوباره…');
+            if (error?.status === 502) return failure('PORTAL-GATEWAY','درگاه پورتال پاسخ نگرفت؛ تلاش دوباره…',true,502);
             if (error?.transport === 'TIMEOUT') return failure('PORTAL-TIMEOUT','پاسخ پرتال طول کشید؛ تلاش دوباره…');
             if (error?.transport === 'NETWORK') return failure('PORTAL-NETWORK','ارتباط با پرتال قطع شد؛ تلاش دوباره…');
             if (!(error instanceof PublicError)) return failure('ROOM-UI','اجرای رابط کلاس کامل نشد؛ صفحه را تازه کنید.');
@@ -1515,9 +1526,13 @@
                 return;
             }
             const people = !document.hidden && !el('people-panel').hidden;
-            const result = await api('status', {...local, ...position, chat:chatCursor, people,
+            const slowLink = portalRoom() && (requestedAt < slowUntil || network?.saveData || ['slow-2g','2g','3g'].includes(network?.effectiveType));
+            const pulseOnly = portalRoom() && !!local.sid && (statusFailures > 0 || (slowLink && !active.confirmed));
+            const result = await api('status', {...local, ...(pulseOnly ? {} : position), chat:chatCursor, people:people && !pulseOnly,
+                ...(slowLink ? {slowLink:true} : {}), ...(pulseOnly ? {pulseOnly:true,compact:true} : {}),
                 profilesRev:hasAccess() ? state.profilesRev : undefined, qualityRev:hasAccess() ? state.qualityRev : undefined});
             if (captured !== flow || stopped) return;
+            if (since()-requestedAt > 1800) slowUntil = since()+90000;
             const siteReturned = statusFailures > 0;
             statusLostAt = null;
             statusFailures = statusRetryAt = 0;
@@ -1556,6 +1571,11 @@
                 opening = null; resetEntry();
                 admitted = true; seconds = result.seconds || {};
                 render();
+                if (result.pulseOnly) {
+                    // Admission was checked normally. Resume the heavier board and chat on the next read.
+                    needsRefresh = true;
+                    return;
+                }
                 attention.snapshot(result.profiles, pushChat(result.chat), result.chatMore, active.room.localParticipant.identity);
                 receiveBoard(result.board, scope(), requestedAt);
                 if (state.board && state.board === result.board) advertiseHead(active,headOf(result.board));
@@ -1613,10 +1633,11 @@
             }
             // Fail closed on content and publishing, but don't send 'leave' or churn the
             // media SID on a single lost school response. Only a fresh status can readmit.
+            slowUntil = since()+90000;
             statusLostAt ??= since();
             statusFailures++;
             calmPolls = 0;
-            statusRetryAt = performance.now() + Math.min(20000, 600 * 2 ** Math.min(6, statusFailures-1)) * (1+Math.random()*.45);
+            statusRetryAt = performance.now() + Math.min(portalRoom() && active ? 4000 : 20000, 600 * 2 ** Math.min(6, statusFailures-1)) * (1+Math.random()*.45);
             if (offline()) siteIssue.text = 'مرورگر قطع شبکه را گزارش می‌کند و پاسخ پرتال نرسید.';
             suspendActivity();
             // Keep a confirmed SDK connection through a burst of failed polls. Access

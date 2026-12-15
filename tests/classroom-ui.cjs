@@ -1504,7 +1504,8 @@ test('portal retains admitted transport across a burst of failed heartbeats',asy
     const room=f.room;
     f.srv.fault=input=>input.action==='status'?503:0;
     await f.advance(16000);
-    assert.equal(f.elements['live-panel'].hidden,true);
+    assert.equal(f.elements['live-panel'].inert,true);
+    assert.equal(f.elements['live-panel'].hidden,false);
     assert.equal(room.state,'connected');
     f.srv.fault=null; await f.advance(20000);
     assert.equal(f.room,room); assert.equal(f.elements['live-panel'].hidden,false);
@@ -1529,4 +1530,25 @@ for (const staff of [true,false]) test(`portal signal-only interruption preserve
     room.state='connected'; room.emit('ConnectionStateChanged'); room.emit('Reconnected'); await f.advance(1500);
     assert.equal(f.room,room); assert.equal(f.requests.filter(x=>x.action==='ticket').length,1);
     assert.ok(!f.requests.some(x=>x.action==='leave'));
+});
+
+test('portal separates a truncated success from a real gateway failure',async()=>{
+    for (const [fault,code] of [['truncated',/PORTAL-INCOMPLETE/],[502,/PORTAL-GATEWAY 502/]]) {
+        const f=fixture(false); f.elements.classroom.dataset.api='/?app=room&route=api';
+        f.srv.fault=({action})=>action==='status'?fault:0;
+        await f.advance(500); assert.match(f.elements['wait-message'].textContent,code);
+    }
+});
+
+test('slow portal readmission prioritizes a compact pulse then catches up without another ticket',async()=>{
+    const f=fixture(false,0,{network:{effectiveType:'2g'}}); f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; await f.advance(3000);
+    const room=f.room, start=f.requests.length;
+    let failed=false;
+    f.srv.fault=({action})=>{if (!failed && action==='status'){failed=true;return 502;}};
+    await f.advance(12000);
+    const reads=f.requests.slice(start).filter(x=>x.action==='status');
+    assert.ok(reads[1].pulseOnly && reads[1].slowLink && reads[1].sid===room.localParticipant.sid);
+    assert.ok(reads.length>=3 && !reads[2].pulseOnly); assert.equal(f.room,room);
+    assert.equal(f.elements['live-panel'].inert,false);
 });

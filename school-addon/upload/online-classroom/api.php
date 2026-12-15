@@ -18,6 +18,9 @@ cl_json_reply(static function (): array {
     if (!is_string($action) || ($isUpload && !in_array($action, ['upload','board-page','board-preview','book-accept'], true))) {
         throw new ClassroomError(400, 'عملیات شناخته نشد.');
     }
+    // Compress only status JSON, never credentials, files or ticket responses.
+    if ($action === 'status' && !empty($context['portal']) && function_exists('ob_gzhandler')
+        && !ini_get('zlib.output_compression') && !headers_sent()) ob_start('ob_gzhandler');
     if ($isUpload) $body['board'] = cl_id($body['board'] ?? null);
     $s = cl_store();
     $year = cl_current_year($s->db);
@@ -106,7 +109,8 @@ cl_json_reply(static function (): array {
                     'mediaMode'=>cl_media_mode($lesson), 'cameraTeacher'=>cl_camera_teacher($lesson),
                     'wakeMode'=>cl_wake_mode($lesson), 'wakeControl'=>cl_wake_control($lesson, $actor)]
                     + cl_status_people($lesson, $body) + cl_quality_status($s, $cfg, $class, $lesson, $actor, $body)
-                    + cl_activity_sync($s, $lesson, $actor, $body, $now);
+                    + (!empty($context['portal']) && ($body['pulseOnly'] ?? false) === true
+                        ? ['pulseOnly'=>true] : cl_activity_sync($s, $lesson, $actor, $body, $now));
                 if (cl_screen_enabled($cfg, $lesson)) {
                     if (cl_is_staff($actor) || cl_pupil_screen_enabled($cfg)) $result['screenEnabled'] = true;
                     if (cl_is_staff($actor) && cl_pupil_screen_enabled($cfg)) $result['pupilScreenEnabled'] = true;
