@@ -91,5 +91,35 @@ must(($stored['pulses']['student-1']['at'] ?? 0) === $now + 15, 'the beat still 
 must(($s->rows('pulse:L', 10)['student-1']['at'] ?? 0) === $now + 15, 'the pulse row carries the live beat');
 must($s->rows('lesson', 1, 'K')['L']['pulses']['student-1'] === null, 'the lesson row keeps only placeholders');
 
+// Room sampling can sustain only a previously matched passive pupil. It never
+// changes the actual browser timestamp, and cannot keep a stopped tab forever.
+$base = $lesson;
+$base['pulses']['teacher-1']['at'] = $now;
+$base['pulses']['student-1'] = ['sid'=>$pSid,'at'=>$now-4];
+$body = $bind($base,$pSid) + ['roomWire'=>1];
+$legacy = cl_touch($s,$base,$student,$body,$now);
+must(!isset($legacy['pulses']['student-1']['room_epoch']), 'not negotiated outside the portal');
+$shared = cl_touch($s,$base,$student,$body,$now,true);
+$observed = ['teacher-1'=>$tSid,'student-1'=>$pSid];
+foreach ([3,7,11,15,19] as $dt) {
+    $shared['pulses']['teacher-1']['at'] = $now+$dt;
+    $shared = cl_observe($shared,$observed,['teacher-1'=>true],$now+$dt,$now+$dt);
+}
+must(cl_entered($shared,$student,$pSid,$now+19), 'consecutive observations sustain the admitted pupil');
+must($shared['pulses']['student-1']['at'] === $now, 'room samples never forge a client pulse');
+foreach (['missing','replacement','expired','gap','epoch','permission','teacher'] as $case) {
+    $copy=$shared; $peers=$observed; $at=$now+22;
+    if ($case==='missing') unset($peers['student-1']);
+    if ($case==='replacement') $peers['student-1']='PA_other';
+    if ($case==='expired') { $at=$now+31; $copy['sample']=$at-3; }
+    if ($case==='gap') $copy['sample']=$at-12;
+    if ($case==='epoch') $copy['room'].='x';
+    if ($case==='permission') $copy['access']['mic']['all']=true;
+    if ($case==='teacher') unset($peers['teacher-1']);
+    $copy['pulses']['teacher-1']['at']=$at;
+    $copy=cl_observe($copy,$peers,['teacher-1'=>true],$at,$at);
+    must(!cl_entered($copy,$student,$pSid,$at), 'shared listener invalidated: '.$case);
+}
+
 echo $fail ? "FAILED $fail\n" : "PASS a pupil pulse survives a teacher outage and keeps the pupil admitted\n";
 exit($fail ? 1 : 0);

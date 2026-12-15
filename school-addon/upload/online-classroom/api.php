@@ -59,7 +59,7 @@ cl_json_reply(static function (): array {
     if ($portalStatus && isset($index['id'])) {
         $id = $index['id'];
         $hint = $s->scheduledLessons([$id])[$id] ?? null;
-        if (($hint['phase'] ?? null) === 'live' && $sampleAt - ($hint['last_attempt'] ?? 0) < CL_SAMPLE_INTERVAL) $prime = false;
+        if (($hint['phase'] ?? null) === 'live' && !cl_room_sample_due($hint,$sampleAt)) $prime = false;
         unset($hint);
     }
     $presence = $prime ? cl_prime_presence($s, $class, $rpc, time(), $cfg) : null;
@@ -85,7 +85,7 @@ cl_json_reply(static function (): array {
             if (!$lesson) return $idle(true);
             $isTest = cl_is_friday_test($lesson);
             $allowedRole = $lesson['year'] === $class['year'] && cl_can_lesson($lesson, $actor);
-            if ($allowedRole && !$expiredTest) $lesson = cl_touch($s, $lesson, $actor, $body, $now);
+            if ($allowedRole && !$expiredTest) $lesson = cl_touch($s, $lesson, $actor, $body, $now, !empty($context['portal']));
             $ready = true;
             try { $lesson = cl_reconcile($s, $cfg, $class, $lesson, $now, $rpc, $presence); }
             catch (ClassroomError $error) {
@@ -133,6 +133,11 @@ cl_json_reply(static function (): array {
                 && !empty($body['eventView']) && empty($body['people']) && empty($body['pulseOnly'])) {
                 // A lease still passes role, SID, generation, SFU, expiry and recording checks.
                 // Only skip building the view when its change keys still match.
+                $pulse = $lesson['pulses'][$actor['identity']] ?? [];
+                $shared = isset($pulse['room_epoch']) && $pulse['room_epoch'] === cl_epoch($lesson)
+                    && cl_room_listener($lesson,$actor['identity']) && cl_has_staff($lesson,$now)
+                    && $lesson['sample'] >= $now - CL_SAMPLE_INTERVAL - 1;
+                $result['roomWire'] = $shared ? 1 : 0;
                 $activity = cl_activity($s, $lesson['id']);
                 $version = [$lesson['id'], cl_epoch($lesson), $body['sid'], $lesson['seen'], $lesson['access'] ?? [],
                     cl_screen_state($cfg,$lesson), cl_media_mode($lesson), cl_wake_mode($lesson), $result['recording'] ?? null,
@@ -141,7 +146,7 @@ cl_json_reply(static function (): array {
                 $rev = substr(hash('sha256', json_encode($version, JSON_THROW_ON_ERROR)),0,24);
                 if (empty($body['checkpoint']) && ($body['leaseRev'] ?? null) === $rev) {
                     return ['phase'=>'live','lesson'=>$lesson['id'],'epoch'=>cl_epoch($lesson),'ready'=>true,
-                        'admitted'=>true,'leaseAck'=>$rev];
+                        'admitted'=>true,'roomWire'=>$result['roomWire'],'leaseAck'=>$rev];
                 }
                 $result['leaseRev'] = $rev;
                 $result['viewWire'] = 2;

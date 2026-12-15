@@ -17,6 +17,12 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior528=(
+  [$src/assets/classroom.js]=9298108b1f56273a86fc68783a8399869c722e891572239008299007ea64f6e8
+  [server/portal/public/index.php]=b90d70d2359d5d6dab4a44dee4a9b3aba2f32002eb56143ce23ab26424d9fe72
+  [$src/api.php]=289d553eec51bcdfd0f6d2783a0c8544370b90031b0d190cb688528c147e77b0
+  [$src/lesson.php]=3a32249048ec43a5ddf4911785a82f38555a90ba956a8621e95fb25fbb37144f
+)
 declare -A prior527=(
   [$src/assets/classroom.js]=3771db468b3f862be11ee19d6cdf873c0f49cadd1f692a7dec45317189eaf2cd
   [server/portal/public/index.php]=29da9e8531c74a7fb32bf21702a3473bca8efaf65225c54fefae78e908275062
@@ -138,7 +144,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${prior527[$file]:-}" || $hash == "${prior526[$file]:-}" || $hash == "${prior525[$file]:-}" || $hash == "${prior524[$file]:-}" || $hash == "${prior523[$file]:-}" || $hash == "${prior522[$file]:-}" || $hash == "${prior521[$file]:-}" || $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior528[$file]:-}" || $hash == "${prior527[$file]:-}" || $hash == "${prior526[$file]:-}" || $hash == "${prior525[$file]:-}" || $hash == "${prior524[$file]:-}" || $hash == "${prior523[$file]:-}" || $hash == "${prior522[$file]:-}" || $hash == "${prior521[$file]:-}" || $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -156,7 +162,7 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-528"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-529"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"

@@ -1582,12 +1582,14 @@
             for (const event of [lk.RoomEvent.ParticipantConnected,lk.RoomEvent.ParticipantDisconnected,lk.RoomEvent.LocalTrackPublished,
                 lk.RoomEvent.LocalTrackUnpublished,lk.RoomEvent.TrackPublished,lk.RoomEvent.TrackUnpublished,lk.RoomEvent.TrackMuted,lk.RoomEvent.TrackUnmuted,
                 lk.RoomEvent.AudioPlaybackStatusChanged,lk.RoomEvent.ConnectionStateChanged]) {
-                room.on(event, () => {
+                room.on(event, participant => {
                     if (active !== link) return;
                     // LiveKit already owns the participant list. Do not turn each
                     // join into a synchronized HTTP refresh by every passive viewer.
                     if (event===lk.RoomEvent.ParticipantConnected || event===lk.RoomEvent.ParticipantDisconnected) {
-                        if (staff || (!document.hidden && !el('people-panel').hidden)) nudgeStatus(link);
+                        const supervisor = state.roomWire === 1 && /^(teacher|admin)-/.test(participant?.identity || '');
+                        if (supervisor) state.roomWire = 0;
+                        if (supervisor || staff || (!document.hidden && !el('people-panel').hidden)) nudgeStatus(link);
                     }
                     if (event===lk.RoomEvent.ConnectionStateChanged && room.state===lk.ConnectionState.Reconnecting) rememberMedia(link);
                     render();
@@ -1800,7 +1802,7 @@
             const compactView = portalRoom() && !staff && hasAccess() && state.viewWire === 2 && !pulseOnly;
             const view = compactView ? {viewWire:2,board:position.board,ink:position.ink,checkpoint:position.checkpoint}
                 : {...(!staff && portalRoom() ? {eventView:true} : {}), ...(pulseOnly ? {} : position)};
-            const result = await api('status', {...local, ...view, ...(renew ? {leaseRev:state.leaseRev} : {}),
+            const result = await api('status', {...local, ...view, ...(!staff && portalRoom() && local.sid ? {roomWire:1} : {}), ...(renew ? {leaseRev:state.leaseRev} : {}),
                 ...(wantTicket ? {wantTicket:true,practice:optedIntoTest} : {}), chat:chatCursor,
                 people:compactView && !people ? undefined : people && !pulseOnly,
                 ...(slowLink ? {slowLink:true} : {}), ...(pulseOnly ? {pulseOnly:true,compact:true} : {}),
@@ -1813,6 +1815,7 @@
                     && scope().sid === local.sid && result.epoch === local.epoch && result.lesson === local.lesson
                     && result.leaseAck === state.leaseRev) {
                     inkRead = performance.now();
+                    state.roomWire = result.roomWire;
                     unchanged = true;
                     return;
                 }
@@ -1946,8 +1949,7 @@
         } finally {
             polling = false;
             if (!boardOnly) {
-                // Keep the supervisor pulse and first admission quick. Steady pupils can
-                // poll less often, still comfortably inside the unchanged 12 s pulse TTL.
+                // Supervisor and admission pulses always use the short path.
                 const now = performance.now();
                 const pending = awaitingConfirmation() || !!opening;
                 const lobbyWait = !staff && wanted && !active && !connecting && !dormant && !document.hidden;
@@ -1955,12 +1957,18 @@
                 const quick = (active || connecting || (wanted && state.phase === 'starting')) && (staff || !hasAccess());
                 // A long calm stretch (nothing to show, nothing changed) stretches the heartbeat
                 // a little further; any board activity, chat, outage or phase change snaps it
-                // back. The stretch stays well inside the 12 s pulse TTL.
+                // back. Only negotiated passive listeners use the room lease.
                 const idle = portalRoom() && hasAccess() && calmPolls >= 3 && !busy && !statusFailures
                     && !state.mediaPending && !state.chatMore && since() >= slowUntil && !economical();
+                // Shared SFU observations keep admitted, passive listeners alive.
+                // Explicit changes wake this scheduler immediately. The independent
+                // portal check stays well inside the server's bounded 30s lease.
+                const shared = idle && !staff && state.roomWire === 1 && !active.dirty
+                    && !active.constrained && !state.board?.write && !state.outage
+                    && el('people-panel').hidden && active.room.localParticipant.permissions?.canPublish === false;
                 const interval = pending ? 760 : lobbyWait && state.phase === 'starting' ? 800
                     : lobbyWait && state.phase === 'live' ? 1100
-                    : lobbyWait ? 2200 : idle ? (staff ? 3200 : 7100) : quick ? 1900 : hasAccess() ? (calmPolls >= 3 ? 5600 : 4200)
+                    : lobbyWait ? 2200 : shared ? 18000 : idle ? (staff ? 3200 : 7100) : quick ? 1900 : hasAccess() ? (calmPolls >= 3 ? 5600 : 4200)
                     : (document.hidden || (!staff && !wanted)) ? 9600 : 4200;
                 const jitter = pending ? 190 : lobbyActive ? 180 : lobbyWait ? 250 : quick ? 270 : 900;
                 statusAt = wanted && !active && !connecting && retryAt > now ? Math.max(now+60,retryAt) : now + interval + Math.random()*jitter;

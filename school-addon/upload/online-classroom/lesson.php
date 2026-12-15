@@ -11,6 +11,7 @@ const CL_SAMPLE_TTL = 11;
 const CL_SAMPLE_INTERVAL = 3;
 const CL_START_SAMPLE_INTERVAL = 1;
 const CL_PULSE_TTL = 12;
+const CL_LISTENER_CEILING = 30;
 const CL_PULSE_WRITE = 3;
 const CL_START_SECONDS = 32;
 const CL_MAX_LESSON_SECONDS = 7200;
@@ -137,11 +138,31 @@ function cl_sid(mixed $sid): bool
     return is_string($sid) && preg_match('/^[A-Za-z0-9_-]{4,72}$/D', $sid) === 1;
 }
 
+// The portal may delegate listener liveness to the single room sample. This
+// never creates a session, extends a supervisor pulse or invents browser activity.
+function cl_room_listener(array $lesson, string $id): bool
+{
+    return str_starts_with($id, 'student-') && $lesson['phase'] === 'live'
+        && !isset($lesson['outage_since']) && empty($lesson['media_pending'])
+        && ($lesson['screen']['identity'] ?? null) !== $id
+        && !cl_access_enabled($lesson,'mic',$id) && !cl_access_enabled($lesson,'camera',$id)
+        && !cl_access_enabled($lesson,'board',$id);
+}
+
+function cl_sampled_listener(array $lesson, string $id, int $now): bool
+{
+    $pulse = $lesson['pulses'][$id] ?? null;
+    return isset($pulse['room_epoch']) && $pulse['room_epoch'] === cl_epoch($lesson)
+        && $pulse['at'] >= $now - CL_LISTENER_CEILING && $lesson['sample'] >= $now - CL_SAMPLE_TTL
+        && $lesson['sample'] >= $pulse['at'] && ($lesson['seen'][$id] ?? null) === $pulse['sid']
+        && cl_room_listener($lesson,$id) && cl_has_staff($lesson,$now);
+}
+
 function cl_entered(array $lesson, array $actor, mixed $sid, int $now): bool
 {
     $id = $actor['identity'];
     return cl_sid($sid) && ($lesson['seen'][$id] ?? null) === $sid && ($lesson['pulses'][$id]['sid'] ?? null) === $sid
-        && ($lesson['pulses'][$id]['at'] ?? 0) >= $now - CL_PULSE_TTL;
+        && (($lesson['pulses'][$id]['at'] ?? 0) >= $now - CL_PULSE_TTL || cl_sampled_listener($lesson,$id,$now));
 }
 
 /** One presenter per live transport. The timetable teacher has priority over the opener. */
@@ -184,7 +205,7 @@ function cl_check_live(array $cfg, ?array $lesson, array $actor, array $input, i
     return $lesson;
 }
 
-function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, int $now): array
+function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, int $now, bool $portal = false): array
 {
     $sid = $input['sid'] ?? null;
     // A returning teacher must be able to pulse while the bell is waiting for them, otherwise the
@@ -195,15 +216,20 @@ function cl_touch(ClassroomStore $s, array $lesson, array $actor, array $input, 
         $flags = cl_board_wire($input)
             ? ['board_wire'=>true] + (cl_is_staff($actor) && ($input['boardNotice'] ?? null) === true ? ['board_notice'=>true] : [])
             : [];
+        if ($portal && ($input['roomWire'] ?? null) === 1 && cl_room_listener($lesson,$id)
+            && ($lesson['seen'][$id] ?? null) === $sid && cl_has_staff($lesson,$now)) {
+            $flags['room_epoch'] = cl_epoch($lesson);
+        }
         // Pulse writes are coalesced per actor: at most one lesson-blob write per CL_PULSE_WRITE
         // seconds, unless the transport SID or the board-wire capability flags change - those
         // must be visible to the next board-sync at once. Worst staleness stays far inside
         // CL_PULSE_TTL, so admission and supervision never notice.
         if (!$existing || $existing['sid'] !== $sid || $existing['at'] <= $now - CL_PULSE_WRITE
+            || ($existing['room_epoch'] ?? null) !== ($flags['room_epoch'] ?? null)
             || (bool)($existing['board_wire'] ?? false) !== (bool)($flags['board_wire'] ?? false)
             || (bool)($existing['board_notice'] ?? false) !== (bool)($flags['board_notice'] ?? false)) {
             $structural = false;
-            if ($existing && ($existing['at'] < $now - CL_PULSE_TTL || $existing['sid'] !== $sid)) {
+            if ($existing && ($existing['sid'] !== $sid || ($existing['at'] < $now - CL_PULSE_TTL && !cl_sampled_listener($lesson,$id,$now)))) {
                 unset($lesson['pulses'][$id], $lesson['staff'][$id], $lesson['seen'][$id]);
                 $structural = true;
             }
@@ -554,7 +580,11 @@ function cl_status_people(array $lesson, array $input): array
 function cl_observe(array $lesson, array $observed, array $staff, int $at, int $now): array
 {
     if ($at <= $lesson['sample'] || $at < $lesson['transport_at']) return $lesson;
-    $lesson['pulses'] = array_filter($lesson['pulses'], static fn($pulse) => $pulse['at'] >= $now - CL_PULSE_TTL);
+    // Require consecutive matching SFU observations and a verified supervisor.
+    // Stale SIDs and gaps must take the ordinary readmission path.
+    $supervised = array_intersect_assoc(array_intersect_key($observed,$staff),$lesson['staff']);
+    $lesson['pulses'] = array_filter($lesson['pulses'], static fn($pulse,$id) => $pulse['at'] >= $now - CL_PULSE_TTL
+        || ($supervised && ($observed[$id] ?? null) === $pulse['sid'] && cl_sampled_listener($lesson,$id,$now)), ARRAY_FILTER_USE_BOTH);
     $seen = [];
     foreach ($observed as $who=>$sid) if (($lesson['pulses'][$who]['sid'] ?? null) === $sid) $seen[$who] = $sid;
     $presentStaff = array_intersect_key($seen, $staff);
@@ -661,6 +691,13 @@ function cl_retire_transport(ClassroomStore $s, array $cfg, array $lesson, int $
     return $lesson;
 }
 
+function cl_room_sample_due(array $lesson, int $now): bool
+{
+    $interval = $lesson['phase'] === 'starting' && !empty($lesson['event_received'])
+        ? CL_START_SAMPLE_INTERVAL : CL_SAMPLE_INTERVAL;
+    return $now - ($lesson['last_attempt'] ?? 0) >= $interval;
+}
+
 /**
  * Claim the sample under the class lock, release it before the network call, then reconcile
  * under the same lock as webhooks and attendance. The claim stamps last_attempt exactly
@@ -680,8 +717,7 @@ function cl_prime_presence(ClassroomStore $s, array $class, callable $rpc, int $
             // Mirror the throttle and the sampling preconditions of cl_reconcile so a claim is
             // never spent on a bell that would not have reached the media server under the lock.
             $starting = $live['phase'] === 'starting';
-            $interval = $starting && !empty($live['event_received']) ? CL_START_SAMPLE_INTERVAL : CL_SAMPLE_INTERVAL;
-            if ($now - ($live['last_attempt'] ?? 0) < $interval) return null;
+            if (!cl_room_sample_due($live, $now)) return null;
             if ($live['room'] === null || $live['phase'] === 'closing' || $live['phase'] === 'paused') return null;
             if ($starting ? !array_filter($live['pulses'] ?? [], static fn($pulse, $who) => cl_staff_identity($who)
                 && $pulse['at'] >= $now - CL_PULSE_TTL, ARRAY_FILTER_USE_BOTH) : empty($live['event_received'])) return null;
@@ -735,7 +771,6 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
     }
     $starting = $lesson['phase'] === 'starting';
     // A signed, not-yet-admitted start is the only fast path. Steady classes still share one sample per three seconds.
-    $interval = $starting && !empty($lesson['event_received']) ? CL_START_SAMPLE_INTERVAL : CL_SAMPLE_INTERVAL;
     // A sample primed outside the lock applies only to the lesson and transport epoch it was
     // taken for; anything else falls back to the inline RPC below.
     $primed = $presence !== null && ($presence['lesson'] ?? null) === $lesson['id']
@@ -743,7 +778,7 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
         && ($presence['at'] ?? -1) >= ($lesson['last_attempt'] ?? 0) ? $presence : null;
     // Don't throttle the first retirement at a bell deadline or an expired startup, and never
     // throttle away a sample this request already fetched outside the lock.
-    if ($primed === null && !$closingNow && !$startTimedOut && $now - ($lesson['last_attempt'] ?? 0) < $interval) {
+    if ($primed === null && !$closingNow && !$startTimedOut && !cl_room_sample_due($lesson, $now)) {
         if ($priorPhase !== $lesson['phase']) $s->put('lesson', $lesson['id'], $lesson); // cl_touch already saved the pulse.
         return $lesson;
     }

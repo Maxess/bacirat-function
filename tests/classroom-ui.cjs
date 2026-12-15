@@ -1754,3 +1754,16 @@ test('a pending room event shares a full roster read but a newer event is not lo
     await f.elements['toggle-people'].click();await f.elements['toggle-people'].click();await f.advance(800);
     assert.equal(f.requests.length,start+3);
 });
+
+test('negotiated room presence reduces quiet listener reads and wakes on server changes',async()=>{
+    const f=fixture(false);f.elements.classroom.dataset.api='/?app=room&route=api';
+    Object.assign(f.srv,{phase:'live',events:true,roomWire:true,checkpoint:true});
+    await f.advance(3000);const start=f.requests.length;await f.advance(300000);
+    const reads=f.requests.slice(start).filter(r=>r.action==='status');
+    assert.ok(reads.length>=15 && reads.length<=20, String(reads.length));
+    await f.status(); const before=f.requests.length;f.srv.boardRev=8;
+    f.room.emit('DataReceived',new Uint8Array([1]),undefined,0,'baci.invalidate.1');
+    await f.advance(800);assert.equal(f.requests.length,before+1);assert.equal(f.position.rev,8);
+    f.change('student-1',mic);await f.advance(3000);
+    const enabled=f.requests.length;await f.advance(8500);assert.ok(f.requests.length>enabled);
+});

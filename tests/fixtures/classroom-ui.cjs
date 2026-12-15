@@ -236,6 +236,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
                         srv.acks=(srv.acks || 0)+1;
                     }
                 }
+                if (srv.roomWire && input.roomWire===1 && reply.admitted) reply.roomWire=1;
                 if (input.pulseOnly && reply.admitted) { reply.pulseOnly=true; delete reply.board; delete reply.chat; }
                 if (srv.afterStatus) await srv.afterStatus();
             } else if (input.action==='board-sync') {
