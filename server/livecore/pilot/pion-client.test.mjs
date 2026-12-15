@@ -29,3 +29,15 @@ test('permanent admission denial does not start a retry loop',async()=>{
  room.connect(async()=>null,'wss://example.invalid/live/ws');await settle();
  assert.equal(room.recovery,null);
 });
+
+test('audio only applies to late publishers and preserves individual visibility',()=>{
+ const room=new PionRoom('student',()=>{}), live=new Set();
+ room.media={maintain(name){live.add(name);return ()=>live.delete(name)}};
+ room.setAudioOnly(true);
+ room.people.set('teacher',{User:'teacher',SID:'a',Sources:55});room.sync('teacher');
+ assert.deepEqual([...live],['mic','screenAudio']);
+ room.view('teacher',false);room.setAudioOnly(false);
+ assert.equal(live.size,2);
+ room.view('teacher',true,true);assert.ok(live.has('cameraLow')&&!live.has('camera'));
+ room.setAudioOnly(true);assert.deepEqual([...live],['mic','screenAudio']);
+});

@@ -42,6 +42,8 @@ async function toggle(source,id,bit){
         for(const t of stream.getTracks()){
             const kind=source==='screen'&&t.kind==='audio'?'screenAudio':source;
             entry.stops.push(room.media.maintain(kind,t));
+            if(kind==='camera'&&staff&&!navigator.connection?.saveData&&t.getSettings().width>=360)
+                entry.stops.push(room.media.maintain('cameraLow',t));
             if(kind!=='screenAudio')t.onended=()=>{if(local.get(source)===entry)stop(source);};
             if(t.kind==='video')display({User:identity},source,t);
         }
@@ -50,6 +52,8 @@ async function toggle(source,id,bit){
 }
 function roster(){
     rights=room.people.get(identity)?.Rights||0;
+    el('board-scroll').dataset.ink=rights&8?'yes':'no';pens.hidden=!(rights&8);
+    if(!(rights&8)&&points.length){points=[];paint();}
     for(const [name,id,bit] of controls){
         if(!(rights&bit))stop(name);
         el(id).hidden=false;el(id).disabled=!(rights&bit);
@@ -70,12 +74,17 @@ function chat(user,text){
     const log=el('chat-log');log.prepend(li);if(log.children.length>120)log.lastChild.remove();el('chat-empty').hidden=true;
 }
 const canvas=el('board-ink'),ctx=canvas.getContext('2d');canvas.width=1280;canvas.height=800;
+const expand=el('board-expand');
 const bar=root.querySelector('.board-toolbar'),label=document.createElement('span');bar.replaceChildren(label);
 let book='',ink=0,pdfTask,rendering,serial=0,teaching=false;
 const pageKey=(b,n)=>`${b}:${n}`;
 const currentPage=()=>({Book:book,Number:page});
 const paper=el('board-paper');paper.width=canvas.width;paper.height=canvas.height;
-el('board-scroll').dataset.ink='yes';
+let visible=false,rendered=false,lastWatch;
+const viewportObserver=new IntersectionObserver(([entry])=>{
+    visible=entry.isIntersecting&&entry.intersectionRatio>0;watch();
+},{threshold:[0,0.01]});
+viewportObserver.observe(canvas);
 async function loadPDF(){
     if(!pdfTask) pdfTask=(async()=>{
         const response=await fetch(root.dataset.api,{method:'POST',headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
@@ -92,14 +101,15 @@ async function loadPDF(){
 }
 async function background(){
     const turn=++serial;rendering?.cancel();el('board-stage').classList.remove('has-document');
-    if(book!=='official')return;
+    rendered=book!=='official';watch();
+    if(rendered)return;
     try{
         const pdf=await loadPDF();if(turn!==serial)return;
         const p=await pdf.getPage(page);if(turn!==serial)return;
         const size=p.getViewport({scale:1});const scale=Math.min(1280/size.width,800/size.height);
         const viewport=p.getViewport({scale,offsetX:(1280-size.width*scale)/2,offsetY:(800-size.height*scale)/2});
         rendering=p.render({canvasContext:paper.getContext('2d'),viewport});await rendering.promise;
-        if(turn===serial)el('board-stage').classList.add('has-document');
+        if(turn===serial){el('board-stage').classList.add('has-document');rendered=true;watch();}
     }catch{if(turn===serial)info('کتاب محلی این درس در دسترس نیست.');}
 }
 async function flip(n,b=book){
@@ -115,7 +125,17 @@ if(staff)bar.append(button('قبلی',()=>flip(page-1)),button('بعدی',()=>fl
 const colors=['#168e85','#2272dc','#db3b52','#25283a','#f5be21','#ffffff'];
 const pens=document.createElement('select');pens.setAttribute('aria-label','نوع قلم');
 ['سبز','آبی','قرمز','مشکی','برجسته‌ساز','پاک‌کن'].forEach((name,i)=>pens.add(new Option(name,i)));
-pens.onchange=()=>ink=Number(pens.value);bar.append(pens);
+pens.onchange=()=>ink=Number(pens.value);bar.append(pens,expand);
+expand.onclick=()=>expand.setAttribute('aria-pressed',String(el('board').classList.toggle('expanded')));
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&el('board').classList.contains('expanded'))expand.click();});
+const fitBoard=new ResizeObserver(([{contentRect:r}])=>{
+    const w=Math.min(r.width,r.height*1.6);
+    if(w>0){
+        el('board-bed').style.width=w+'px';el('board-bed').style.height=(w/1.6)+'px';
+        el('board-stage').style.width='100%';
+    }
+});
+fitBoard.observe(el('board-scroll'));
 function stroke(line,style=0){
     ctx.save();ctx.strokeStyle=colors[style];ctx.lineWidth=style===5?30:style===4?18:4;ctx.lineCap='round';
     if(style===5)ctx.globalCompositeOperation='destination-out';if(style===4)ctx.globalAlpha=0.3;
@@ -135,21 +155,21 @@ canvas.onpointerdown=e=>{if(ready&&rights&8){canvas.setPointerCapture(e.pointerI
 canvas.onpointermove=e=>{if(points.length&&canvas.hasPointerCapture(e.pointerId))draw(e);};
 canvas.onpointerup=()=>{if(points.length>1)send({Op:'draw',Points:points,Ink:ink,Page:currentPage()});points=[];};
 canvas.onpointercancel=()=>{points=[];paint();};
-function event({Snapshot:s,Event:e}){
+function event({Snapshot:s,Event:e,error}){
+    if(error){points=[];paint();info('فرمان اجرا نشد؛ مجوز یا ظرفیت کلاس را بررسی کنید.');return;}
     if(s){
-        ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
+        lastWatch=undefined;ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
         info(scheduled?'کلاس آزمایشی • گزارش محلی بر اساس اتصال رسانه یا مشاهدهٔ تخته در زمان تدریس':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
         pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
         boardState(s.Teaching);book=s.Page.Book;page=s.Page.Number;pages.set(pageKey(book,page),s.Board||[]);points=[];paint();background();watch();
         el('chat-log').replaceChildren();el('chat-empty').hidden=true;
         for(const m of s.Chat||[])chat(m.User,m.Text);
-        if(el('audio-only').checked)for(const user of room.people.keys())room.view(user,false);
+        room.setAudioOnly(el('audio-only').checked);
         room.ws.addEventListener('close',()=>{ready=false;if(!closed)info('در حال بازیابی ارتباط…');},{once:true});
         return;
     }
     if([1,2,3].includes(e.Kind))roster();
     if(e.Kind===2&&e.Member.Staff)boardState(false);
-    if(e.Kind===1&&el('audio-only').checked)room.view(e.Member.User,false);
     if(e.Kind===4){chat(e.Member.User,e.Text);if(e.Member.User===identity&&el('chat-text').value===e.Text)el('chat-text').value='';}
     const key=pageKey(book,page);
     if(e.Kind===5){if(!pages.has(key))pages.set(key,[]);pages.get(key).push(e);if(e.Member.User!==identity)stroke(e.Points,e.Ink);}
@@ -159,7 +179,12 @@ function event({Snapshot:s,Event:e}){
     if(e.Kind===14){pages.get(key)?.pop();paint();}
     if(e.Kind===7)finish('کلاس پایان یافت.');
 }
-function watch(){if(scheduled)send({Op:'watch',Enabled:!document.hidden&&canvas.isConnected});}
+function watch(){
+    if(!ready||!scheduled)return;
+    const enabled=rendered&&visible&&!document.hidden&&canvas.isConnected;
+    if(enabled===lastWatch)return;
+    lastWatch=enabled;send({Op:'watch',Enabled:enabled});
+}
 document.addEventListener('visibilitychange',watch);
 const room=new PionRoom(identity,display,event);
 function finish(text){closed=true;ready=false;for(const name of local.keys())stop(name);room.close();info(text);}
@@ -169,7 +194,8 @@ for(const panel of ['chat','people']){
     b.onclick=()=>{box.hidden=!box.hidden;b.setAttribute('aria-expanded',String(!box.hidden));};
 }
 el('chat-form').onsubmit=e=>{e.preventDefault();const text=el('chat-text').value;if(text.trim())send({Op:'post',Text:text});};
-el('audio-only').onchange=()=>{for(const user of room.people.keys())room.view(user,!el('audio-only').checked);};
+el('audio-only').onchange=()=>room.setAudioOnly(el('audio-only').checked);
+room.setAudioOnly(el('audio-only').checked);
 el('play-class-audio').onclick=()=>Promise.all([...root.querySelectorAll('audio,video')].map(n=>n.play())).then(()=>el('play-class-audio').hidden=true).catch(()=>info('پخش صدا را دوباره فعال کنید.'));
 const scheduled=root.dataset.scheduled==='yes';
 let epoch=null,opening=false;

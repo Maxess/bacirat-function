@@ -58,6 +58,15 @@ async function run(){
  if(process.argv[3])return require("./fanout.cjs")(pupil,user=>ticket(user,'ticket',lesson),service,Number(process.argv[3]),Number(process.argv[4]||30));
  async function playable(){await pupil.waitForFunction(()=>tracks.camera?.videoWidth===320&&tracks.camera.currentTime>0&&tracks.mic?.currentTime>0,{timeout:12000});}
  try{await playable();console.log('PASS browser Opus + VP8 playback');
+ if(process.env.LOSS_TEST){
+    await pupil.evaluate(()=>{window.originalMic=tracks.mic;window.startAudio=tracks.mic.currentTime;});
+    await pupil.waitForFunction(()=>room.media.weak,{timeout:15000});
+    await pupil.waitForFunction(()=>![...room.media.links.values()].some(l=>l.pc.getReceivers()[0]?.track.kind==='video'),{timeout:3000});
+    await pupil.waitForFunction(()=>!room.media.weak,{timeout:30000});await playable();
+    const elapsed=await pupil.evaluate(()=>tracks.mic===originalMic?tracks.mic.currentTime-startAudio:0);
+    if(elapsed<15)throw Error('audio stalled or replaced');
+    console.log('PASS simulated 20% mic packet gaps, video paused and restored, same audio element advanced',elapsed);return;
+ }
  await pupil.evaluate(()=>room.view('teacher',true,true));
  await pupil.waitForFunction(()=>tracks.cameraLow?.videoWidth>0&&tracks.cameraLow.videoWidth<320&&!tracks.camera&&tracks.mic?.currentTime>0,{timeout:8000});
  console.log('PASS thumbnail received low resolution only');

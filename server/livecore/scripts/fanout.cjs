@@ -20,6 +20,8 @@ module.exports=async function fanout(page,issue,service,count,seconds){
         admissions++;
         return issue('student-'+i);
     });
+    // Let both tracks reach the SFU before starting the late-join wave.
+    await page.waitForFunction(()=>tracks.mic?.currentTime>0&&tracks.camera?.videoWidth===320,{timeout:12000});
     await page.evaluate(async count=>{
         const {PionRoom}=await import('/media.mjs');
         window.pupils=[{room,tracks}];

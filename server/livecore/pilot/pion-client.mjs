@@ -98,6 +98,9 @@ export class ClassroomMedia {
                             measured=true;
                             bad ||= row.currentRoundTripTime>0.45;
                         }
+                        if(row.type==='remote-inbound-rtp'&&Number.isFinite(row.fractionLost)){
+                            measured=true;bad ||= row.fractionLost>0.07;
+                        }
                         if(row.type==='inbound-rtp'&&row.packetsReceived!=null&&row.packetsLost!=null){
                             const last=previous.get(pc);previous.set(pc,row);
                             if(!last||last.ssrc!==row.ssrc) return;
@@ -129,7 +132,10 @@ export class ClassroomMedia {
         this.onQuality?.(weak);
         for (const w of existing) {
             if (!['camera','screen'].includes(w.source)) continue;
-            if (w.member) w.start();
+            if (w.member) {
+                if(weak&&w.live)w.onTrack?.(null);
+                w.start();
+            }
             else if (w.live) this.limit(w.live.pc,w.source).catch(()=>{});
         }
     }
@@ -220,7 +226,8 @@ export class PionRoom {
         };
         this.receive=({data})=>{
             const packet=JSON.parse(data);
-            if (packet.ID || packet.error) return;
+            if (packet.ID) return;
+            if (packet.error) return this.onEvent(packet);
             if (packet.Snapshot) {
                 const s=packet.Snapshot;
                 const key=JSON.stringify([s.Room.Lesson,s.Room.Epoch]);
@@ -306,6 +313,10 @@ export class PionRoom {
         ws.addEventListener('close',this.clearReceivers);
         ws.addEventListener('message',this.receive);
     }
+    setAudioOnly(enabled) {
+        this.audioOnly=enabled;
+        for(const user of this.people.keys())this.sync(user);
+    }
     view(user,visible,small=false) {
         if (visible) this.hidden.delete(user); else this.hidden.add(user);
         if (small) this.small.add(user); else this.small.delete(user);
@@ -318,7 +329,7 @@ export class PionRoom {
         for(const [name,bit] of [['mic',1],['screenAudio',16],['screen',4],['camera',2],['cameraLow',32]]) {
             const key=JSON.stringify([user,name]);
             const old=this.receivers.get(key);
-            const enabled=!!(mask&bit) && (bit===1||bit===16||(!this.hidden.has(user)&&
+            const enabled=!!(mask&bit) && (bit===1||bit===16||(!this.audioOnly&&!this.hidden.has(user)&&
                 (bit===4||(bit===32?low:!low))));
             if (old && (!enabled||old.sid!==m.SID)) {
                 old.stop();this.receivers.delete(key);this.onTrack(m||{User:user},name,null);

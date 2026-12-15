@@ -41,6 +41,15 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>document.querySelector('#chat-log').textContent.includes('سلام'));
         await a.evaluate(()=>document.querySelectorAll('.board-toolbar button')[1].click());
         await b.waitForFunction(()=>document.querySelector('.board-toolbar').textContent.includes('۲'));
+        await a.evaluate(()=>document.querySelector('#board-ink').scrollIntoView({block:'center'}));
+        const box=await a.$eval('#board-ink',e=>e.getBoundingClientRect().toJSON());
+        assert.ok(box.width>100&&box.height>60);
+        await a.mouse.move(box.left+20,box.top+20);await a.mouse.down();
+        await a.mouse.move(box.left+80,box.top+50,{steps:5});await a.mouse.up();
+        await b.waitForFunction(()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
+        await a.evaluate(()=>[...document.querySelectorAll('.board-toolbar button')].find(b=>b.textContent==='بازگشت قلم').click());
+        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
+        console.log('PASS real pointer stroke and remote undo');
         await a.evaluate(()=>document.querySelector('#people button').click());
         await b.waitForFunction(()=>!document.querySelector('#microphone').disabled);
         await a.evaluate(()=>document.querySelector('#microphone').click());
