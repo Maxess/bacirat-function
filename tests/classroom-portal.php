@@ -54,6 +54,20 @@ foreach ([$admin,$teacher] as $staff) {
 }
 checkPortal(!cl_today_slots($db,$class,$actor,$now));
 echo "PASS local teacher/admin timetable and off-hours visibility\n";
+$db->exec("INSERT INTO class_schedules VALUES (8,'1405-1406','هفتم','شنبه','زنگ ۱','علوم',1)");
+$weekly=$cfg+['manual_bells'=>true,'weekly_bells'=>true];
+foreach ([$teacher,$admin] as $staff) {
+    $choices=cl_staff_schedule($s,$weekly,$class,$staff,$now)['choices'];
+    checkPortal(array_column($choices,'id')===[1,5,8] && str_contains($choices[2]['label'],'شنبه'));
+}
+checkPortal(!cl_session_slot($db,$class,8,$now,false));
+checkPortal(isset(cl_staff_schedule($s,$cfg,$class,$teacher,$now+86400)['reason']));
+$makeup=cl_open_lesson($s,$ctx,$weekly,$class,$teacher,['slot'=>8],$now,$rpc);
+checkPortal($makeup['source_day']==='شنبه' && $makeup['date']==='2026-12-16');
+checkPortal($makeup['id']!==cl_lesson_id($class,'زنگ ۱',$makeup['date']));
+checkPortal(cl_matches_slot($makeup,cl_session_slot($db,$class,8,$now,true)));
+$s->delete("active");
+echo "PASS weekly teacher/admin selection and local makeup session\n";
 $lesson=cl_open_lesson($s,$ctx,$cfg,$class,$teacher,['slot'=>1],$now,$rpc);
 $ticket=cl_ticket($cfg,$lesson,$teacher,['lesson'=>$lesson['id'],'epoch'=>cl_epoch($lesson)],$now);
 checkPortal($ticket['url']===$cfg['signal_url'] && substr_count($ticket['token'],'.')===2);

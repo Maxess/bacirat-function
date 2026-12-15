@@ -16,6 +16,7 @@ $s = new ClassroomStore($db,LOCAL_STORE);
 $snapshot = $s->get('portal','snapshot');
 require_once __DIR__.'/groups.php';
 $config = array_replace(['camera_share'=>true,'room_video_quality'=>true],$portal['config'],$s->get('portal','settings') ?? [],['bell_hours'=>$snapshot['bells'] ?? []]);
+if (!empty($config['weekly_bells'])) $config['manual_bells']=true;
 if (!empty($config['manual_bells'])) $config['bell_hours']=[];
 $GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['portal'=>true,'pdo'=>$db,'store'=>LOCAL_STORE,'base'=>'/?app=room','site_base'=>'/?back=',
     'recording_bot'=>static fn(string $provider)=>portalBotRead($s,$provider,$portal['config']['api_secret']),

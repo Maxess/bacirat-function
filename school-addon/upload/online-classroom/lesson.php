@@ -254,6 +254,52 @@ function cl_repeatable(array $cfg, ?array $prior, array $slot, int $now): bool
         && $prior['ended'] <= $now && cl_matches_slot($prior, $slot);
 }
 
+function cl_scheduled_id(array $class, array $slot, string $date): string
+{
+    // Monday's first period must not consume today's first period.
+    if (isset($slot['source_day'])) $date .= ':' . $slot['source_day'];
+    return cl_lesson_id($class, $slot['period'], $date);
+}
+
+// Group once by Tehran weekday, preserving the normal shared-period validation.
+function cl_portal_slots(PDO $db, array $class, int $now, bool $weekly, ?string &$reason=null): array
+{
+    $days = $slots = [];
+    $today = (int)cl_day($now)->format('w');
+    $reason = 'برنامهٔ هفتگی در پورتال خالی است. مدیر همگام‌سازی را انجام دهد.';
+    $rows = cl_schedule_rows($db);
+    $matched = false;
+    while ($row = $rows->fetch(PDO::FETCH_ASSOC)) {
+        if (!cl_slot_class($row, $class)) {
+            if (!$matched) $reason = 'برای این کلاس و سال تحصیلی برنامه‌ای دریافت نشده است.';
+            continue;
+        }
+        $matched = true;
+        $day = cl_schedule_day($row['day_of_week']);
+        if ($day !== null) $days[$day][] = $row;
+    }
+    if (!$matched) return [];
+    $reason = !$days ? 'نام روزهای برنامهٔ این کلاس شناخته نشد.' :
+        (!isset($days[$today]) && !$weekly ? 'امروز برای این کلاس برنامه‌ای نیست. مدیر می‌تواند شروع از کل هفته را فعال کند.' :
+        'شمارهٔ زنگ، تداخل برنامه، نام درس و فعال بودن دبیر را بررسی کنید.');
+    for ($i=0; $i<($weekly ? 7 : 1); ++$i) {
+        $day = ($today+$i)%7;
+        if (!isset($days[$day])) continue;
+        $stamp = cl_day($now)->modify("+$i days")->getTimestamp();
+        foreach (cl_slots_for_date($db,$class,$stamp,$days[$day]) as $id=>$slot) {
+            if ($i) $slot['source_day'] = CL_DAYS[$day];
+            $slots[$id] = $slot;
+        }
+    }
+    if ($slots) $reason = $weekly ? 'در برنامهٔ هفته درسی برای این حساب ثبت نشده است.' : 'امروز درسی برای این حساب نیست. مدیر می‌تواند شروع از کل هفته را فعال کند.';
+    return $slots;
+}
+
+function cl_session_slot(PDO $db, array $class, int $id, int $now, bool $weekly): ?array
+{
+    return $weekly ? (cl_portal_slots($db,$class,$now,true)[$id] ?? null) : cl_get_slot($db,$class,$id,$now);
+}
+
 /** Server-clock choices for an idle class; a time alone never grants an assignment. */
 function cl_staff_schedule(ClassroomStore $s, array $cfg, array $class, array $actor, int $now): array
 {
@@ -274,15 +320,22 @@ function cl_staff_schedule(ClassroomStore $s, array $cfg, array $class, array $a
     if (cl_is_staff($actor) && cl_friday_window($cfg, $now) !== null) {
         $choices[] = ['id'=>CL_FRIDAY_SLOT, 'label'=>CL_FRIDAY_TITLE . ' · ' . CL_FRIDAY_HOURS];
     }
-    foreach (cl_today_slots($s->db, $class, $actor, $now) as $slot) {
+    $reason = null;
+    $slots = !empty($GLOBALS['MTAG_PLUGIN_CONTEXT']['portal'])
+        ? cl_portal_slots($s->db,$class,$now,!empty($cfg['weekly_bells']),$reason)
+        : cl_slots_for_date($s->db,$class,$now);
+    foreach ($slots as $slot) {
+        if (!cl_assigned($actor,$slot['teacher'])) continue;
         $label = $slot['period'] . ' · ' . $slot['subject'];
+        if (isset($slot['source_day'])) $label = $slot['source_day'] . ' · ' . $label;
         if ($slot['shared']) {
             $teacher = cl_school_account($s->db, 'teacher', $slot['teacher'], $class['year']);
             $label .= ' · ' . ($teacher['room_name'] ?? 'دبیر') . ' · تک‌زنگ';
         }
-        $base = cl_lesson_id($class, $slot['period'], $date);
+        $base = cl_scheduled_id($class, $slot, $date);
         $previous = $s->get('lesson', $base);
         if (($previous['phase'] ?? null) === 'finished') {
+            $reason = 'زنگ‌های مجاز امروز قبلاً پایان یافته‌اند.';
             if (cl_repeatable($cfg, $previous, $slot, $now)) {
                 $choices[] = ['id'=>CL_REPEAT_PREFIX . $base, 'label'=>'برگزاری مجدد · ' . $label, 'manual'=>true];
             }
@@ -304,7 +357,8 @@ function cl_staff_schedule(ClassroomStore $s, array $cfg, array $class, array $a
             }
         } else $choices[] = ['id'=>$slot['id'], 'label'=>$label, 'manual'=>$slot['shared'] || !empty($cfg['manual_bells'])];
     }
-    return ['date'=>$date, 'timed'=>$hours !== [], 'choices'=>$choices, 'next'=>$next] + ($unavailable ? ['unavailable'=>$unavailable] : []);
+    return ['date'=>$date, 'timed'=>$hours !== [], 'choices'=>$choices, 'next'=>$next] + ($unavailable ? ['unavailable'=>$unavailable] : [])
+        + (!$choices && $reason ? ['reason'=>$reason] : []);
 }
 
 function cl_matches_slot(array $lesson, ?array $slot): bool
@@ -332,7 +386,7 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
         $slot = ['id'=>0, 'period'=>'زنگ کلاس', 'subject'=>$class['kind'] === 'general' ? 'کلاس کلی' : 'کلاس پایه‌ای',
             'teacher'=>0, 'teacher_name'=>$actor['name']];
         $teacherName = $actor['name'];
-        $id = cl_lesson_id($class, $slot['period'], $date);
+        $id = cl_scheduled_id($class, $slot, $date);
     } else {
         $original = null;
         if (is_string($choice) && preg_match('/\A' . CL_REPEAT_PREFIX . '([a-f0-9]{32})\z/', $choice, $m)) {
@@ -343,12 +397,12 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
             }
         }
         $slotId = cl_id($repeatOf === null ? $choice : $original['slot']);
-        $slot = $slotId ? cl_get_slot($s->db, $class, $slotId, $now) : null;
+        $slot = $slotId ? cl_session_slot($s->db, $class, $slotId, $now, !empty($cfg['weekly_bells']) || !empty($lesson['source_day'])) : null;
         if (!$slot || !cl_assigned($actor, $slot['teacher'])) {
             throw new ClassroomError(403, 'برای شروع، زنگ همین کلاس از برنامهٔ امروز با دبیر فعال و مجاز انتخاب کن.');
         }
         $teacherName = $slot['teacher_name'];
-        $id = cl_lesson_id($class, $slot['period'], $date);
+        $id = cl_scheduled_id($class, $slot, $date);
         if ($repeatOf !== null) {
             if ($id !== $repeatOf || !cl_repeatable($cfg, $original, $slot, $now)) {
                 throw new ClassroomError(409, 'برگزاری مجدد این زنگ در تنظیمات یا برنامهٔ امروز مجاز نیست.');
@@ -396,6 +450,7 @@ function cl_open_lesson(ClassroomStore $s, array $ctx, array $cfg, array $class,
             'slot'=>$slot['id'],'period'=>$slot['period'],'subject'=>$slot['subject'],'teacher'=>$slot['teacher'],'teacher_name'=>$teacherName,
             'created'=>$now,'deadline'=>$window['end'] ?? min($now + CL_MAX_LESSON_SECONDS, cl_tehran_midnight($now)), 'bell'=>$window['label'] ?? null,
             'active_seconds'=>0,'started'=>null,'roster'=>$test ? [] : cl_roster($s->db, $class),'seconds'=>[], 'pulses'=>[], 'seen'=>[], 'staff'=>[], 'sample'=>0];
+        if (isset($slot['source_day'])) $lesson['source_day']=$slot['source_day'];
         $lesson['media_mode'] = $test ? 'standard' : cl_class_media_mode($cfg, $class);
         if ($repeatOf !== null) $lesson['repeat_of'] = $repeatOf;
         if ($test) {
@@ -652,7 +707,7 @@ function cl_reconcile(ClassroomStore $s, array $cfg, ?array $class, array $lesso
     $test = cl_is_friday_test($lesson);
     $valid = $class !== null && $class['year'] === $lesson['year'] && !cl_lesson_expired($cfg, $lesson, $now);
     // A virtual grade/general bell has no timetable row to revalidate against; its class is its slot.
-    if ($valid && !$test && ($class['kind'] ?? '') === '') $valid = cl_matches_slot($lesson, cl_get_slot($s->db, $class, $lesson['slot'], $now));
+    if ($valid && !$test && ($class['kind'] ?? '') === '') $valid = cl_matches_slot($lesson, cl_session_slot($s->db, $class, $lesson['slot'], $now, !empty($lesson['source_day'])));
     $closingNow = false;
     if (!$valid) {
         $closingNow = $lesson['phase'] !== 'closing';

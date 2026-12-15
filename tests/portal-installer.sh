@@ -38,12 +38,12 @@ bash "$work/server/portal/mock.sh"
 echo 'PASS login route and idempotent patch'
 # Exercise the real upgrade inventory against the preceding package, without services.
 mkdir "$work/installed" "$work/backups"
-tar xzf artifacts/baci-portal-0.5.14-rc1.tar.gz -C "$work/installed"
+tar xzf artifacts/baci-portal-0.5.15-rc1.tar.gz -C "$work/installed"
 sed -e '/^systemctl start/,$d' -e '/^\[\[ \$EUID/d' -e '/^exec 9>/d' -e '/^flock /d' \
   -e "s@/opt/baci-portal@$work/installed@g" -e "s@/etc/baci/@$work/backups/@g" -e 's/php -l /true /g' \
   "$work/server/portal/room-update.sh" > "$work/server/portal/patch-test.sh"
 bash "$work/server/portal/patch-test.sh"
 bash "$work/server/portal/patch-test.sh"
-for file in "$work/installed/server/portal/static-515/"*.gz; do gzip -dc "$file" | cmp - "${file%.gz}"; done
+for file in "$work/installed/server/portal/static-516/"*.gz; do gzip -dc "$file" | cmp - "${file%.gz}"; done
 for file in server/portal/{public/index.php,bootstrap.php,cli.php,groups.php,dashboard.php,public/portal.css} school-addon/upload/online-classroom/{api.php,index.php,recording.php,recordings-view.php,school.php,room-view.php,lesson.php,book-import.php,assets/classroom.js}; do cmp "$work/$file" "$work/installed/$file"; done
-echo 'PASS 0.5.14 room upgrade, repeated application and precompressed resources'
+echo 'PASS 0.5.15 room upgrade, repeated application and precompressed resources'
