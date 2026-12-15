@@ -123,6 +123,8 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
+	dirty       map[*Session]struct{}
+	next        time.Time
 	page        Page
 	pages       map[Page][]Stroke
 	strokes     int
@@ -147,7 +149,7 @@ func newRoom(key Key, deadline time.Time, dir string) (*Room, error) {
 		return nil, ErrInvalid
 	}
 	r := &Room{key: key, deadline: deadline, inbox: make(chan func(*state)), done: make(chan struct{})}
-	st := &state{r: r, people: make(map[string]*Session)}
+	st := &state{r: r, next: deadline, people: make(map[string]*Session)}
 	if err := st.load(dir); err != nil {
 		st.log.close()
 		return nil, err
@@ -172,7 +174,8 @@ func (r *Room) Done() <-chan struct{} { return r.done }
 func (r *Room) run(st *state) {
 	defer close(r.done)
 	defer st.log.close()
-	timer := time.NewTimer(time.Until(r.deadline))
+	armed := r.deadline
+	timer := time.NewTimer(time.Until(armed))
 	defer timer.Stop()
 	for !st.ended {
 		var op func(*state)
@@ -183,24 +186,25 @@ func (r *Room) run(st *state) {
 		st.now = time.Now()
 		if !st.now.Before(r.deadline) {
 			st.end()
-		} else {
+		} else if !st.now.Before(st.next) {
+			st.next = r.deadline
 			for _, s := range st.people {
 				if !st.now.Before(s.until) {
 					st.remove(s, ErrDenied)
 					st.emit(Event{Kind: Left, Member: s.member})
+				} else if s.until.Before(st.next) {
+					st.next = s.until
 				}
 			}
 		}
 		if op != nil {
 			op(st)
 		}
-		next := r.deadline
-		for _, s := range st.people {
-			if s.until.Before(next) {
-				next = s.until
-			}
+		st.flushMedia()
+		if !armed.Equal(st.next) {
+			armed = st.next
+			timer.Reset(time.Until(armed))
 		}
-		timer.Reset(time.Until(next))
 	}
 }
 func (r *Room) do(fn func(*state) error) error {
@@ -213,32 +217,7 @@ func (r *Room) do(fn func(*state) error) error {
 			reply <- ErrClosed
 		} else {
 			err := fn(st)
-			if !st.ended && strings.HasPrefix(st.r.key.Lesson, "pion:") {
-				for _, p := range st.people {
-					online := false
-					var sources Rights
-					for _, l := range p.links {
-						if l.connected {
-							online = true
-							if l.upstream == nil {
-								sources |= l.source
-							}
-						}
-					}
-					if sources != p.member.Sources {
-						p.member.Sources = sources
-						st.emit(Event{Kind: SourcesChanged, Member: p.member})
-					}
-					if online != p.online {
-						p.online = online
-						kind := MediaDown
-						if online {
-							kind = MediaUp
-						}
-						st.emit(Event{Kind: kind, Member: p.member})
-					}
-				}
-			}
+			st.flushMedia()
 			if st.writeFailed {
 				err = ErrClosed
 			}
@@ -247,6 +226,46 @@ func (r *Room) do(fn func(*state) error) error {
 	}:
 	}
 	return <-reply
+}
+
+// Only transport transitions and detachments invalidate the media projection.
+func (st *state) markMedia(p *Session) {
+	if st.dirty == nil {
+		st.dirty = make(map[*Session]struct{})
+	}
+	st.dirty[p] = struct{}{}
+}
+func (st *state) flushMedia() {
+	for !st.ended && len(st.dirty) > 0 {
+		for p := range st.dirty {
+			delete(st.dirty, p)
+			if st.people[p.member.User] != p {
+				continue
+			}
+			online := false
+			var sources Rights
+			for _, l := range p.links {
+				if l.connected {
+					online = true
+					if l.upstream == nil {
+						sources |= l.source
+					}
+				}
+			}
+			if sources != p.member.Sources {
+				p.member.Sources = sources
+				st.emit(Event{Kind: SourcesChanged, Member: p.member})
+			}
+			if online != p.online {
+				p.online = online
+				kind := MediaDown
+				if online {
+					kind = MediaUp
+				}
+				st.emit(Event{Kind: kind, Member: p.member})
+			}
+		}
+	}
 }
 func (st *state) remove(s *Session, why error) {
 	for _, l := range s.links {
@@ -341,6 +360,9 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 			return ErrClosed
 		}
 		st.people[a.User] = s
+		if s.until.Before(st.next) {
+			st.next = s.until
+		}
 		snap = Snapshot{Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		for _, p := range st.people {
 			snap.People = append(snap.People, p.member)

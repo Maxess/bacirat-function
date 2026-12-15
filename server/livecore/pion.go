@@ -48,6 +48,9 @@ func (st *state) detach(l *link) {
 			if v == l || v.upstream == l {
 				v.stop()
 				delete(p.links, id)
+				if v.connected {
+					st.markMedia(p)
+				}
 			}
 		}
 	}
@@ -162,7 +165,11 @@ func (s *Session) offer(c command) (string, error) {
 			if s.links[c.ID] != l {
 				return nil
 			}
-			l.connected = v == webrtc.PeerConnectionStateConnected
+			connected := v == webrtc.PeerConnectionStateConnected
+			if connected != l.connected {
+				l.connected = connected
+				st.markMedia(s)
+			}
 			return nil
 		})
 		if v == webrtc.PeerConnectionStateFailed {

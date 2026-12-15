@@ -136,8 +136,16 @@ func TestConcurrent(t *testing.T) {
 		}
 	}
 }
-func BenchmarkRoom31(b *testing.B) {
-	r := host(b)
+func BenchmarkRoom31(b *testing.B) { benchPost(b, host(b)) }
+func BenchmarkPion31(b *testing.B) {
+	r, err := New(Key{"pion:bench", "epoch"}, time.Now().Add(time.Hour))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(r.Stop)
+	benchPost(b, r)
+}
+func benchPost(b *testing.B, r *Room) {
 	t, _ := join(b, r, "staff", "teacher", true)
 	people := []*Session{t}
 	for i := 0; i < 30; i++ {

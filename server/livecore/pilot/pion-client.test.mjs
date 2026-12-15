@@ -15,3 +15,17 @@ test('weak mode keeps both audio paths, resumes and rebinds without old remote S
  const next=Object.assign(new EventTarget(),{readyState:1});media.rebind(next,{},[peer]);await settle();assert.equal(live.size,4);
  media.rebind(next,{},[{...peer,SID:'new'}]);await settle();assert.equal(live.size,0);media.close();
 });
+
+import {PionRoom} from './pion-client.mjs';
+test('leaving cancels pending admission without opening a socket',async()=>{
+ const room=new PionRoom('student',()=>{});
+ let finish,signal;
+ room.connect(s=>{signal=s;return new Promise(ok=>finish=ok)},'wss://example.invalid/live/ws');
+ room.close();finish({ticket:'stale'});await settle();
+ assert.ok(signal.aborted);assert.equal(room.ws,undefined);assert.equal(room.recovery,null);
+});
+test('permanent admission denial does not start a retry loop',async()=>{
+ const room=new PionRoom('student',()=>{});
+ room.connect(async()=>null,'wss://example.invalid/live/ws');await settle();
+ assert.equal(room.recovery,null);
+});

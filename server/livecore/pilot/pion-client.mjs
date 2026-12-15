@@ -82,7 +82,7 @@ export class ClassroomMedia {
     // Browser-local RTC counters only. No HTTP or signalling traffic.
     monitor() {
         clearInterval(this.monitorTimer);
-        let good=0,busy=false;
+        let good=0,busy=false,unmeasured=0;
         const previous=new WeakMap();
         const sample=async()=>{
             if (busy) return;
@@ -107,7 +107,15 @@ export class ClassroomMedia {
                         }
                     });
                 }
-                if(!measured) return;
+                // Video-only viewers lose all stats when video is paused.
+                // Allow a bounded retry instead of staying suspended forever.
+                if(!measured) {
+                    if(this.weak && this.socket.readyState===1 && ++unmeasured>=6){
+                        unmeasured=0;this.setConstrained(false);
+                    }
+                    return;
+                }
+                unmeasured=0;
                 if(bad){good=0;this.setConstrained(true);}
                 else if(++good>=5) this.setConstrained(false);
             } catch { good=0; } finally {busy=false;}
@@ -117,7 +125,9 @@ export class ClassroomMedia {
     setConstrained(weak) {
         if (this.weak===weak) return;
         this.weak=weak;
-        for (const w of this.intents) {
+        const existing=[...this.intents];
+        this.onQuality?.(weak);
+        for (const w of existing) {
             if (!['camera','screen'].includes(w.source)) continue;
             if (w.member) w.start();
             else if (w.live) this.limit(w.live.pc,w.source).catch(()=>{});
@@ -213,6 +223,13 @@ export class PionRoom {
             if (packet.ID || packet.error) return;
             if (packet.Snapshot) {
                 const s=packet.Snapshot;
+                const key=JSON.stringify([s.Room.Lesson,s.Room.Epoch]);
+                if ((this.key && this.key!==key)||!s.People?.some(p=>p.User===this.identity)) return this.close();
+                this.key=key;
+                if (this.recovery) {
+                    clearTimeout(this.recovery.deadline);
+                    this.recovery.tries=0;
+                }
                 this.seq=s.Seq;
                 this.people=new Map(s.People.map(m=>[m.User,m]));
                 this.clearReceivers();
@@ -220,6 +237,9 @@ export class PionRoom {
                 if (this.media) this.media.rebind(this.ws,cfg,s.People);
                 else {
                     this.media=new ClassroomMedia(this.ws,cfg);
+                    this.media.onQuality=()=>{
+                        for (const user of this.people.keys()) this.sync(user);
+                    };
                     this.media.monitor();
                 }
                 for (const m of s.People) this.sync(m.User);
@@ -238,6 +258,47 @@ export class PionRoom {
             if (e.Kind===7) this.close();
         };
     }
+    // The portal supplies a fresh, single-use ticket per attempt. A callback
+    // returning null explicitly ends admission. Only one attempt can own a socket.
+    connect(issue, url=`wss://${location.host}/live/ws`) {
+        if (this.recovery || this.ws) throw Error('room already bound');
+        const r=this.recovery={tries:0};
+        const current=()=>this.recovery===r;
+        const retry=()=>{
+            if (!current()) return;
+            clearTimeout(r.deadline);
+            clearTimeout(r.timer);
+            const delay=Math.min(15000,500*2**Math.min(r.tries++,5));
+            r.timer=setTimeout(attempt,delay+Math.random()*300);
+        };
+        const attempt=async()=>{
+            if (!current()) return;
+            let ws;
+            const controller=r.controller=new AbortController();
+            r.deadline=setTimeout(()=>controller.abort(),12000);
+            try {
+                const auth=await issue(controller.signal);
+                clearTimeout(r.deadline);
+                if (!current()) return;
+                if (controller.signal.aborted) return retry();
+                if (auth===null) return this.close();
+                if (!auth?.ticket) return retry();
+                ws=new WebSocket(url);
+                this.bind(ws);
+                r.deadline=setTimeout(()=>ws.close(),12000);
+                ws.onopen=()=>{
+                    if (!current()||this.ws!==ws) return ws.close();
+                    ws.send(JSON.stringify({ticket:auth.ticket,ChatWire:1}));
+                };
+                ws.onclose=()=>{if (this.ws===ws) retry();};
+            } catch (err) {
+                if (ws) ws.close();
+                if (err?.permanent) this.close();
+                else retry();
+            }
+        };
+        attempt();
+    }
     bind(ws) {
         this.ws?.removeEventListener('message',this.receive);
         this.ws?.removeEventListener('close',this.clearReceivers);
@@ -253,7 +314,7 @@ export class PionRoom {
     sync(user) {
         if (user===this.identity || !this.media) return;
         const m=this.people.get(user),mask=m?.Sources||0;
-        const low=this.small.has(user)&&!!(mask&32);
+        const low=(this.small.has(user)||this.media.weak)&&!!(mask&32);
         for(const [name,bit] of [['mic',1],['screenAudio',16],['screen',4],['camera',2],['cameraLow',32]]) {
             const key=JSON.stringify([user,name]);
             const old=this.receivers.get(key);
@@ -271,6 +332,11 @@ export class PionRoom {
         }
     }
     close() {
+        const r=this.recovery;
+        this.recovery=null;
+        if (r) {
+            clearTimeout(r.timer);clearTimeout(r.deadline);r.controller?.abort();
+        }
         this.ws?.removeEventListener('message',this.receive);
         this.ws?.removeEventListener('close',this.clearReceivers);
         this.clearReceivers();
