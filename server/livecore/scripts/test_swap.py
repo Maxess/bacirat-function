@@ -15,6 +15,8 @@ class Swap(unittest.TestCase):
             (new/'overlay/app').write_text('update')
             with self.assertRaises(ValueError): prepare(base,old,new,False)
             (base/'app').write_text('original')
+            prepare(base,old,new,False,check=True)
+            self.assertFalse((root/"live.pion-swap").exists())
             prepare(base,old,new,False)
             swap(base);self.assertEqual((base/'app').read_text(),'update')
             swap(base);self.assertEqual((base/'app').read_text(),'original')

@@ -23,6 +23,12 @@ reload(){
   systemctl restart school-classroom-https.service
   systemctl reload php8.3-fpm
 }
+disable_network(){
+  [[ -f $state/network ]] || return 0
+  rm -f /etc/systemd/system/baci-live.service.d/80-pion-test.conf /etc/baci/pion-network.json
+  systemctl daemon-reload
+  systemctl restart baci-live.service
+}
 disable_movies(){
   [[ -f $state/movies ]] || return 0
   systemctl disable --now baci-movies.timer
@@ -35,6 +41,7 @@ if [[ ${1:-} == --rollback ]]; then
   [[ -f $state/active && -f $base/server/portal/live-adapter.php ]]
   if systemctl is-active --quiet baci-movies.service; then exit 1; fi
   disable_movies
+  disable_network
   swap
   cp -p "$state/portal.caddy" "$route"
   rm -f /etc/baci/{live-pilot-class,pion-lab.json}
@@ -59,6 +66,7 @@ cleanup(){
   rc=$?; set +e
   if ((rc && configured)); then
     disable_movies
+    disable_network
     if ((changed)); then swap || echo 'RESTORE TREE FAILED' >&2; fi
     cp -p "$state/portal.caddy" "$route"
     rm -f /etc/baci/{live-pilot-class,pion-lab.json}
@@ -99,7 +107,40 @@ UNIT
   systemctl is-active --quiet baci-live.service
   sed -i 's/"movies":false/"movies":true/' /etc/baci/pion-lab.json
   systemctl enable --now baci-movies.timer
+else
+  drop=/etc/systemd/system/baci-live.service.d/80-pion-test.conf
+  [[ ! -e $drop && ! -L $drop && ! -e /etc/baci/pion-network.json && ! -L /etc/baci/pion-network.json ]]
+  touch "$state/network"
+  install -d -m755 /etc/systemd/system/baci-live.service.d
+  printf '%s\n' '{"Network":{"SharedUDP":18969}}' >/etc/baci/pion-network.json
+  chown baci-live:www-data /etc/baci/pion-network.json
+  cat >"$drop" <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/local/libexec/baci-live -origin ${PORTAL_ORIGIN} -journal /var/lib/baci-live -pion-config /etc/baci/pion-network.json
+UNIT
+  systemctl daemon-reload
+  systemctl restart baci-live.service
+  for i in {1..50}; do [[ -S /run/baci-live/control.sock ]] && break; sleep .1; done
+  [[ -S /run/baci-live/control.sock ]]
+  systemctl is-active --quiet baci-live.service
 fi
 check; reload
+domain=$(awk 'NR==1{print $1}' "$route")
+curl -fsS --noproxy '*' --retry 3 --retry-connrefused --max-time 10 --resolve "$domain:443:127.0.0.1" "https://$domain/?app=room&route=asset&name=assets/pion-room.js" | cmp -s - "$base/school-addon/upload/online-classroom/assets/pion-room.js"
+echo 'PION: HTTPS ASSET OK'
+python3 -I - "$domain" <<'PY'
+import base64, hashlib, http.client, os, socket, ssl, sys
+host=sys.argv[1]
+key=base64.b64encode(os.urandom(16)).decode()
+with socket.create_connection(('127.0.0.1',443),timeout=8) as raw:
+    with ssl.create_default_context().wrap_socket(raw,server_hostname=host) as ws:
+        ws.sendall(f'GET /live/ws HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n'.encode())
+        response=http.client.HTTPResponse(ws);response.begin()
+        accept=base64.b64encode(hashlib.sha1((key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+        if response.status!=101 or response.getheader('Sec-WebSocket-Accept')!=accept:
+            raise SystemExit('PION: WSS probe failed')
+print('PION: WSS OK')
+PY
 touch "$state/active"; configured=0
 echo 'PION: selected classes active'

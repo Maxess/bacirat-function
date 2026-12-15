@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 
-def prepare(base, baseline, package, lint=True):
+def prepare(base, baseline, package, lint=True, check=False):
     candidate = base.with_name(base.name+'.pion-swap')
     if candidate.exists() or candidate.is_symlink():
         raise ValueError('Existing rollback tree')
@@ -35,7 +35,8 @@ def prepare(base, baseline, package, lint=True):
                 shutil.copyfile(src,dst);dst.chmod(0o644)
                 if lint and src.suffix=='.php':
                     subprocess.run(['php','-l',str(dst)],check=True,stdout=subprocess.DEVNULL)
-        dest.rename(candidate)
+        if not check:
+            dest.rename(candidate)
 
 
 def swap(base):
@@ -49,9 +50,9 @@ def swap(base):
 
 if __name__=='__main__':
     base=Path('/opt/baci-portal')
-    if sys.argv[1]=='prepare':
+    if sys.argv[1] in ('prepare','check'):
         os.umask(0o022)
-        prepare(base,Path(sys.argv[2]),Path(sys.argv[3]))
+        prepare(base,Path(sys.argv[2]),Path(sys.argv[3]),check=sys.argv[1]=='check')
     elif sys.argv[1]=='swap':
         swap(base)
     else:
