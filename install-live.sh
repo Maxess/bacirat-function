@@ -10,11 +10,12 @@ envfile=/etc/baci/live-pilot.env
 marker=/etc/baci/live-staged
 sock=/run/baci-live/control.sock
 legacy=14cec5ef23b452b33d850246b8e774c238bde8c739702257fbbcf4bdaf51cad3
-previous=8f12a88f7fc3c644d28718f0e9399a6487443d6a8f4c999531003597d35ca680
-previous_rev=8150f626b52ddb315de7016317b494acdb5fda10
-sha=ceb19a6109aca0d24da9252ebc283dd58b82a81ee6d02f4531f1951b94c20713
+legacy2=8f12a88f7fc3c644d28718f0e9399a6487443d6a8f4c999531003597d35ca680
+previous=ceb19a6109aca0d24da9252ebc283dd58b82a81ee6d02f4531f1951b94c20713
+previous_rev=e788c0346bd226e04899bfd63695b6454658f3ce
+sha=97e7a395d8661cb64a87f87d36a00c082ba7c2cc3f30b242986ecfe9fbf9a496
 latest=$sha
-rev=e788c0346bd226e04899bfd63695b6454658f3ce
+rev=ca785d1cb8ddd930ab65759ff8107f923366e909
 if [[ ${1:-} == --rollback ]]; then
   [[ $# == 1 && -f $marker && $(cat "$marker") == "$latest" ]] || exit 2
   sha=$previous; rev=$previous_rev; shift
@@ -48,7 +49,7 @@ echo $config["site_origin"];')
 [[ $origin =~ ^https://[A-Za-z0-9.-]+$ && $origin == https://$(awk 'NR==1{print $1}' /etc/baci/portal.caddy) ]] || { echo 'LIVE: ORIGIN'; exit 1; }
 if [[ -f $marker ]]; then
   installed=$(cat "$marker")
-  [[ $installed == "$latest" || $installed == "$previous" || $installed == "$legacy" ]] || exit 1
+  [[ $installed == "$latest" || $installed == "$previous" || $installed == "$legacy" || $installed == "$legacy2" ]] || exit 1
   if [[ ${1:-} == --remove ]]; then
     systemctl disable --now baci-live.service
     rm -f "$unit" "$bin" "$envfile" "$marker"
