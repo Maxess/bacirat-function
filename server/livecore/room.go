@@ -53,18 +53,20 @@ type Member struct {
 }
 type Point struct{ X, Y uint16 }
 type Stroke struct {
+	Ink    uint8 `json:",omitempty"`
 	User   string
 	Points []Point
 }
 type Message struct{ User, Text string }
 type Snapshot struct {
-	Page   Page
-	Pages  []PageInk
-	Room   Key
-	Seq    uint64
-	People []Member
-	Chat   []Message
-	Board  []Stroke
+	Teaching bool `json:",omitempty"`
+	Page     Page
+	Pages    []PageInk
+	Room     Key
+	Seq      uint64
+	People   []Member
+	Chat     []Message
+	Board    []Stroke
 }
 type PageInk struct {
 	Page  Page
@@ -85,29 +87,34 @@ const (
 	MediaDown
 	PageChanged
 	SourcesChanged
+	Teaching
+	Undo
 )
 
 type Event struct {
-	Page   *Page `json:",omitempty"`
-	Seq    uint64
-	Kind   Kind
-	Member Member
-	Text   string
-	Points []Point
-	At     time.Time
+	Enabled bool  `json:",omitempty"`
+	Ink     uint8 `json:",omitempty"`
+	Page    *Page `json:",omitempty"`
+	Seq     uint64
+	Kind    Kind
+	Member  Member
+	Text    string
+	Points  []Point
+	At      time.Time
 }
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
-	online  bool
-	network *pionNetwork
-	capture *Capture
-	links   map[string]*link
-	room    *Room
-	events  chan Event
-	member  Member
-	until   time.Time
-	reason  error
+	watching bool
+	online   bool
+	network  *pionNetwork
+	capture  *Capture
+	links    map[string]*link
+	room     *Room
+	events   chan Event
+	member   Member
+	until    time.Time
+	reason   error
 }
 
 func (s *Session) Events() <-chan Event { return s.events }
@@ -123,6 +130,7 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
+	teaching    bool
 	dirty       map[*Session]struct{}
 	next        time.Time
 	page        Page
@@ -242,7 +250,7 @@ func (st *state) flushMedia() {
 			if st.people[p.member.User] != p {
 				continue
 			}
-			online := false
+			online := st.teaching && p.watching
 			var sources Rights
 			for _, l := range p.links {
 				if l.connected {
@@ -272,6 +280,12 @@ func (st *state) remove(s *Session, why error) {
 		st.detach(l)
 	}
 	delete(st.people, s.member.User)
+	if s.member.Staff && st.teaching {
+		st.teaching = false
+		for _, p := range st.people {
+			st.markMedia(p)
+		}
+	}
 	s.reason = why
 	close(s.events)
 }
@@ -367,19 +381,19 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		if s.until.Before(st.next) {
 			st.next = s.until
 		}
-		snap = Snapshot{Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap = Snapshot{Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		for _, p := range st.people {
 			snap.People = append(snap.People, p.member)
 		}
 		for page, lines := range st.pages {
 			ink := PageInk{Page: page}
 			for _, line := range lines {
-				ink.Board = append(ink.Board, Stroke{line.User, append([]Point(nil), line.Points...)})
+				ink.Board = append(ink.Board, Stroke{line.Ink, line.User, append([]Point(nil), line.Points...)})
 			}
 			snap.Pages = append(snap.Pages, ink)
 		}
 		for _, line := range st.board {
-			snap.Board = append(snap.Board, Stroke{line.User, append([]Point(nil), line.Points...)})
+			snap.Board = append(snap.Board, Stroke{line.Ink, line.User, append([]Point(nil), line.Points...)})
 		}
 		return nil
 	})
@@ -436,21 +450,25 @@ func (s *Session) Post(text string) error {
 		return nil
 	})
 }
-func (s *Session) Draw(points []Point) error {
+func (s *Session) Draw(points []Point) error { return s.ink(points, 0, nil) }
+func (s *Session) ink(points []Point, ink uint8, page *Page) error {
+	if ink > 5 {
+		return ErrInvalid
+	}
 	if len(points) == 0 || len(points) > MaxPoints {
 		return ErrInvalid
 	}
 	return s.apply(func(st *state) error {
-		if s.member.Rights&Write == 0 {
+		if s.member.Rights&Write == 0 || page != nil && *page != st.page {
 			return ErrDenied
 		}
 		if st.strokes >= MaxStrokes {
 			return ErrFull
 		}
-		line := Stroke{s.member.User, append([]Point(nil), points...)}
+		line := Stroke{ink, s.member.User, append([]Point(nil), points...)}
 		st.strokes++
 		st.board = append(st.board, line)
-		st.emit(Event{Kind: Drawn, Member: s.member, Points: line.Points})
+		st.emit(Event{Kind: Drawn, Ink: ink, Member: s.member, Points: line.Points})
 		return nil
 	})
 }

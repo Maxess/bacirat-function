@@ -147,6 +147,8 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	Enabled             bool
+	Ink                 uint8
 	Page                Page
 	ID, SDP             string
 	Op, User, SID, Text string
@@ -175,7 +177,14 @@ func (g *Gateway) execute(s *Session, c command) error {
 	case "page":
 		return s.Show(c.Page)
 	case "draw":
-		return s.Draw(c.Points)
+		if strings.HasPrefix(s.room.key.Lesson, "pion:bell-") {
+			return s.ink(c.Points, c.Ink, &c.Page)
+		}
+		return s.ink(c.Points, c.Ink, nil)
+	case "undo":
+		return s.undo()
+	case "teach", "watch":
+		return s.boardMode(c.Op == "teach", c.Enabled)
 	case "clear":
 		return s.Clear()
 	case "grant":

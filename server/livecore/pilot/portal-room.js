@@ -71,32 +71,76 @@ function chat(user,text){
 }
 const canvas=el('board-ink'),ctx=canvas.getContext('2d');canvas.width=1280;canvas.height=800;
 const bar=root.querySelector('.board-toolbar'),label=document.createElement('span');bar.replaceChildren(label);
-function flip(n){if(n>=0&&n<=4096)send({Op:'page',Page:{Book:n?'notes':'',Number:n}});}
-if(staff)bar.append(button('قبلی',()=>flip(page-1)),button('بعدی',()=>flip(page+1)),button('پاک‌کردن',()=>send({Op:'clear'})));
-function stroke(line){
-    ctx.strokeStyle='#168e85';ctx.lineWidth=4;ctx.lineCap='round';ctx.beginPath();
-    for(const p of line)ctx.lineTo(p.X*1280/65535,p.Y*800/65535);ctx.stroke();
+let book='',ink=0,pdfTask,rendering,serial=0,teaching=false;
+const pageKey=(b,n)=>`${b}:${n}`;
+const currentPage=()=>({Book:book,Number:page});
+const paper=el('board-paper');paper.width=canvas.width;paper.height=canvas.height;
+el('board-scroll').dataset.ink='yes';
+async function loadPDF(){
+    if(!pdfTask) pdfTask=(async()=>{
+        const response=await fetch(root.dataset.api,{method:'POST',headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
+            body:JSON.stringify({action:'pion-document',class:Number(root.dataset.class),epoch}),signal:AbortSignal.timeout(30000)});
+        if(!response.ok||!response.headers.get('content-type')?.startsWith('application/pdf'))throw Error('unavailable');
+        const url=p=>new URL(p,document.baseURI).href;
+        const pdf=await import(url(root.dataset.pdf));pdf.GlobalWorkerOptions.workerSrc=url(root.dataset.pdfWorker);
+        const prefix=url(root.dataset.pdfData);
+        return pdf.getDocument({data:new Uint8Array(await response.arrayBuffer()),cMapUrl:prefix+'cmaps/',cMapPacked:true,
+            standardFontDataUrl:prefix+'standard_fonts/',wasmUrl:prefix+'wasm/',iccUrl:prefix+'iccs/',useWorkerFetch:true,
+            enableXfa:false,isEvalSupported:false,maxImageSize:24000000,canvasMaxAreaInBytes:24000000}).promise;
+    })().catch(e=>{pdfTask=null;throw e;});
+    return pdfTask;
+}
+async function background(){
+    const turn=++serial;rendering?.cancel();el('board-stage').classList.remove('has-document');
+    if(book!=='official')return;
+    try{
+        const pdf=await loadPDF();if(turn!==serial)return;
+        const p=await pdf.getPage(page);if(turn!==serial)return;
+        const size=p.getViewport({scale:1});const scale=Math.min(1280/size.width,800/size.height);
+        const viewport=p.getViewport({scale,offsetX:(1280-size.width*scale)/2,offsetY:(800-size.height*scale)/2});
+        rendering=p.render({canvasContext:paper.getContext('2d'),viewport});await rendering.promise;
+        if(turn===serial)el('board-stage').classList.add('has-document');
+    }catch{if(turn===serial)info('کتاب محلی این درس در دسترس نیست.');}
+}
+async function flip(n,b=book){
+    if(b==='official'){
+        try{const pdf=await loadPDF();if(n<1||n>pdf.numPages)return;}catch{info('کتاب این درس در حافظهٔ محلی نیست.');return;}
+    }else b=n?'notes':'';
+    if(n>=0&&n<=4096)send({Op:'page',Page:{Book:b,Number:n}});
+}
+const teach=button('تدریس روی تخته',()=>send({Op:'teach',Enabled:!teaching}));
+function boardState(on){teaching=!!on;teach.textContent=teaching?'پایان تدریس تخته':'تدریس روی تخته';teach.setAttribute('aria-pressed',String(teaching));}
+if(staff)bar.append(button('قبلی',()=>flip(page-1)),button('بعدی',()=>flip(page+1)),button('پاک‌کردن',()=>send({Op:'clear'})),
+    button('بازگشت قلم',()=>send({Op:'undo'})),button('کتاب درس',()=>flip(1,'official')),button('تخته',()=>flip(0,'')),teach);
+const colors=['#168e85','#2272dc','#db3b52','#25283a','#f5be21','#ffffff'];
+const pens=document.createElement('select');pens.setAttribute('aria-label','نوع قلم');
+['سبز','آبی','قرمز','مشکی','برجسته‌ساز','پاک‌کن'].forEach((name,i)=>pens.add(new Option(name,i)));
+pens.onchange=()=>ink=Number(pens.value);bar.append(pens);
+function stroke(line,style=0){
+    ctx.save();ctx.strokeStyle=colors[style];ctx.lineWidth=style===5?30:style===4?18:4;ctx.lineCap='round';
+    if(style===5)ctx.globalCompositeOperation='destination-out';if(style===4)ctx.globalAlpha=0.3;
+    ctx.beginPath();for(const p of line)ctx.lineTo(p.X*1280/65535,p.Y*800/65535);ctx.stroke();ctx.restore();
 }
 function paint(){
-    label.textContent='تخته • '+(page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1280,800);
-    for(const line of pages.get(page)||[])stroke(line.Points);
+    label.textContent=(book==='official'?'کتاب • ':'تخته • ')+(book==='official'?page:page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1280,800);
+    for(const line of pages.get(pageKey(book,page))||[])stroke(line.Points,line.Ink);
 }
 function draw(e){
     const r=canvas.getBoundingClientRect(),unit=n=>Math.round(65535*Math.max(0,Math.min(n,1)));
     points.push({X:unit((e.clientX-r.left)/r.width),Y:unit((e.clientY-r.top)/r.height)});
-    if(points.length>1)stroke(points.slice(-2));
-    if(points.length===96){send({Op:'draw',Points:points});points=points.slice(-1);}
+    if(points.length>1)stroke(points.slice(-2),ink);
+    if(points.length===96){send({Op:'draw',Points:points,Ink:ink,Page:currentPage()});points=points.slice(-1);}
 }
 canvas.onpointerdown=e=>{if(ready&&rights&8){canvas.setPointerCapture(e.pointerId);points=[];draw(e);}};
 canvas.onpointermove=e=>{if(points.length&&canvas.hasPointerCapture(e.pointerId))draw(e);};
-canvas.onpointerup=()=>{if(points.length>1)send({Op:'draw',Points:points});points=[];};
+canvas.onpointerup=()=>{if(points.length>1)send({Op:'draw',Points:points,Ink:ink,Page:currentPage()});points=[];};
 canvas.onpointercancel=()=>{points=[];paint();};
 function event({Snapshot:s,Event:e}){
     if(s){
         ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
-        info(scheduled?'کلاس آزمایشی • گزارش محلی بر اساس اتصال رسانه':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
-        pages.clear();for(const p of s.Pages||[])pages.set(p.Page.Number,p.Board||[]);
-        page=s.Page.Number;pages.set(page,s.Board||[]);points=[];paint();
+        info(scheduled?'کلاس آزمایشی • گزارش محلی بر اساس اتصال رسانه یا مشاهدهٔ تخته در زمان تدریس':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
+        pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
+        boardState(s.Teaching);book=s.Page.Book;page=s.Page.Number;pages.set(pageKey(book,page),s.Board||[]);points=[];paint();background();watch();
         el('chat-log').replaceChildren();el('chat-empty').hidden=true;
         for(const m of s.Chat||[])chat(m.User,m.Text);
         if(el('audio-only').checked)for(const user of room.people.keys())room.view(user,false);
@@ -104,13 +148,19 @@ function event({Snapshot:s,Event:e}){
         return;
     }
     if([1,2,3].includes(e.Kind))roster();
+    if(e.Kind===2&&e.Member.Staff)boardState(false);
     if(e.Kind===1&&el('audio-only').checked)room.view(e.Member.User,false);
     if(e.Kind===4){chat(e.Member.User,e.Text);if(e.Member.User===identity&&el('chat-text').value===e.Text)el('chat-text').value='';}
-    if(e.Kind===5){if(!pages.has(page))pages.set(page,[]);pages.get(page).push(e);stroke(e.Points);}
-    if(e.Kind===6){pages.delete(page);paint();}
-    if(e.Kind===11){page=e.Page.Number;points=[];paint();}
+    const key=pageKey(book,page);
+    if(e.Kind===5){if(!pages.has(key))pages.set(key,[]);pages.get(key).push(e);if(e.Member.User!==identity)stroke(e.Points,e.Ink);}
+    if(e.Kind===6){pages.delete(key);paint();}
+    if(e.Kind===11){book=e.Page.Book;page=e.Page.Number;points=[];paint();background();}
+    if(e.Kind===13)boardState(e.Enabled);
+    if(e.Kind===14){pages.get(key)?.pop();paint();}
     if(e.Kind===7)finish('کلاس پایان یافت.');
 }
+function watch(){if(scheduled)send({Op:'watch',Enabled:!document.hidden&&canvas.isConnected});}
+document.addEventListener('visibilitychange',watch);
 const room=new PionRoom(identity,display,event);
 function finish(text){closed=true;ready=false;for(const name of local.keys())stop(name);room.close();info(text);}
 for(const [name,id,bit] of controls)el(id).onclick=()=>toggle(name,id,bit);
@@ -175,10 +225,14 @@ async function enter(slot){
     el('join').hidden=false;
 }
 if(scheduled){
+    if(staff)bar.lastElementChild.before(button('دعوت مهمان',async()=>{
+        try{const data=await request('pion-invite',{epoch});prompt('لینک یک‌بارمصرف مهمان، معتبر تا پنج دقیقه',new URL(data.invite,location.href).href);}
+        catch{info('دعوت ساخته نشد.');}
+    }));
     el('join').textContent='ورود به زنگ فعال';el('join').onclick=()=>enter();
     if(staff){
         const select=el('slot');
-        for(const opt of [...select.options])if(opt.value&&!/^[1-9][0-9]*$/.test(opt.value))opt.remove();
+        for(const opt of [...select.options])if(opt.value&&!/^(?:[1-9][0-9]*|virtual|repeat-[a-f0-9]{32})$/.test(opt.value))opt.remove();
         select.onchange=()=>el('open').disabled=!select.value;
         el('open').onclick=()=>enter(select.value);
     }

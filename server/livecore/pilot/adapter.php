@@ -96,16 +96,23 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
     $id=(string)$class['id'];
     $staff=cl_is_staff($actor);
     $action=$body['action'] ?? '';
-    if (!in_array($action,['pion-open','pion-ticket','pion-close'],true) || $actor['role']==='guest'
+    if (!in_array($action,['pion-open','pion-ticket','pion-close','pion-invite'],true)
         || !cl_access_class($s->db,$class,$actor) || cl_active($s,$class['id'])) {
         throw new ClassroomError(403,'امکان ورود به این اتاق وجود ندارد.');
     }
     $current=$s->get('pion_active',$id);
     if ($current && $current['end']<=$now) {pionQueue($s,$current);$current=null;}
     if ($current && $current['year']!==$class['year']) throw new ClassroomError(403,'سال تحصیلی تغییر کرده است.');
+    if ($actor['role']==='guest' && (!$current || $action!=='pion-ticket' || ($actor['pion_epoch']??null)!==$current['epoch'])) throw new ClassroomError(403,'دسترسی مهمان پایان یافته است.');
     $requested=$body['epoch'] ?? null;
     if ($requested!==null && (!$current || $requested!==$current['epoch'])) {
         throw new ClassroomError(410,'این زنگ دیگر فعال نیست.');
+    }
+    if ($action==='pion-invite') {
+        if (!$staff || !$requested || $current['host']!==$actor['identity']) throw new ClassroomError(403,'فقط برگزارکننده مجاز است.');
+        $token=bin2hex(random_bytes(24));$current['invite']=hash('sha256',$token);$current['invite_until']=$now+300;
+        $s->put('pion_active',$id,$current);
+        return ['invite'=>cl_href(['class'=>$class['id'],'pion_invite'=>$token])];
     }
     if ($action==='pion-close') {
         if (!$current || !$staff || $requested===null || $current['host']!==$actor['identity']) {
@@ -121,17 +128,38 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
     $new=false;
     if ($action==='pion-open') {
         if (!$staff) throw new ClassroomError(403,'شروع فقط برای دبیر یا مسئول مجاز است.');
-        $slotId=cl_id($body['slot'] ?? null);
-        if ($current && $current['slot']!==$slotId) throw new ClassroomError(409,'زنگ دیگری باز است.');
+        $choice=$body['slot']??null;
+        $virtual=($class['kind']??'')!=='';
+        $repeat=is_string($choice)&&preg_match('/^repeat-([0-9a-f]{32})$/D',$choice,$match) ? $match[1] : null;
+        $original=$repeat ? $s->get('lesson',$repeat) : null;
+        $date=cl_day($now)->format('Y-m-d');
+        if ($repeat && (!$original || $original['date']!==$date || $original['class_id']!==$class['id'] || $original['year']!==$class['year'])) {
+            throw new ClassroomError(403,'مرجع بازبرگزاری معتبر نیست.');
+        }
+        $slotId=$virtual?0:cl_id($repeat?$original['slot']:$choice);
+        if ($current && ($current['slot']!==$slotId || ($current['repeat_of']??null)!==$repeat)) throw new ClassroomError(409,'زنگ دیگری باز است.');
         if (!$current) {
-            $slot=$slotId ? cl_session_slot($s->db,$class,$slotId,$now,!empty($cfg['weekly_bells'])) : null;
-            if (!$slot || !cl_assigned($actor,$slot['teacher'])) throw new ClassroomError(403,'زنگ انتخابی برای شما مجاز نیست.');
-            $date=cl_day($now)->format('Y-m-d');
+            if ($virtual) {
+                if ($choice!=='virtual') throw new ClassroomError(403,'نوع کلاس معتبر نیست.');
+                $slot=['teacher'=>0,'teacher_name'=>$actor['name'],'period'=>'زنگ کلاس',
+                    'subject'=>$class['kind']==='general'?'کلاس کلی':'کلاس پایه‌ای'];
+            } else {
+                $slot=$slotId ? cl_session_slot($s->db,$class,$slotId,$now,!empty($cfg['weekly_bells'])) : null;
+                if (!$slot || !cl_assigned($actor,$slot['teacher'])) throw new ClassroomError(403,'زنگ انتخابی برای شما مجاز نیست.');
+            }
             $key=cl_scheduled_id($class,$slot,$date);
-            if ($s->get('lesson',$key) || $s->get('pion_bell',$key)) throw new ClassroomError(410,'این زنگ قبلاً برگزار شده است.');
             $hours=$cfg['bell_hours'] ?? [];
-            $end=min(cl_tehran_midnight($now),$now+min(CL_MAX_LESSON_SECONDS,10800));
-            if ($hours) {
+            $end=min(cl_tehran_midnight($now),$now+CL_MAX_LESSON_SECONDS);
+            if ($repeat) {
+                if ($key!==$repeat || !cl_repeatable($cfg,$original,$slot,$now)) throw new ClassroomError(403,'بازبرگزاری مجاز نیست.');
+                $key=bin2hex(random_bytes(16));
+                $w=cl_bell_window($hours,$slot['period'],$now);
+                if ($w) $end=min($end,$now+$w['end']-$w['start']);
+            } elseif ($virtual) {
+                $key=bin2hex(random_bytes(16));
+            } elseif ($s->get('lesson',$key) || $s->get('pion_bell',$key)) {
+                throw new ClassroomError(410,'این زنگ قبلاً برگزار شده است.');
+            } elseif ($hours) {
                 $w=cl_bell_open_check($hours,$slot['period'],$now,cl_grace_minutes($cfg));
                 if (!$w || $now<$w['start'] || $now>=$w['open_end']) throw new ClassroomError(403,'اکنون زمان شروع این زنگ نیست.');
                 $end=min($end,$now<$w['end'] ? $w['end'] : $w['open_end']);
@@ -141,6 +169,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
                 'class_name'=>$class['name'],'date'=>$date,'teacher_name'=>$slot['teacher_name'],
                 'attendance_min_minutes'=>cl_attendance_minimum($cfg),'roster'=>cl_roster($s->db,$class),
                 'class'=>$class['id'],'start'=>$now,'end'=>$end,'key'=>$key];
+            if ($repeat) $current['repeat_of']=$repeat;
             $new=true;
         }
     }
@@ -203,9 +232,9 @@ function pionImport(ClassroomStore $s,array $bell,callable $control): bool
         if ($start) {
             $row=['id'=>$id,'class_id'=>$bell['class'],'created'=>$bell['start'],'phase'=>'finished',
                 'started'=>$start,'ended'=>$end,'active_seconds'=>$active,'first_seen'=>$first,'seconds'=>$seconds,
-                'pion_recovered'=>($report['Recovered']??false)===true,'pion_epoch'=>$bell['epoch']]+array_intersect_key($bell,array_flip(['slot','teacher','teacher_name','date',
+                'pion_recovered'=>($report['Recovered']??false)===true,'pion_epoch'=>$bell['epoch']]+array_intersect_key($bell,array_flip(['repeat_of','slot','teacher','teacher_name','date',
                     'class_name','year','subject','period','roster','attendance_min_minutes']));
-            $entry=array_intersect_key($row,array_flip(['id','class_id','class_name','year','date','period','subject',
+            $entry=array_intersect_key($row,array_flip(['id','repeat_of','class_id','class_name','year','date','period','subject',
                 'teacher_name','active_seconds','started','ended']));
             $key=sprintf('%012d:%s',$row['created'],$id);
             $s->put('lesson',$id,$row);
@@ -241,4 +270,37 @@ function pionSweep(ClassroomStore $s,array $cfg): void
         if (microtime(true)>=$until) break;
     }
     if ($next!==$cursor) $s->put('pion_meta','cursor',['after'=>$next]);
+}
+
+// A separate, single-use invitation, scoped to one generation. No guest
+// permissions in the dashboard or any other room/API.
+function pionGuestEntry(ClassroomStore $s,array $cfg,int $class,string $token): array
+{
+    if (!preg_match('/^[a-f0-9]{48}$/D',$token) || empty(pionLab($class)['schedule'])) throw new ClassroomError(403,'دعوت معتبر نیست.');
+    return cl_class_lock($s,$cfg,$class,static function()use($s,$class,$token){
+        $bell=$s->get('pion_active',(string)$class);
+        if (!$bell || $bell['end']<=time() || ($bell['invite_until']??0)<=time() || !hash_equals($bell['invite']??'',hash('sha256',$token))) {
+            throw new ClassroomError(403,'دعوت منقضی شده است.');
+        }
+        unset($bell['invite'],$bell['invite_until']);
+        $bell['guest_seq']=($bell['guest_seq']??0)+1;
+        if ($bell['guest_seq']>100) throw new ClassroomError(403,'سقف دعوت تکمیل است.');
+        $s->put('pion_active',(string)$class,$bell);
+        return ['identity'=>'guest-'.$bell['guest_seq'],'class'=>$class,'epoch'=>$bell['epoch'],'until'=>$bell['end']];
+    });
+}
+
+// Authenticated same-origin POST only. No URL, filename or edition from the client.
+function pionBook(ClassroomStore $s,array $class,array $actor,array $body): never
+{
+    $bell=$s->get('pion_active',(string)$class['id']);
+    if (!$bell || $bell['end']<=time() || $bell['epoch']!==($body['epoch']??null) || $bell['year']!==$class['year']
+        || $actor['role']==='guest' || !cl_access_class($s->db,$class,$actor)
+        || (cl_is_staff($actor) && $actor['identity']!==$bell['host'])) throw new ClassroomError(403,'دسترسی به کتاب مجاز نیست.');
+    $book=cl_book_for_slot($s,$class,$bell['subject']);
+    if (!isset($book['edition'])) throw new ClassroomError(404,'برای درس کتاب محلی تعیین نشده است.');
+    $path=cl_portal_book_path($book['edition']);
+    if (is_link($path) || !is_file($path) || filesize($path)>CL_BOOK_LIMIT) throw new ClassroomError(404,'نسخهٔ محلی در دسترس نیست.');
+    header('Content-Type: application/pdf');header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');
+    readfile($path);exit;
 }

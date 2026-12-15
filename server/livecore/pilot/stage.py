@@ -32,7 +32,7 @@ patch(lesson,'    $prior = $s->scheduledLessons(array_unique($ids));', '''    $p
     $scheduledPilot = function_exists('pionLab') && !empty(pionLab($class['id'])['schedule']);
     $pilotPrior = $scheduledPilot ? $s->scheduledLessons(array_unique($ids),true) : [];''')
 patch(lesson,'        $previous = $prior[$base] ?? null;', '''        $previous = $prior[$base] ?? null;
-        if ($scheduledPilot && ($previous || isset($pilotPrior[$base]))) continue;''')
+        if ($scheduledPilot && (!$previous && isset($pilotPrior[$base]))) continue;''')
 patch(lesson,'function cl_observe(array $lesson, array $observed, array $staff, int $at, int $now): array',
       'function cl_observe(array $lesson, array $observed, array $staff, int $at, int $now, bool $useCore=false): array')
 patch(lesson,'cl_observe($lesson, $observed, $staff, $now, $now);',
@@ -85,8 +85,36 @@ patch(room/'room-view.php','<section data-pilot=', '''<section data-scheduled="<
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
 patch(room/'reports.php', '        <section class="card report-summary">', '''        <section class="card report-summary">
             <?php if (isset($r['pion_epoch'])): ?>
-            <p role="note">گزارش آزمایشی حضور رسانه‌ای؛ مشاهدهٔ تخته بدون رسانه در زمان حضور منظور نمی‌شود.</p>
+            <p role="note">گزارش آزمایشی بر اساس اتصال رسانه یا مشاهدهٔ تخته هنگام تدریس؛ این زمان اثبات توجه نیست.</p>
             <?php if (!empty($r['pion_recovered'])): ?>
             <p role="alert">گزارش پس از وقفه بازیابی شده است. زمان فقط تا آخرین رویداد معتبر محاسبه شده؛ پیش از ثبت غیبت بررسی کنید.</p>
             <?php endif; endif; ?>''')
+patch(portal/'public/index.php','// The classroom API performs its own year, account and CSRF checks.', '''// Guest sessions are admitted only to the Pion room and its ticket endpoint.
+if (($_GET['app']??'')==='room' && isset($_GET['pion_invite'])) {
+    try {cl_session_identity($_SESSION);http_response_code(403);exit('لینک را در پنجرهٔ خصوصی باز کنید.');}
+    catch (ClassroomError $error) {if ($error->status!==401) {http_response_code(403);exit;}}
+    try {
+        $guest=pionGuestEntry($s,$config,cl_id($_GET['class']??null),(string)$_GET['pion_invite']);
+        if (!session_regenerate_id(true)) throw new RuntimeException();
+        $_SESSION=['version'=>$snapshot['version'],'csrf'=>bin2hex(random_bytes(32)),'cl_guest'=>$guest,'until'=>$guest['until']];
+        header('Referrer-Policy: no-referrer');header('Location: /?app=room&class='.$guest['class'],true,303);exit;
+    } catch(Throwable $e){http_response_code(403);exit('دعوت نامعتبر یا منقضی شده است.');}
+}
+if (isset($_SESSION['cl_guest']['epoch']) && ($_GET['app']??'')==='room') {
+    $guest=$_SESSION['cl_guest'];
+    if (empty(pionLab($guest['class'])['schedule'])) {http_response_code(403);exit;}
+    if ($route==='api') {require $room.'/api.php';exit;}
+    if ($route==='' && cl_id($_GET['class']??0)===$guest['class'] && !isset($_GET['view'],$_GET['guest']) && count($_GET)===2 && $_SERVER['REQUEST_METHOD']==='GET') {require $room.'/index.php';exit;}
+    http_response_code(403);exit;
+}
+// The classroom API performs its own year, account and CSRF checks.''')
+patch(room/'api.php',"    if ($action === 'book-import')", """    if (isset($session['cl_guest']['epoch'])) throw new ClassroomError(403,'درخواست مهمان مجاز نیست.');
+    if ($action === 'book-import')""")
+patch(room/'api.php',"        if (($lab['schedule'] ?? false)===true)","""        if (isset($session['cl_guest']['epoch'])) {
+            if ($action!=='pion-ticket' || $class['id']!==$session['cl_guest']['class'] || empty($lab['schedule'])) throw new ClassroomError(403,'دعوت معتبر نیست.');
+            $actor['pion_epoch']=$session['cl_guest']['epoch'];
+        }
+        if ($action==='pion-document' && !empty($lab['schedule'])) pionBook($s,$class,$actor,$body);
+        if (($lab['schedule'] ?? false)===true)""")
+patch(portal/"prepare-assets.sh", "for file in classroom.css", "for file in pion-room.js classroom.css")
 for path,text in changes.items():path.write_text(text)

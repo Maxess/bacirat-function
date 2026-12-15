@@ -98,3 +98,41 @@ func TestSharedUDPValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBoardSupervision(t *testing.T) {
+	c := Core{}
+	defer c.Stop()
+	r, err := c.Open(Key{"pion:bell-demo", "epoch"}, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := join(t, r, "teacher", "T", true)
+	b, _ := join(t, r, "student", "P", false)
+	check := func(want bool) {
+		t.Helper()
+		if err := b.apply(func(st *state) error {
+			if b.online != want {
+				return ErrInvalid
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(want, err)
+		}
+	}
+	if b.boardMode(true, true) != ErrDenied || b.boardMode(false, true) != nil {
+		t.Fatal("watch")
+	}
+	check(false)
+	a.boardMode(false, true)
+	a.boardMode(true, true)
+	check(true)
+	b.boardMode(false, false)
+	check(false)
+	b.boardMode(false, true)
+	check(true)
+	if a.ink([]Point{{1, 2}}, 4, &Page{}) != nil || b.undo() != ErrDenied || a.undo() != nil {
+		t.Fatal("ink")
+	}
+	a.Leave()
+	check(false)
+}

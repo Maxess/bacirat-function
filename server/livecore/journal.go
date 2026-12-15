@@ -73,7 +73,14 @@ func (st *state) load(dir string) error {
 				return ErrFull
 			}
 			st.strokes++
-			st.board = append(st.board, Stroke{e.Member.User, e.Points})
+			st.board = append(st.board, Stroke{e.Ink, e.Member.User, e.Points})
+		case Teaching: // must be re-enabled after restart
+		case Undo:
+			if len(st.board) == 0 {
+				return ErrInvalid
+			}
+			st.board = st.board[:len(st.board)-1]
+			st.strokes--
 		case PageChanged:
 			if e.Page == nil || st.switchPage(*e.Page) != nil {
 				return ErrInvalid

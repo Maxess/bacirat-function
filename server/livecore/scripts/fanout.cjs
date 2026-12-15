@@ -59,7 +59,7 @@ module.exports=async function fanout(page,issue,service,count,seconds){
         const current=await read();
         current.forEach((p,j)=>{
             const prev=last[j];
-            if(p.ids.length!==2||p.ids.join()!==prev.ids.join()||p.playback<=prev.playback||p.audio<=prev.audio||p.frames<=prev.frames)throw Error(`stalled or replaced subscriber ${j} at ${i}s: ${JSON.stringify([prev,p])}`);
+            if(p.ids.length!==(process.env.GALENE_PROTOCOL?1:2)||p.ids.join()!==prev.ids.join()||p.playback<=prev.playback||p.audio<=prev.audio||p.frames<=prev.frames)throw Error(`stalled or replaced subscriber ${j} at ${i}s: ${JSON.stringify([prev,p])}`);
         });
         last=current;
     }
