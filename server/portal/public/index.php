@@ -138,7 +138,7 @@ if ($admin && $post) {
         catch (Throwable $e) { $error='همگام‌سازی ناموفق بود. اطلاعات قبلی حفظ شد.'; }
     }
     if (isset($_POST['capacity'])) {
-        $s->put('portal','settings',['weekly_bells'=>isset($_POST['weeklyBells']),'manual_bells'=>isset($_POST['manualBells']),'camera_share'=>isset($_POST['webcam']),'max_participants'=>max(4,min(220,(int)$_POST['capacity'])),
+        $s->put('portal','settings',['repeat_bells'=>isset($_POST['repeatBells']),'weekly_bells'=>isset($_POST['weeklyBells']),'manual_bells'=>isset($_POST['manualBells']),'camera_share'=>isset($_POST['webcam']),'max_participants'=>max(4,min(220,(int)$_POST['capacity'])),
             'attendance_min_minutes'=>cl_attendance_minimum($_POST)]); home();
     }
     if (preg_match('/^(student|teacher)-[1-9][0-9]*$/D',$_POST['toggle'] ?? '')) {

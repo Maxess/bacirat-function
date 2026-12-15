@@ -21,6 +21,19 @@ final class ClassroomStore
         return $row;
     }
 
+    // Timetable reads do not need participant pulses or one query per bell.
+    public function scheduledLessons(array $ids): array
+    {
+        if (!$ids) return [];
+        $marks = implode(',', array_fill(0, count($ids), '?'));
+        $rows = cl_query($this->db, "SELECT item,payload FROM `$this->table` WHERE bucket='lesson' AND item IN ($marks)", array_values($ids));
+        $lessons = [];
+        while ($row = $rows->fetch(PDO::FETCH_ASSOC)) {
+            $lessons[$row['item']] = json_decode($row['payload'], true, 32, JSON_THROW_ON_ERROR);
+        }
+        return $lessons;
+    }
+
     public function put(string $bucket, string $id, array $value): void
     {
         // The lesson keeps its pulses in per-actor rows: a class of pupils then touches only

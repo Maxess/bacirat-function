@@ -17,6 +17,14 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior516=(
+  [$src/lesson.php]=842b66ba46c51747ffb9b1aedbb0cb409a3b68cc58d59f43c0085127ef50d6bd
+  [$src/store.php]=141705138bff73043f7d0c8c9ab4b33ad7bb6d11fbb80ac3837608fc25719d93
+  [$src/api.php]=bb6293ecb601f0c71a4e0389e9ec6ae25be60d53c2b9058724945a14c9c48675
+  [server/portal/dashboard.php]=f6bda5fef8bd8872cb9ffe2da6d2e1f464325284bfca5b8e501b95c69dc5b2f8
+  [server/portal/bootstrap.php]=88099d0984819ae9d00d5de14aa4003d53a2a7a50ba17f587dfbbce596040da7
+  [server/portal/public/index.php]=f86178d562f78acaf050f7ff7fbcd7c8b1b0fe89b8fb4ea0fc0ff43f12a542c0
+)
 declare -A prior515=(
   [$src/lesson.php]=f44406594e34b0d05a226b62efb8deb73f01d57e6622eb2cce0934f14e30f54b
   [$src/assets/classroom.js]=406bb39e927f738602f5dd3d3a9483f4982316c5dcdeecfcbcdf7131cdf59423
@@ -42,6 +50,7 @@ declare -A latest=(
   [server/portal/public/index.php]=aafd4a35b8959a28e2b1aee908bdfb07a58311ddd3ca61642d8b9dac8698d401
 )
 declare -A pins=(
+  [$src/store.php]=${prior516[$src/store.php]}
   [$src/school.php]=${latest[$src/school.php]}
   [$src/recording.php]=${latest[$src/recording.php]}
   [$src/recordings-view.php]=${latest[$src/recordings-view.php]}
@@ -63,7 +72,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -81,7 +90,7 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-516"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-517"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"

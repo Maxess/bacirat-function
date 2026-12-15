@@ -324,16 +324,18 @@ function cl_staff_schedule(ClassroomStore $s, array $cfg, array $class, array $a
     $slots = !empty($GLOBALS['MTAG_PLUGIN_CONTEXT']['portal'])
         ? cl_portal_slots($s->db,$class,$now,!empty($cfg['weekly_bells']),$reason)
         : cl_slots_for_date($s->db,$class,$now);
-    foreach ($slots as $slot) {
-        if (!cl_assigned($actor,$slot['teacher'])) continue;
+    $slots = array_filter($slots, static fn($slot) => cl_assigned($actor,$slot['teacher']));
+    $ids = array_map(static fn($slot) => cl_scheduled_id($class,$slot,$date), $slots);
+    $prior = $s->scheduledLessons(array_unique($ids));
+    foreach ($slots as $key=>$slot) {
         $label = $slot['period'] . ' · ' . $slot['subject'];
         if (isset($slot['source_day'])) $label = $slot['source_day'] . ' · ' . $label;
         if ($slot['shared']) {
             $teacher = cl_school_account($s->db, 'teacher', $slot['teacher'], $class['year']);
             $label .= ' · ' . ($teacher['room_name'] ?? 'دبیر') . ' · تک‌زنگ';
         }
-        $base = cl_scheduled_id($class, $slot, $date);
-        $previous = $s->get('lesson', $base);
+        $base = $ids[$key];
+        $previous = $prior[$base] ?? null;
         if (($previous['phase'] ?? null) === 'finished') {
             $reason = 'زنگ‌های مجاز امروز قبلاً پایان یافته‌اند.';
             if (cl_repeatable($cfg, $previous, $slot, $now)) {

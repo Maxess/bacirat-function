@@ -101,3 +101,13 @@ checkPortal(cl_rec_link($s,$class)===null);
 $rows=cl_schedule_rows($db)->fetchAll(PDO::FETCH_ASSOC);
 checkPortal(cl_slots_for_date($db,$class,$now,$rows)===cl_slots_for_date($db,$class,$now));
 echo "PASS portal group registration, encryption, mapping, unlink and batched timetable\n";
+$s->delete('active');
+$s->put('lesson',$lesson['id'],array_replace($lesson,['phase'=>'finished','started'=>$now,'ended'=>$now+60]));
+$repeatCfg=$cfg+['repeat_bells'=>true];
+$choice=CL_REPEAT_PREFIX.$lesson['id'];
+foreach ([$admin,$teacher] as $staff) {
+    checkPortal(in_array($choice,array_column(cl_staff_schedule($s,$repeatCfg,$class,$staff,$now+90)['choices'],'id'),true));
+}
+$again=cl_open_lesson($s,$ctx,$repeatCfg,$class,$teacher,['slot'=>$choice],$now+90,$rpc);
+checkPortal($again['id']!==$lesson['id'] && $again['repeat_of']===$lesson['id'] && $s->get('lesson',$lesson['id'])['phase']==='finished');
+echo "PASS portal repeat preserves original session\n";

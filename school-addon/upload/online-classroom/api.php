@@ -26,11 +26,23 @@ cl_json_reply(static function (): array {
     $actor = cl_request_actor($s, $session, $year, $class['id']);
     if ($action === 'book-import') return cl_book_import($s,$cfg,$class,$actor,$body);
     $rpc = static fn(string $method, string $room, array $data): array => cl_rpc($cfg, $room, $method, $data);
+    $idle = static function (bool $ready) use ($s, $cfg, $class, $actor): array {
+        $now = time();
+        $result = ['phase'=>'idle', 'ready'=>$ready];
+        if (cl_is_staff($actor)) $result['schedule'] = cl_staff_schedule($s, $cfg, $class, $actor, $now);
+        elseif (cl_friday_window($cfg, $now)['students'] ?? false) $result['practiceAvailable'] = true;
+        return $result;
+    };
+    // Idle status is advisory only. Open/ticket still recheck access and state under lock.
+    if ($action === 'status' && !empty($context['portal']) && !$s->get('active',(string)$class['id'])
+        && cl_access_class($s->db,$class,$actor,cl_friday_window($cfg,time()) !== null)) {
+        return $idle(true);
+    }
     // One media sample may be fetched before the class lock: the critical section every status
     // poll shares then never waits on SFU latency. Only status consumes the snapshot; board-sync
     // would just stall the sampling cadence and ticket keeps the inline fallback.
     $presence = $action === 'status' ? cl_prime_presence($s, $class, $rpc, time(), $cfg) : null;
-    return cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload, $presence) {
+    return cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload, $presence, $idle) {
         $now = time();
         $lesson = cl_active($s, $class['id']);
         $expiredTest = $lesson && cl_is_friday_test($lesson) && cl_lesson_expired($cfg, $lesson, $now);
@@ -48,13 +60,6 @@ cl_json_reply(static function (): array {
             if ($action !== 'open') throw new ClassroomError(409, 'مهلت این جلسهٔ آزمایشی پایان یافته است.');
         }
         if ($action === 'status') {
-            $idle = static function (bool $ready) use ($s, $cfg, $class, $actor): array {
-                $now = time();
-                $result = ['phase'=>'idle', 'ready'=>$ready];
-                if (cl_is_staff($actor)) $result['schedule'] = cl_staff_schedule($s, $cfg, $class, $actor, $now);
-                elseif (cl_friday_window($cfg, $now)['students'] ?? false) $result['practiceAvailable'] = true;
-                return $result;
-            };
             if (!$lesson) return $idle(true);
             $isTest = cl_is_friday_test($lesson);
             $allowedRole = $lesson['year'] === $class['year'] && cl_can_lesson($lesson, $actor);

@@ -151,6 +151,7 @@ def plugin_entries(pdf_archive):
     with ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.44.zip') as previous:
         files['core.php'] = previous.read('core.php')
         files['school.php'] = previous.read('school.php')
+        files['store.php'] = previous.read('store.php')
     for name in ('index.php','job.php','bridge.php','exchange.php'):
         files[name] = (ROOT / 'school-addon/bridge' / name).read_bytes()
     for name in ('data.php','transport.php'):
