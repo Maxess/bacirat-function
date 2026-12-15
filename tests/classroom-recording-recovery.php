@@ -22,7 +22,7 @@ $db->exec("CREATE TABLE `$t` (bucket TEXT,item TEXT,payload TEXT,PRIMARY KEY(buc
 $s = new ClassroomStore($db, $t);
 $cfg = ['record_lessons'=>true,'recording_secret'=>str_repeat('a',48),'api_key'=>str_repeat('k',16),
     'api_secret'=>str_repeat('s',40),'room_prefix'=>'test-' . str_repeat('0',20)];
-$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['recording_bot'=>static fn(string $p) => ['revision'=>1,'token'=>'tok']];
+$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['recording_bot'=>static fn(string $p) => ['revision'=>1,'prefix'=>'https://example.invalid/']];
 $class = cl_classes($db,'1405/1406')[15];
 $other = cl_classes($db,'1405/1406')[16];
 $teacher = ['role'=>'teacher','id'=>7,'identity'=>'teacher-7','office'=>null];
@@ -77,7 +77,7 @@ refuse(400, fn()=>cl_rec_control($s,$cfg,$class,$teacher,['recording'=>'bad','op
 // 5) Stop the capture: what was recorded is kept, the bell is closed, and the film is queued.
 cl_rec_control($s,$cfg,$class,$teacher,['recording'=>$id,'op'=>'stop-capture'],$t0+20);
 $job = $s->get('recording',$id);
-must($job['state'] === 'queued' && isset($job['not_before']), 'stopping keeps what was captured and queues the film');
+must($job['state'] === 'queued' && $job['not_before'] === $t0+20, 'stopping keeps what was captured and queues the film');
 // The film stays discoverable while it is queued: the queue is how the recorder finds work
 // after a restart, and it is what the after-class render window scans.
 must(($s->get('record-pending',$id)['id'] ?? null) === $id, 'a queued film stays discoverable in the queue');

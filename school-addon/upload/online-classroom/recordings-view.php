@@ -4,6 +4,7 @@ declare(strict_types=1);
 // Entered from index.php only; Baci's active super-admin is the only mapping editor.
 $notice = $errorMessage = null;
 $configuration = [];
+$armed = null;
 $selected = null;
 $classes = [];
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -36,9 +37,9 @@ try {
         // a class it does not belong to.
         if (is_string($_POST['recOp'] ?? null)) {
             try {
-                cl_rec_control($s, $cfg, $selected, $admin, [
+                cl_class_lock($s,$cfg,$selected['id'],static fn()=>cl_rec_control($s, $cfg, $selected, $admin, [
                     'recording'=>$_POST['recording'] ?? null, 'op'=>$_POST['recOp'],
-                    'confirm'=>$_POST['confirm'] ?? null], time());
+                    'confirm'=>$_POST['confirm'] ?? null], time()));
             } catch (ClassroomError $error) {
                 // The only 409 a person can resolve from this page is the second confirmation.
                 if ($error->status !== 409 || ($_POST['confirm'] ?? null) === 'yes') throw $error;
@@ -64,7 +65,7 @@ try {
     if (($_GET['saved'] ?? null) === 'yes') $notice = 'گروه کلاس ذخیره شد.';
     if (is_string($_GET['done'] ?? null)) $notice = CL_REC_CONTROL_NOTICE[$_GET['done']] ?? 'عملیات انجام شد.';
     $armed = ($_GET['done'] ?? null) === 'confirm-film' || ($_GET['done'] ?? null) === 'confirm-send'
-        ? (cl_id($_GET['at'] ?? null) ?: null) : null;
+        ? (cl_rec_id($_GET['at'] ?? null) ? $_GET['at'] : null) : null;
 } catch (ClassroomError $error) {
     http_response_code($error->status);
     $errorMessage = $error->getMessage();
@@ -143,6 +144,10 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
         $jobs = array_filter(array_map(static fn($index) => $s->get('recording', $index['id']),
             $s->rows(cl_rec_history($selected), 12, str_repeat('9', 13), true)));
         $csrf = $configuration['csrf'];
+        $now = time();
+        $beat = $s->get('record-worker','heartbeat');
+        $ready = cl_rec_health($s,$cfg,$now);
+        $idle = cl_rec_offpeak($s,$cfg,$now);
         // One row per stage, so a film that stopped half way names the stage it stopped at instead
         // of a single "did not work" line, and offers only the actions that stage allows.
         $stage = static function (array $job) use ($labels): array {
@@ -205,7 +210,12 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
                     . (($job['friday'] ?? false) ? ' · ' . CL_FRIDAY_TITLE : '')) ?></span>
                 <p><?= cl_html($detail) ?></p>
                 <?php if ($job['total']): ?><p class="small">بخش‌های ارسال‌شده: <?= cl_persian_digits($job['sent'] . ' از ' . $job['total']) ?></p><?php endif; ?>
-                <?php if ($where === 'queued' && isset($job['not_before']) && !isset($job['rendered_at'])): ?>
+                <?php if ($where === 'render' && isset($job['not_before']) && !isset($job['rendered_at'])): ?>
+                    <?php if (!$ready): ?><p role="status">سرویس ضبط آماده نیست؛ درخواست در صف محفوظ است.</p>
+                    <?php elseif ($job['worker']!==$beat['worker']): ?><p role="alert">شناسهٔ سرویس ضبط تغییر کرده است؛ فایل روی ضبط‌کنندهٔ قبلی است.</p>
+                    <?php elseif (!$idle): ?><p role="status">برای حفظ کیفیت اتصال، ساخت پس از پایان کلاس‌های فعال آغاز می‌شود.</p>
+                    <?php elseif (($job['retry_at']??0)>$now): ?><p role="status">تلاش بعدی: <?=cl_tehran_clock($job['retry_at'])?></p>
+                    <?php elseif ($job['not_before']<=$now): ?><p role="status">آمادهٔ پردازش در صف ضبط؛ نیازی به کلیک دوباره نیست.</p><?php endif ?>
                     <p class="small">زودترین شروع ساخت: <?= cl_html(cl_display_day(cl_day($job['not_before'])->format('Y-m-d')) . '، ' . cl_tehran_clock($job['not_before'])) ?></p>
                 <?php endif; ?>
                 <?php if (isset($job['fault_at'])): ?>

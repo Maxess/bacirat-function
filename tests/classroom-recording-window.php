@@ -22,7 +22,7 @@ $s = new ClassroomStore($db, $tbl);
 $cfg = ['record_lessons'=>true,'recording_secret'=>str_repeat('a',48),'api_key'=>str_repeat('k',16),
     'api_secret'=>str_repeat('s',40),'room_prefix'=>'test-' . str_repeat('0',20),
     'recording_delay_minutes'=>180];  // <- the setting the user asked about
-$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['recording_bot'=>static fn(string $p) => ['revision'=>1,'token'=>'tok']];
+$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['recording_bot'=>static fn(string $p) => ['revision'=>1,'prefix'=>'https://example.invalid/']];
 $class = cl_classes($db,'1405/1406')[15];
 $other = cl_classes($db,'1405/1406')[16];
 $teacher = ['role'=>'teacher','id'=>7,'identity'=>'teacher-7','office'=>null];

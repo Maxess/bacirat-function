@@ -20,6 +20,14 @@ const CL_REC_FAULT_TRIES = 6;   // A render that keeps failing is not retried fo
 const CL_REC_BACKOFF_BASE = 20;
 const CL_REC_BACKOFF_CAP = 600;
 
+function cl_rec_parse_delay(mixed $input): ?int
+{
+    if (!is_string($input)) return null;
+    $value = strtr(trim($input), ['۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9',
+        '٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']);
+    return preg_match('/^[0-9]{1,3}$/D',$value) && (int)$value >= 1 && (int)$value <= 720 ? (int)$value : null;
+}
+
 function cl_rec_delay(array $cfg): int
 {
     $value = $cfg['recording_delay_minutes'] ?? null;
@@ -618,9 +626,10 @@ function cl_rec_work(ClassroomStore $s, string $worker, int $now, ?array $curren
 {
     if ($current && cl_rec_eligible($current, $now)) return $current;
     $work = null;
+    $rank = static fn($job) => [isset($job['manual_render']) ? 0 : 1, $job['manual_render'] ?? $job['closed_at'], $job['id']];
     foreach (cl_rec_pending($s) as $job) {
         if (($job['worker'] ?? null) === $worker && cl_rec_eligible($job, $now)
-            && ($work === null || [$job['closed_at'],$job['id']] < [$work['closed_at'],$work['id']])) $work = $job;
+            && ($work === null || $rank($job) < $rank($work))) $work = $job;
     }
     return $work;
 }
@@ -929,9 +938,11 @@ function cl_rec_command(ClassroomStore $s, array $cfg, array $job, int $now): ar
         } elseif (cl_rec_closed_caption($s, $job) === null || cl_rec_destination($s, $job) === null) {
             cl_rec_terminal($s, $job, 'discarded', 'destination');
             return ['command'=>'purge'] + array_replace($out, ['state'=>'discarded']);
-        } else return ['command'=>isset($job['rendered_at']) ? 'deliver' : 'render'] + $out;
+        } else return ['command'=>isset($job['rendered_at']) ? 'deliver' : 'render',
+            'retry_fault'=>isset($job['control_at']) || !empty($job['faults'])] + $out;
     }
-    return ['command'=>in_array($job['state'], ['delivered','discarded'], true) || in_array($job['reason'] ?? '', ['capture','space','size'], true) || $job['expires'] <= $now ? 'purge' : 'retain'] + $out;
+    // A failed render is retryable until retention ends. Purging its inputs defeats manual recovery.
+    return ['command'=>in_array($job['state'], ['delivered','discarded'], true) || $job['expires'] <= $now ? 'purge' : 'retain'] + $out;
 }
 
 /**
@@ -996,8 +1007,11 @@ function cl_rec_control(ClassroomStore $s, array $cfg, array $class, array $acto
         if (!in_array($state, ['queued','failed'], true) || isset($job['rendered_at'])) {
             throw new ClassroomError(409, 'ساخت فیلم فقط برای ضبط بسته‌شده و ساخته‌نشده ممکن است.');
         }
+        if (isset($job['cleaned'])) throw new ClassroomError(409, 'فایل خام این ضبط پاک شده است.');
+        if (!isset($job['closed_at'])) throw new ClassroomError(409, 'پایان ضبط هنوز ثبت نشده است.');
         $path['state'] = 'queued';
-        $path['not_before'] = $now;
+        $path['reason'] = null;
+        $path['manual_render'] = $path['not_before'] = $now;
         $path['expires'] = max((int)($job['expires'] ?? 0), $now + CL_REC_RETENTION);
         $s->put('recording', $id, $path);
         // The row alone is not work: the recorder discovers films through this index. Without it
@@ -1013,6 +1027,7 @@ function cl_rec_control(ClassroomStore $s, array $cfg, array $class, array $acto
             throw new ClassroomError(409, 'تلاش دوبارهٔ ارسال برای ضبطی که هنوز بسته نشده ممکن نیست.');
         }
         if (!isset($job['rendered_at'])) throw new ClassroomError(409, 'فیلم این ضبط هنوز ساخته نشده است.');
+        if (($job['flight']['until'] ?? 0) > $now) throw new ClassroomError(409,'ارسال در جریان است؛ منتظر نتیجه بمانید.');
         // A new attempt: the old flight is forgotten, since a manual retry is an explicit decision
         // that the previous outcome was not a successful send.
         unset($path['flight']);
@@ -1052,8 +1067,14 @@ function cl_rec_control(ClassroomStore $s, array $cfg, array $class, array $acto
         }
         // Keep the film discoverable while it is queued; only a capture that ended up discarded
         // leaves the queue at once.
-        if (($s->get('recording', $id)['state'] ?? null) === 'queued') $s->put('record-pending', $id, ['id'=>$id]);
-        else $s->delete('record-pending', $id);
+        $closed = $s->get('recording', $id);
+        if (($closed['state'] ?? null) !== 'queued') {
+            $s->delete('record-pending', $id);
+            throw new ClassroomError(409,'ضبط بسته شد اما فیلم قابل ساختی در صف قرار نگرفت.');
+        }
+        $s->put('recording',$id,array_replace($closed,['not_before'=>$now,'manual_render'=>$now,
+            'control_at'=>$now,'control_by'=>$actor['identity'],'retry_at'=>null]));
+        $s->put('record-pending', $id, ['id'=>$id]);
         return ['state'=>'queued', 'op'=>$op];
     }
     if ($op === 'drop-film') {

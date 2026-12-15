@@ -25,7 +25,7 @@ $s = new ClassroomStore($db, $tbl);
 $cfg = ['record_lessons'=>true,'recording_secret'=>str_repeat('a',48),'api_key'=>str_repeat('k',16),
     'api_secret'=>str_repeat('s',40),'room_prefix'=>'test-' . str_repeat('0',20),
     'recording_delay_minutes'=>720];   // the maximum the settings page allows
-$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['recording_bot'=>static fn(string $p) => ['revision'=>1,'token'=>'tok']];
+$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['recording_bot'=>static fn(string $p) => ['revision'=>1,'prefix'=>'https://example.invalid/']];
 $class = cl_classes($db,'1405/1406')[15];
 $teacher = ['role'=>'teacher','id'=>7,'identity'=>'teacher-7','office'=>null];
 $request = static fn(string $url, array $p) => str_ends_with($url,'/getMe')

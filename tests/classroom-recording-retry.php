@@ -27,7 +27,7 @@ $db->exec("CREATE TABLE `$tbl` (bucket TEXT,item TEXT,payload TEXT,PRIMARY KEY(b
 $s = new ClassroomStore($db, $tbl);
 $cfg = ['record_lessons'=>true,'recording_secret'=>str_repeat('a',48),'api_key'=>str_repeat('k',16),
     'api_secret'=>str_repeat('s',40),'room_prefix'=>'test-' . str_repeat('0',20),'recording_delay_minutes'=>180];
-$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['recording_bot'=>static fn(string $p) => ['revision'=>1,'token'=>'tok']];
+$GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['recording_bot'=>static fn(string $p) => ['revision'=>1,'prefix'=>'https://example.invalid/']];
 $class = cl_classes($db,'1405/1406')[15];
 $teacher = ['role'=>'teacher','id'=>7,'identity'=>'teacher-7','office'=>null];
 $admin = cl_school_user($db, ['admin_id'=>1], '1405/1406');
@@ -49,9 +49,13 @@ $s->put('recording', $id, ['id'=>$id,'class'=>15,'year'=>$class['year'],'teacher
 $s->put('lesson', $id, ['id'=>$id,'class_id'=>15,'phase'=>'finished','date'=>cl_day($close)->format('Y-m-d'),
     'class_name'=>$class['name'],'subject'=>'ریاضی','teacher'=>7,'room'=>$cfg['room_prefix'].'-v4-c15-'.str_repeat('b',24)]);
 
+must(cl_rec_command($s,$cfg,$s->get('recording',$id),$now)['command']==='retain','retain failed render inputs');
+foreach (['۱'=>1,'٧٢٠'=>720,'5'=>5] as $raw=>$minutes) must(cl_rec_parse_delay((string)$raw)===$minutes,'valid delay');
+foreach (['0','۷۲۱','',null,[], '1.5','-3','1e2'] as $raw) must(cl_rec_parse_delay($raw)===null,'invalid delay');
 // 1) The button "همین حالا بساز" must make the film discoverable by the recorder's plan.
 cl_rec_control($s,$cfg,$class,$teacher,['recording'=>$id,'op'=>'retry-render'],$now);
 $job = $s->get('recording',$id);
+must(cl_rec_command($s,$cfg,$job,$now)['retry_fault']===true,'authorize worker retry');
 must($job['state'] === 'queued' && $job['not_before'] === $now, 'retry-render queues the film immediately');
 must(($s->get('record-pending',$id)['id'] ?? null) === $id, 'retry-render returns the film to the queue index');
 $plan = cl_rec_worker($s,$cfg,['action'=>'plan','protocol'=>2,'worker'=>$workerId,'available'=>true,

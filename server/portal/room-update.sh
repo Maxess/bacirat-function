@@ -17,6 +17,13 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior518=(
+  [$src/recording.php]=bec74aa2946eaf8170cefb8245043f36df2d290bcc4e4b351df6997dbe4f66af
+  [$src/assets/classroom.js]=e657f0802cdc5302b89beaaa540bbf88bb786ddcf536a3249b1faba74dfff295
+  [$src/recordings-view.php]=9b21a5bc96e8cd50366c9070a392e33c9d627b27bf22179e02204208421e04a0
+  [server/portal/dashboard.php]=ad881767c73d92c1d3239dadea5fdf6681064a0b206924c84263de7a12f889fb
+  [server/portal/public/index.php]=f5a257e419119534591197a81a4d7d21239cdce19da8d629fc14729c8df78940
+)
 declare -A prior517=(
   [$src/media.php]=291cc5214259c1507a6e3ef8c2c252a764dfc82225895cad17ec85d47ef558c5
   [$src/assets/classroom.js]=6d414ee9ccf79b699ab474ac42e14044374ffa559aa047d97cf62137b5ddbdc9
@@ -82,7 +89,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -100,7 +107,7 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-518"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-519"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"
@@ -108,6 +115,13 @@ done
 bash server/portal/prepare-assets.sh /opt/baci-portal
 systemctl start school-classroom-sfu.service school-classroom-admission.service school-classroom-https.service php8.3-fpm
 systemctl reload php8.3-fpm
+if [[ -f /opt/school-classroom-recorder/releases/0.4.23/recording.py ]]; then
+  runuser -u www-data -- php -r '
+  require "/opt/baci-portal/server/portal/bootstrap.php";
+  if ($s->rows("active",1)) { fwrite(STDERR,"برای به‌روزرسانی ضبط، پس از پایان کلاس‌ها دوباره اجرا کنید.\n"); exit(1); }
+  foreach (cl_rec_pending($s) as $job) if (($job["flight"]["until"] ?? 0)>time()) { fwrite(STDERR,"ارسال فیلم در جریان است؛ بعداً دوباره اجرا کنید.\n"); exit(1); }'
+  python3 -IB server/portal/recorder-retry.py
+fi
 runuser -u www-data -- php -r '
 require "/opt/baci-portal/server/portal/bootstrap.php";
 $_SERVER["HTTPS"]="on";

@@ -36,6 +36,37 @@ class SchedulingTest(unittest.IsolatedAsyncioTestCase):
         atomic(path/'meta.json', {'created':int(time.time()),'expires':int(time.time())+3600})
         return path
 
+    async def test_portal_manual_render_consumes_only_an_authorized_stale_fault(self):
+        import runpy
+        transform = runpy.run_path(str(ROOT/'server/portal/recorder-retry.py'))['patch']
+        for build in ('', '-r3', '-r4'):
+            with ZipFile(ROOT/f'artifacts/baci-classroom-recorder-v0.4.23{build}.zip') as archive:
+                code = transform(archive.read('recording.py'))
+            self.assertEqual(transform(code),code)
+        namespace = {'__file__':str(SRC/'recording.py'), '__name__':'patched_recorder'}
+        exec(compile(code,'recording.py','exec'),namespace)
+        path = self.fixture(A)
+        marker = path/'.fault.json'
+        atomic(marker, {'reason':'capture'})
+        approved = False
+        def school(action,job,**fields):
+            if action=='poll': return {'command':'render' if approved else 'hold','retry_fault':approved}
+            self.fail(action)
+        runner = namespace['DeferredRunner'](school,self.root,None,None,None)
+        runner.pending = {A}
+        runner.permit, runner.until = A,time.monotonic()+10
+        async def render(*args):
+            self.assertFalse(marker.exists())
+            raise WorkRevoked()
+        with patch('recording.movie.render',side_effect=render) as movie:
+            await runner.finish(A)
+            self.assertTrue(marker.exists())
+            movie.assert_not_called()
+            approved = True
+            await runner.finish(A)
+            movie.assert_awaited_once()
+            self.assertFalse(marker.exists())
+
     async def test_three_captures_renew_while_the_previous_film_is_paused(self):
         captures, occupied, count = [], set(), 0
         active, pending, work = [], [D], D

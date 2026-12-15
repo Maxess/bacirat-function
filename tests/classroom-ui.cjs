@@ -1494,3 +1494,16 @@ test('screen sound is received only from the authorized presentation SID, even w
     f.srv.screen={identity:p.identity,sid:'PA_other'}; await f.status();
     assert.equal(pub.isDesired,false);
 });
+
+test('portal retains admitted transport across a burst of failed heartbeats',async()=>{
+    const f=fixture(false); f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; await f.advance(2500);
+    const room=f.room;
+    f.srv.fault=input=>input.action==='status'?503:0;
+    await f.advance(16000);
+    assert.equal(f.elements['live-panel'].hidden,true);
+    assert.equal(room.state,'connected');
+    f.srv.fault=null; await f.advance(20000);
+    assert.equal(f.room,room); assert.equal(f.elements['live-panel'].hidden,false);
+    assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
+});

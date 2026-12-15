@@ -187,6 +187,7 @@
     let wanted = true, autoStart = staff, optedIntoTest = false, opening = null;
     let state = {phase:'idle', ready:null}, chatCursor = 0, seconds = {}, admitted = false;
     let pollTimer, flow = 0, retryAt = 0, attempts = 0, dormant = false, retiring = null;
+    let statusLostAt = null;
     let statusFailures = 0, statusRetryAt = 0, siteIssue = null, entryStage = '', entryIssue = null;
     let lastOnline = -Infinity, entryDeviceCheck = 0;
     const offline = () => window.navigator?.onLine === false;
@@ -1276,7 +1277,11 @@
         }
         const running = state.phase === 'live' && state.joinable && !opening;
         if (attempts >= (running ? liveRetryLimit : startRetryLimit)) {
-            if (running) { dormant = true; retryAt = 0; }
+            if (running && portalRoom() && !offline()) {
+                // Keep retrying transient failures for a still-joinable lesson, without
+                // starting another bell or accumulating concurrent connections.
+                retryAt = since()+15000+Math.random()*10000;
+            } else if (running) { dormant = true; retryAt = 0; }
             else stopEntry(issue); // Do not make another generation of a failed bell indefinitely.
         } else {
             const delay = attempts >= startRetryLimit ? 26000 + Math.random()*6000
@@ -1489,6 +1494,7 @@
                 profilesRev:hasAccess() ? state.profilesRev : undefined, qualityRev:hasAccess() ? state.qualityRev : undefined});
             if (captured !== flow || stopped) return;
             const siteReturned = statusFailures > 0;
+            statusLostAt = null;
             statusFailures = statusRetryAt = 0;
             siteIssue = null;
             const prior = state;
@@ -1581,12 +1587,16 @@
             }
             // Fail closed on content and publishing, but don't send 'leave' or churn the
             // media SID on a single lost school response. Only a fresh status can readmit.
+            statusLostAt ??= since();
             statusFailures++;
             calmPolls = 0;
             statusRetryAt = performance.now() + Math.min(20000, 600 * 2 ** Math.min(6, statusFailures-1)) * (1+Math.random()*.45);
             if (offline()) siteIssue.text = 'مرورگر قطع شبکه را گزارش می‌کند و پاسخ پرتال نرسید.';
             suspendActivity();
-            if (active && !active.reconnecting && !awaitingConfirmation() && statusFailures >= 3) release(active);
+            // Keep a confirmed SDK connection through a burst of failed polls. Access
+            // remains suspended until a fresh authenticated status readmits this SID.
+            const stale = portalRoom() && active?.confirmed ? since()-statusLostAt >= readmitGrace : statusFailures >= 3;
+            if (active && !active.reconnecting && !awaitingConfirmation() && stale) release(active);
             if (opening && since() >= opening.until) {
                 stopEntry(entryIssue || confirmationFailure()); release(active,true);
             }
@@ -2069,7 +2079,7 @@
             if (recording?.confirm && recordClose) {
                 closeIntent = {lesson,test,recording:recording.id};
                 put(el('record-close-help'), recording.canSend
-                    ? `مقصد: ${recording.messenger} — ${recording.group}. ساخت فیلم زودتر از ${persian.format(recording.delayMinutes ?? 180)} دقیقه پس از پایان کلاس شروع نمی‌شود و ممکن است در صف بماند. «خیر» کلاس را بدون ساخت فیلم می‌بندد.`
+                    ? `مقصد: ${recording.messenger} — ${recording.group}. ساخت خودکار فیلم از ${persian.format(recording.delayMinutes ?? 180)} دقیقه پس از پایان کلاس مجاز است و ممکن است در صف بماند. «خیر» کلاس را بدون ساخت فیلم می‌بندد.`
                     : 'فقط دبیر همین زنگ یا مدیر مجاز می‌تواند ارسال فیلم را تأیید کند. با «خیر» کلاس بدون ارسال بسته می‌شود.');
                 el('record-close-yes').disabled = recording.canSend !== true;
                 setAccessMenu(false);
