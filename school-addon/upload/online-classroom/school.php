@@ -364,7 +364,14 @@ function cl_guest_login(ClassroomStore $s, array $cfg, int $classId, string $tok
 
 function cl_period_key(string $label): string
 {
-    return preg_match('/\A(?:زنگ)?0*([1-4])\z/u', cl_class_key($label), $parts) ? $parts[1] : '';
+    if (empty($GLOBALS['MTAG_PLUGIN_CONTEXT']['portal'])) {
+        return preg_match('/\A(?:زنگ)?0*([1-4])\z/u', cl_class_key($label), $parts) ? $parts[1] : '';
+    }
+    $key = preg_replace('/^(?:زنگ|ساعت)/u', '', cl_class_key($label));
+    $words = ['اول','دوم','سوم','چهارم','پنجم','ششم','هفتم','هشتم','نهم','دهم','یازدهم','دوازدهم'];
+    $index = array_search($key, $words, true);
+    if ($index !== false) return (string)($index + 1);
+    return preg_match('/\A0*([1-9]|1[0-2])\z/u', $key, $parts) ? $parts[1] : '';
 }
 
 /** The weekly timetable maps the numbered bell to a class; its hours come from the plugin. */

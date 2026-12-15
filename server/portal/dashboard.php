@@ -65,6 +65,7 @@ if ($actor['role']==='teacher' && !cl_assigned($actor,$slot['teacher'])) continu
 <h2 id="manage">مدیریت سرور</h2>
 <details><summary>تنظیمات کلاس</summary><form method="post"><?=$token?>
 <label class="remember"><input type="checkbox" name="webcam" <?=!empty($config['camera_share'])?'checked':''?>> امکان استفاده از وبکم با اجازهٔ دبیر</label>
+<label class="remember"><input type="checkbox" name="manualBells" <?=!empty($config['manual_bells'])?'checked':''?>> شروع دستی زنگ‌های امروز بدون محدودیت ساعت (فقط مدیر و دبیر مجاز)</label>
 <label>حداکثر افراد هر اتاق<input name="capacity" type="number" required min="4" max="220" value="<?=(int)($config['max_participants']??4)?>"></label>
 <label>حداقل حضور معتبر (دقیقه)<input type="number" name="attendance_min_minutes" required min="0" max="120" value="<?=cl_attendance_minimum($config)?>"></label><button>ذخیره</button></form></details>
 <details><summary>همگام‌سازی با مدرسه</summary><p>آخرین دریافت: <?=cl_day($snapshot['time'])->format('Y-m-d H:i')?> · گزارش‌های در صف: <?=(int)$db->query("SELECT COUNT(*) FROM ".LOCAL_STORE." WHERE bucket='portal-outbox'")->fetchColumn()?></p>

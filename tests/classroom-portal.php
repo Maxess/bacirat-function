@@ -44,6 +44,16 @@ $rpc=static function ($method,$room,$payload) use ($s) {
     checkPortal($method==='CreateRoom' && cl_active($s,1)['room']===$room);
     return [];
 };
+$admin=cl_school_user($db,['admin_id'=>1],$year);
+$db->exec("INSERT INTO class_schedules VALUES (5,'1405-1406','هفتم','چهارشنبه','زنگ پنجم','علوم',1)");
+foreach ([$admin,$teacher] as $staff) {
+    $timed=cl_staff_schedule($s,$cfg+['bell_hours'=>[1=>['start'=>'11:00','end'=>'11:40']]],$class,$staff,$now);
+    checkPortal(!$timed['choices'] && count($timed['unavailable'])===2);
+    $manual=cl_staff_schedule($s,$cfg+['manual_bells'=>true],$class,$staff,$now);
+    checkPortal(array_column($manual['choices'],'id')===[1,5] && $manual['choices'][0]['manual']);
+}
+checkPortal(!cl_today_slots($db,$class,$actor,$now));
+echo "PASS local teacher/admin timetable and off-hours visibility\n";
 $lesson=cl_open_lesson($s,$ctx,$cfg,$class,$teacher,['slot'=>1],$now,$rpc);
 $ticket=cl_ticket($cfg,$lesson,$teacher,['lesson'=>$lesson['id'],'epoch'=>cl_epoch($lesson)],$now);
 checkPortal($ticket['url']===$cfg['signal_url'] && substr_count($ticket['token'],'.')===2);

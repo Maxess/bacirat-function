@@ -17,6 +17,14 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior514=(
+  [$src/lesson.php]=50f82d7e1a8d452e27c2d563727d15125066b7753e9c1ecaf769f590915c7397
+  [$src/school.php]=1a34668f3da4eae3e844fe4fa47664192cd70d14d0b2ca531808e01b480357d3
+  [$src/assets/classroom.js]=72a83bca04e0851356adff551e6dd06673d6b415b55b583b29fde0f8bba4b0ff
+  [server/portal/dashboard.php]=2b38c6712b8e203576f60c054100818c98b6d17322171e39f094a72d05ba4271
+  [server/portal/bootstrap.php]=6ab4652906ece0575a99b6cea65808af1a454c22b57db7147c53272fd9168981
+  [server/portal/public/index.php]=d58c43a342b8d38388f4a91796c593f3427d5812bb5a7c1d1c67291b2a6af142
+)
 declare -A latest=(
   [$src/school.php]=8c82f7ae72620ef1616963d2e5286a016975e22567890bc0f891aa4ac0eaaffa
   [$src/recording.php]=033e5512d44ee54b435a92fa97a82f8ff15b42049e7caf437a69bd3c1575edf9
@@ -48,7 +56,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -66,7 +74,7 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-514"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-515"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"

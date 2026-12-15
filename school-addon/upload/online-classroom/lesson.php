@@ -260,6 +260,7 @@ function cl_staff_schedule(ClassroomStore $s, array $cfg, array $class, array $a
     $hours = $cfg['bell_hours'] ?? [];
     $choices = [];
     $next = null;
+    $unavailable = [];
     $soonest = PHP_INT_MAX;
     $date = cl_day($now)->format('Y-m-d');
     // Grade/general virtual classes have no timetable and no subject: one explicit start is enough.
@@ -289,17 +290,21 @@ function cl_staff_schedule(ClassroomStore $s, array $cfg, array $class, array $a
         }
         $window = cl_bell_open_check($hours, $slot['period'], $now, cl_grace_minutes($cfg));
         // Inside the grace window the class is still offered as a normal start, not skipped.
-        if ($hours && (!$window || $now >= $window['open_end'])) continue;
+        if ($hours && (!$window || $now >= $window['open_end'])) {
+            $unavailable[] = $label . ' · ' . ($window ? $window['label'] . ' · گذشته' : 'ساعت ثبت نشده');
+            continue;
+        }
         $when = $window ? ' · ' . $window['label'] . ($now >= $window['end'] ? cl_bell_grace_label(cl_grace_minutes($cfg)) : '') : '';
         $label .= $when;
         if ($window && $now < $window['start']) {
+            $unavailable[] = $label . ' · هنوز شروع نشده';
             if ($window['start'] < $soonest) {
                 $soonest = $window['start'];
                 $next = $slot['shared'] ? $slot['period'] . ' · تک‌زنگ (انتخاب دستی)' . $when : $label;
             }
-        } else $choices[] = ['id'=>$slot['id'], 'label'=>$label, 'manual'=>$slot['shared']];
+        } else $choices[] = ['id'=>$slot['id'], 'label'=>$label, 'manual'=>$slot['shared'] || !empty($cfg['manual_bells'])];
     }
-    return ['date'=>$date, 'timed'=>$hours !== [], 'choices'=>$choices, 'next'=>$next];
+    return ['date'=>$date, 'timed'=>$hours !== [], 'choices'=>$choices, 'next'=>$next] + ($unavailable ? ['unavailable'=>$unavailable] : []);
 }
 
 function cl_matches_slot(array $lesson, ?array $slot): bool

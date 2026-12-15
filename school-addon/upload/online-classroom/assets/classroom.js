@@ -938,7 +938,8 @@
         const choices = state.slot
             ? [{id:state.slot, label:[state.period, state.subject, state.bell].filter(Boolean).join(' · ')}]
             : state.schedule?.choices || [];
-        const key = JSON.stringify(choices);
+        const unavailable = state.slot ? [] : state.schedule?.unavailable || [];
+        const key = JSON.stringify([choices, unavailable]);
         if (key === slotKey) return;
         slotKey = key;
         const value = field.value;
@@ -947,7 +948,8 @@
             node.value = String(id); node.textContent = faDigits(label);
             return node;
         };
-        field.replaceChildren(option('', 'انتخاب زنگ امروز'), ...choices.map(({id, label}) => option(id, label)));
+        field.replaceChildren(option('', 'انتخاب زنگ امروز'), ...choices.map(({id, label}) => option(id, label)),
+            ...unavailable.map(label => Object.assign(option('', label), {disabled:true})));
         field.value = choices.some(({id}) => String(id) === value) ? value : choices.length === 1 ? String(choices[0].id) : '';
     }
     function render() {
@@ -991,7 +993,7 @@
             else if (phase === 'starting') detail = 'در انتظار تأیید شروع زنگ (STARTING)';
             else if (phase === 'live') detail = 'در انتظار مجوز پیوستن به زنگ (JOIN)';
             else if (opening) detail = 'در حال آماده‌سازی زنگ (OPEN)';
-            else if (phase === 'idle' && staff) detail = state.schedule?.choices?.length ? 'زنگ را انتخاب کنید و «شروع زنگ» را بزنید.' : 'در این ساعت زنگ قابل شروعی برای شما ثبت نشده است.';
+            else if (phase === 'idle' && staff) detail = state.schedule?.choices?.length ? 'زنگ را انتخاب کنید و «شروع زنگ» را بزنید.' : state.schedule?.unavailable?.length ? 'زنگ‌های امروز خارج از ساعت مجازند. مدیر می‌تواند شروع دستی را در تنظیمات کلاس فعال کند.' : 'در این ساعت زنگ قابل شروعی برای شما ثبت نشده است.';
             root.dataset.entryStep = issue?.code || stage || (state.ready === null ? 'status' : phase);
         }
         put(el('wait-message'),detail);
