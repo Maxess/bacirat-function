@@ -14,6 +14,12 @@ try {
     $_SERVER['HTTPS']='on';
     $_SERVER['SCRIPT_NAME']='/school-classroom-settings.php';
     $_SESSION=['admin_id'=>1];
+    foreach (['https://class.siteadress.ir','class.siteadress.ir',"\u{200F}HTTPS://CLASS.siteadress.ir/\u{00A0}"] as $address) {
+        ensureBridge(mpm_portal_origin($address,'https://siteadress.ir')==='https://class.siteadress.ir');
+    }
+    foreach (['siteadress.ir','http://class.siteadress.ir','class.siteadress.ir/path','user@class.siteadress.ir','',null] as $invalid) {
+        try { mpm_portal_origin($invalid,'https://siteadress.ir'); ensureBridge(false); } catch (MpmNotice $e) {}
+    }
     $db=new PDO('sqlite::memory:');
     $origin=mpm_origin();
     $site=mpm_initialize($db,$origin,$work.'/private');

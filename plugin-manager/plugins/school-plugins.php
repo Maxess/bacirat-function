@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-    const MPM_VERSION = '0.1.57';
+    const MPM_VERSION = '0.1.58';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -1509,12 +1509,26 @@ function mpm_is_manager(PDO $db): bool
 const MPM_BRIDGE_TABLES = ['students'=>'دانش‌آموزان','teachers'=>'دبیران','admins'=>'مدیران'];
 const MPM_BRIDGE_BOTS = ['bale'=>'بله','telegram'=>'تلگرام','rubika'=>'روبیکا'];
 
+function mpm_portal_origin(mixed $input, string $origin): string
+{
+    if (!is_string($input)) throw new MpmNotice('فیلد نشانی پرتال به مدیر افزونه نرسید. صفحه را تازه کنید.');
+    // Strip only surrounding paste artifacts, never rewrite the middle of a hostname.
+    $value = strtolower(preg_replace('/^[\s\p{Z}\p{Cf}]+|[\s\p{Z}\p{Cf}]+$/u', '', $input) ?? '');
+    if ($value === '') throw new MpmNotice('نشانی پرتال خالی است. فقط نام دامنهٔ کلاس را وارد کنید.');
+    if (str_contains($value,'://') && !str_starts_with($value,'https://')) {
+        throw new MpmNotice('فقط HTTPS مجاز است؛ نام دامنه را بدون پیشوند وارد کنید.');
+    }
+    $host = str_starts_with($value,'https://') ? substr($value,8) : $value;
+    if (str_ends_with($host,'/')) $host = substr($host,0,-1);
+    if (strpbrk($host, '/?#:@') !== false) throw new MpmNotice('دامنهٔ کلاس را بدون مسیر، پورت یا پارامتر وارد کنید.');
+    if (!mpm_hostname($host)) throw new MpmNotice('نام دامنهٔ کلاس نامعتبر است. آن را با صفحه‌کلید انگلیسی و بدون فاصله بنویسید.');
+    if ('https://'.$host === $origin) throw new MpmNotice('دامنهٔ پرتال با دامنهٔ سایت مدرسه یکسان است: '.$origin.' . یک زیردامنهٔ دیگر انتخاب کنید.');
+    return 'https://'.$host;
+}
+
 function mpm_bridge_values(PDO $db, array $values, array $post, string $origin): array
 {
-    $portal = strtolower(rtrim(trim((string)($post['portal_origin'] ?? '')), '/'));
-    if (!str_starts_with($portal,'https://') || !mpm_hostname(substr($portal,8)) || $origin === $portal) {
-        throw new MpmNotice('نشانی HTTPS پرتال کلاس را بدون مسیر و جدا از سایت مدرسه وارد کنید.');
-    }
+    $portal = mpm_portal_origin($post['portal_origin'] ?? null, $origin);
     $values['portal_origin']=$portal;
     $values['bridge_sync']=($post['bridge_sync'] ?? '')==='yes';
     foreach (MPM_BRIDGE_BOTS as $provider=>$label) {
@@ -1560,7 +1574,7 @@ function mpm_bridge_form(PDO $db,array $row,array $values,string $base,string $a
     }
     echo '<form method="post" action="'.$action.'">';
     mpm_hidden($csrf,'bridge-save',$slug);
-    echo '<fieldset><legend>ارتباط و اعلان‌ها</legend><label>نشانی پرتال کلاس <input required type="url" dir="ltr" name="portal_origin" placeholder="https://class.example.ir" value="'.mpm_html($values['portal_origin'] ?? '').'"></label>'
+    echo '<fieldset><legend>ارتباط و اعلان‌ها</legend><label>نشانی پرتال کلاس (نام دامنه با یا بدون https://) <input required type="text" dir="ltr" name="portal_origin" placeholder="class.example.ir" value="'.mpm_html($values['portal_origin'] ?? '').'"></label>'
         .'<p><label><input type="checkbox" name="bridge_sync" value="yes" '.(!empty($values['bridge_sync'])?'checked':'').'> اجازهٔ دریافت اطلاعات مدرسه و هش ورود با دستور مدیر سرور</label></p>'
         .'<details><summary>ستون‌های ورود در بانک مدرسه (نام ستون، نه رمز کاربر)</summary>';
     foreach (MPM_BRIDGE_TABLES as $table=>$label) {
