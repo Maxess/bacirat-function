@@ -210,12 +210,13 @@ function cl_rec_pending_page(ClassroomStore $s, string $cursor = '', int $limit 
     return $s->linkedRows('record-pending', 'recording', $limit, $cursor);
 }
 
-function cl_rec_pending(ClassroomStore $s): Generator
+function cl_rec_pending(ClassroomStore $s, ?array $first = null): Generator
 {
-    $cursor = '';
-    while ($rows = cl_rec_pending_page($s, $cursor)) {
+    $rows = $first ?? cl_rec_pending_page($s);
+    while ($rows) {
         foreach ($rows as $id=>$job) if (($job['id'] ?? null) === $id) yield $id=>$job;
-        $cursor = (string)array_key_last($rows);
+        if (count($rows) < CL_REC_PAGE) break;
+        $rows = cl_rec_pending_page($s, (string)array_key_last($rows));
     }
 }
 
@@ -583,9 +584,14 @@ function cl_rec_worker_auth(array $cfg, mixed $authorization): void
 // bell cannot block the queue forever; the ordinary room cleanup still applies.
 function cl_rec_offpeak(ClassroomStore $s, array $cfg, int $now): bool
 {
-    foreach ($s->scan('active') as $row) {
-        $lesson = $s->get('lesson', $row['id']);
-        if ($lesson && !cl_lesson_expired($cfg, $lesson, $now)) return false;
+    // Expiry only needs bell metadata, never individual attendance pulses.
+    $cursor = '';
+    while ($rows = $s->rows('active', 16, $cursor)) {
+        foreach ($s->scheduledLessons(array_unique(array_column($rows, 'id'))) as $lesson) {
+            if (!cl_lesson_expired($cfg, $lesson, $now)) return false;
+        }
+        $cursor = (string)array_key_last($rows);
+        if (count($rows) < 16) break;
     }
     return true;
 }
@@ -613,21 +619,21 @@ function cl_rec_discovery(array $rows, string $worker, int $now): array
     return ['capture'=>$capture,'pending'=>$pending,'settle'=>$settle];
 }
 
-function cl_rec_plan_page(ClassroomStore $s, string $worker, int $now, string $cursor = ''): array
+function cl_rec_plan_page(ClassroomStore $s, string $worker, int $now, string $cursor = '', ?array $first = null): array
 {
-    $rows = cl_rec_pending_page($s, $cursor);
+    $rows = $first ?? cl_rec_pending_page($s, $cursor);
     // This is a response-size bound, not a queue or capture bound. If the page is full,
     // visit the next one even if this page contained only other/missing records.
     return cl_rec_discovery($rows, $worker, $now) + ['plan_format'=>CL_REC_PAGED_PLAN,
         'next'=>count($rows) === CL_REC_PAGE ? (string)array_key_last($rows) : null];
 }
 
-function cl_rec_work(ClassroomStore $s, string $worker, int $now, ?array $current): ?array
+function cl_rec_work(ClassroomStore $s, string $worker, int $now, ?array $current, ?array $first = null): ?array
 {
     if ($current && cl_rec_eligible($current, $now)) return $current;
     $work = null;
     $rank = static fn($job) => [isset($job['manual_render']) ? 0 : 1, $job['manual_render'] ?? $job['closed_at'], $job['id']];
-    foreach (cl_rec_pending($s) as $job) {
+    foreach (cl_rec_pending($s, $first) as $job) {
         if (($job['worker'] ?? null) === $worker && cl_rec_eligible($job, $now)
             && ($work === null || $rank($job) < $rank($work))) $work = $job;
     }
@@ -667,7 +673,14 @@ function cl_rec_plan(ClassroomStore $s, array $cfg, array $input, string $worker
     // The global lock protects admission and identity, not a scan of all recorded classes.
     $current = $currentId !== null && $s->get('record-pending', $currentId) ? $s->get('recording', $currentId) : null;
     if (($current['worker'] ?? null) !== $worker) $current = null;
-    $work = cl_rec_offpeak($s, $cfg, $now) ? cl_rec_work($s, $worker, $now, $current) : null;
+    // Share discovery with scheduling. A complete page with no due work
+    // needs no class scan. A full page can hide older work on a later page.
+    $first = $format === 2 ? null : cl_rec_pending_page($s);
+    $possible = $first === null || count($first) === CL_REC_PAGE || $current !== null;
+    if (!$possible) foreach ($first as $job) {
+        if (($job['worker'] ?? null) === $worker && cl_rec_eligible($job, $now)) { $possible = true; break; }
+    }
+    $work = $possible && cl_rec_offpeak($s, $cfg, $now) ? cl_rec_work($s, $worker, $now, $current, $first) : null;
     $permit = ['work'=>$work['id'] ?? null,'lease'=>$work ? min($now + 6, $work['expires']) : 0];
     if ($format === 2) {
         // A closure may have happened after the legacy snapshot. Don't grant work outside that complete plan.
@@ -675,7 +688,7 @@ function cl_rec_plan(ClassroomStore $s, array $cfg, array $input, string $worker
             && in_array($work['id'], $legacy['pending'], true) ? $permit : ['work'=>null,'lease'=>0]);
     }
     return $permit + ['current_ok'=>$current !== null && $current['state'] === 'queued' && !cl_rec_needs_settlement($current, $now)]
-        + cl_rec_plan_page($s, $worker, $now);
+        + cl_rec_plan_page($s, $worker, $now, first:$first);
 }
 
 function cl_rec_worker(ClassroomStore $s, array $cfg, array $input, int $now, callable $rpc, ?callable $request = null): array

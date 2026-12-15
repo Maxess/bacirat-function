@@ -695,12 +695,16 @@
         local.publishData?.(new Uint8Array([1]),{reliable:true,topic:changeTopic}).catch(()=>{});
     }
     function nudgeStatus(link) {
-        if (!portalRoom() || active !== link || !hasAccess() || statusFailures || link.nudge) return;
+        if (!portalRoom() || active !== link || !hasAccess() || statusFailures) return;
+        // A scheduled full read can consume all earlier invalidations. An event
+        // arriving during that read sets dirty again and cannot be swallowed.
+        link.dirty = true;
+        if (link.nudge) return;
         // Spread fan-out, coalesce bursts and avoid turning a cue into a request storm.
         const delay = Math.max(0,(link.nextNudge || 0)-since()) + 80 + Math.random()*420;
         link.nudge = setTimeout(()=>{
             link.nudge = null;
-            if (active !== link || !hasAccess() || statusFailures) return;
+            if (active !== link || !hasAccess() || statusFailures || !link.dirty) return;
             link.nextNudge = since()+2000;
             refresh();
         },delay);
@@ -1756,8 +1760,11 @@
         boardOnly &&= hasAccess() && !document.hidden;
         polling = true;
         let unchanged = false;
-        const forced = needsRefresh;
-        if (!boardOnly) needsRefresh = false;
+        const forced = needsRefresh || !!active?.dirty;
+        if (!boardOnly) {
+            needsRefresh = false;
+            if (active) active.dirty = false;
+        }
         const captured = flow;
         const local = connected() ? scope() : {};
         const requestedAt = performance.now();
@@ -1979,9 +1986,16 @@
             Math.max(active?.headWakeAt ?? Infinity,inkRead+(active?.headFast ? 260 : 700)));
         const read = !document.hidden && hasAccess() ? Math.max(0,requested-now,inkRetryAt-now) : Infinity;
         // One reader per tab, so a late ink response cannot undo a newer page or admission state.
-        const quick = !needsRefresh && read + 100 < heartbeat;
+        // Pull a nearby heartbeat forward instead of issuing board-sync then
+        // status. Never fold writes, admission or a backed-off retry into a read.
+        const merge = portalRoom() && !staff && !needsRefresh && !statusFailures && !busy
+            && aimAt === Infinity && read < heartbeat && heartbeat - read <= 450;
+        const quick = !merge && !needsRefresh && read + 100 < heartbeat;
         clearTimeout(pollTimer);
-        pollTimer = setTimeout(() => poll(quick), quick ? read : heartbeat);
+        pollTimer = setTimeout(() => {
+            if (merge) needsRefresh = true; // request the actual board, not a lease ACK
+            return poll(quick);
+        }, quick || merge ? read : heartbeat);
     }
     function refresh() {
         if (stopped || permanent) return;

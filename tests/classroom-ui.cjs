@@ -1743,3 +1743,14 @@ test('poor link keeps presentation ahead of camera and restores camera after rec
     quality('poor');quality('good');assert.deepEqual(changes,[false]);await f.advance(23000);
     assert.deepEqual(changes,[false,true]);assert.ok(screen.isDesired);
 });
+
+test('a pending room event shares a full roster read but a newer event is not lost',async()=>{
+    const f=fixture(false);f.elements.classroom.dataset.api='/?app=room&route=api';
+    Object.assign(f.srv,{phase:'live',events:true});await f.advance(3000);
+    const hint=()=>f.room.emit('DataReceived',new Uint8Array([1]),undefined,0,'baci.invalidate.1');
+    const start=f.requests.length;hint();await f.elements['toggle-people'].click();await f.advance(700);
+    assert.equal(f.requests.length,start+1);assert.equal(f.requests.at(-1).people,true);
+    f.srv.beforeStatus=()=>{f.srv.beforeStatus=null;hint();};
+    await f.elements['toggle-people'].click();await f.elements['toggle-people'].click();await f.advance(800);
+    assert.equal(f.requests.length,start+3);
+});
