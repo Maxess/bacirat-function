@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 )
 
 type finalReport struct {
+	Recovered              bool `json:",omitempty"`
 	Room                   Key
 	Started, Ended, Active int64
 	Seconds, First         map[string]int64
@@ -58,7 +60,8 @@ func (st *state) publishReport() {
 		_ = os.Rename(f.Name(), path)
 	}
 }
-func (g *Gateway) report(k Key) (finalReport, error) {
+func (g *Gateway) report(k Key) (finalReport, error) { return g.readReport(k, 0) }
+func (g *Gateway) readReport(k Key, deadline int64) (finalReport, error) {
 	var out finalReport
 	if g.core.JournalDir == "" || !strings.HasPrefix(k.Lesson, "pion:bell-") || !valid(k.Lesson) || !valid(k.Epoch) {
 		return out, ErrInvalid
@@ -76,17 +79,34 @@ func (g *Gateway) report(k Key) (finalReport, error) {
 		return finalReport{}, ErrDenied
 	}
 	st := state{r: &Room{key: k}}
-	scan := bufio.NewScanner(f)
-	for scan.Scan() {
+	reader := bufio.NewReaderSize(f, 32768)
+	var last time.Time
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err == io.EOF {
+			break
+		} // never count a partial write after a crash
+		if err != nil {
+			return finalReport{}, err
+		}
 		var e Event
-		if json.Unmarshal(scan.Bytes(), &e) != nil || e.Seq != st.seq+1 {
+		if json.Unmarshal(line, &e) != nil || e.Seq != st.seq+1 || e.Kind < Joined || e.Kind > SourcesChanged || e.At.IsZero() || e.At.Before(last) {
 			return finalReport{}, ErrInvalid
 		}
+		last = e.At
 		st.seq = e.Seq
 		st.observe(e)
 		if e.Kind == Ended {
 			return st.attendance.summary(k, e.At), nil
 		}
 	}
-	return finalReport{}, ErrClosed
+	// No end marker: only the private portal may supply the expired cutoff.
+	// Never extrapolate a connection across an unobserved crash interval.
+	if deadline <= 0 || time.Now().Unix() < deadline || last.IsZero() || last.Unix() > deadline {
+		return finalReport{}, ErrClosed
+	}
+	st.observe(Event{Kind: Restarted, At: last})
+	v := st.attendance.summary(k, last)
+	v.Recovered = true
+	return v, nil
 }

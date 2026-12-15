@@ -3,6 +3,7 @@ package livecore
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -75,5 +76,43 @@ func TestAttendance(t *testing.T) {
 	}
 	if a.Elapsed["p"] != 7*time.Second {
 		t.Fatal(a.Elapsed)
+	}
+}
+
+func BenchmarkSupervisedDraw(b *testing.B) {
+	var a Attendance
+	now := time.Now()
+	a.Observe(Event{At: now, Kind: Joined, Member: Member{User: "teacher", Staff: true}})
+	for i := 0; i < 59; i++ {
+		a.Observe(Event{At: now, Kind: Joined, Member: Member{User: fmt.Sprintf("student-%d", i)}})
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		a.Observe(Event{At: now.Add(time.Duration(i) * time.Millisecond), Kind: Drawn})
+	}
+}
+
+func TestSupervisionClock(t *testing.T) {
+	var a Attendance
+	start := time.Unix(1000, 0)
+	emit := func(at int, kind Kind, user string, staff bool) {
+		a.Observe(Event{At: start.Add(time.Duration(at) * time.Second), Kind: kind, Member: Member{User: user, Staff: staff}})
+	}
+	emit(0, Joined, "student-1", false)
+	emit(2, Joined, "A", true)
+	emit(3, Joined, "A", true)
+	emit(4, Joined, "B", true)
+	emit(5, Left, "A", true)
+	emit(7, Left, "B", true)
+	emit(8, Joined, "student-2", false)
+	emit(10, Joined, "A", true)
+	emit(12, Left, "student-1", false)
+	emit(13, Joined, "student-1", false)
+	emit(14, Drawn, "A", true)
+	emit(20, Restarted, "", false)
+	emit(22, Joined, "A", true)
+	emit(23, Ended, "", false)
+	if a.duration != 10*time.Second || a.Elapsed["student-1"] != 8*time.Second || a.Elapsed["student-2"] != 4*time.Second || a.first["student-2"] != 1010 {
+		t.Fatal(a)
 	}
 }

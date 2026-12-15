@@ -2,12 +2,10 @@ package livecore
 
 import (
 	"bufio"
-
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-
 	"strings"
 	"syscall"
 	"time"
@@ -106,6 +104,7 @@ type Attendance struct {
 	duration time.Duration
 	Elapsed  map[string]time.Duration
 	active   map[string]bool
+	since    map[string]time.Duration
 	last     time.Time
 	staff    int
 }
@@ -113,21 +112,26 @@ type Attendance struct {
 func (a *Attendance) Observe(e Event) {
 	if a.active == nil {
 		a.active = map[string]bool{}
+		a.since = map[string]time.Duration{}
 		a.Elapsed = map[string]time.Duration{}
 		a.first = map[string]int64{}
 	}
-	if e.Kind != Restarted && a.staff > 0 && e.At.After(a.last) {
-		a.duration += e.At.Sub(a.last)
-		for id, staff := range a.active {
-			if !staff {
-				a.Elapsed[id] += e.At.Sub(a.last)
-			}
+	// One supervised clock. Individual totals settle only when a pupil leaves.
+	if e.At.After(a.last) {
+		if e.Kind != Restarted && a.staff > 0 {
+			a.duration += e.At.Sub(a.last)
 		}
+		a.last = e.At
 	}
-	a.last = e.At
 	switch e.Kind {
 	case Joined:
+		if _, exists := a.active[e.Member.User]; exists {
+			return
+		}
 		a.active[e.Member.User] = e.Member.Staff
+		if !e.Member.Staff {
+			a.since[e.Member.User] = a.duration
+		}
 		if e.Member.Staff {
 			if a.staff == 0 {
 				if a.started == 0 {
@@ -147,8 +151,12 @@ func (a *Attendance) Observe(e Event) {
 		if a.active[e.Member.User] {
 			a.staff--
 		}
+		a.settle(e.Member.User)
 		delete(a.active, e.Member.User)
 	case Ended, Restarted:
+		for id := range a.since {
+			a.settle(id)
+		}
 		clear(a.active)
 		a.staff = 0
 	}
@@ -168,4 +176,13 @@ func (st *state) observe(e Event) {
 		}
 	}
 	st.attendance.Observe(e)
+}
+
+func (a *Attendance) settle(id string) {
+	if since, ok := a.since[id]; ok {
+		if a.duration > since {
+			a.Elapsed[id] += a.duration - since
+		}
+		delete(a.since, id)
+	}
 }

@@ -120,7 +120,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/report" {
-		report, err := g.report(Key{req.Lesson, req.Epoch})
+		report, err := g.readReport(Key{req.Lesson, req.Epoch}, req.Deadline)
 		if err != nil {
 			http.Error(w, "not finalized", 409)
 			return

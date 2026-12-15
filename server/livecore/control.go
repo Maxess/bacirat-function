@@ -51,6 +51,9 @@ func (c *Core) Report(k Key) (map[string]time.Duration, error) {
 		for id, n := range st.attendance.Elapsed {
 			out[id] = n
 		}
+		for id, since := range st.attendance.since {
+			out[id] += st.attendance.duration - since
+		}
 		return nil
 	})
 	return out, err

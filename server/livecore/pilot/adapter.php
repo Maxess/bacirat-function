@@ -179,7 +179,7 @@ function pionImport(ClassroomStore $s,array $bell,callable $control): bool
 {
     $id=$bell['key'];
     $room='bell-'.$bell['class'].'-'.$bell['epoch'];
-    $report=$control('report',$room,[],true);
+    $report=$control('report',$room,['Deadline'=>$bell['end']],true);
     if (($report['Room']['Lesson']??null)!=='pion:'.$room || ($report['Room']['Epoch']??null)!==$bell['epoch']) return false;
     foreach (['Started','Ended','Active'] as $field) if (!is_int($report[$field]??null)) return false;
     $start=$report['Started'];$end=$report['Ended'];$active=$report['Active'];
@@ -197,13 +197,13 @@ function pionImport(ClassroomStore $s,array $bell,callable $control): bool
         if (!isset($first[$who]) || !is_int($n) || $n<0 || $n>$active) return false;
         $seconds[$who]=$n;
     }
-    return $s->tx(static function()use($s,$bell,$id,$start,$end,$active,$first,$seconds){
+    return $s->tx(static function()use($s,$bell,$id,$start,$end,$active,$first,$seconds,$report){
         if (($s->get('pion_pending',$id)['epoch']??null)!==$bell['epoch']) return false;
         if ($s->get('lesson',$id)) return false;
         if ($start) {
             $row=['id'=>$id,'class_id'=>$bell['class'],'created'=>$bell['start'],'phase'=>'finished',
                 'started'=>$start,'ended'=>$end,'active_seconds'=>$active,'first_seen'=>$first,'seconds'=>$seconds,
-                'pion_epoch'=>$bell['epoch']]+array_intersect_key($bell,array_flip(['slot','teacher','teacher_name','date',
+                'pion_recovered'=>($report['Recovered']??false)===true,'pion_epoch'=>$bell['epoch']]+array_intersect_key($bell,array_flip(['slot','teacher','teacher_name','date',
                     'class_name','year','subject','period','roster','attendance_min_minutes']));
             $entry=array_intersect_key($row,array_flip(['id','class_id','class_name','year','date','period','subject',
                 'teacher_name','active_seconds','started','ended']));
@@ -225,7 +225,20 @@ function pionSweep(ClassroomStore $s,array $cfg): void
             if (($current['epoch']??null)===$bell['epoch']) pionQueue($s,$current);
         });
     }
-    foreach ($s->rows('pion_pending',16) as $bell) {
-        cl_class_lock($s,$cfg,$bell['class'],static fn()=>pionImport($s,$bell,'pilotControl'));
+    // Rotate past unavailable/corrupt journals. A failed oldest batch must not
+    // permanently block delivery of subsequent bells. No writes when idle.
+    $cursor=$s->get('pion_meta','cursor')['after']??'';
+    $pending=$s->rows('pion_pending',16,$cursor);
+    if (!$pending && $cursor!=='') $pending=$s->rows('pion_pending',16);
+    if (!$pending) return;
+    $next=$cursor;
+    $until=microtime(true)+2;
+    foreach ($pending as $bell) {
+        $next=$bell['key'];
+        try {
+            cl_class_lock($s,$cfg,$bell['class'],static fn()=>pionImport($s,$bell,'pilotControl'));
+        } catch (Throwable $error) { error_log('Pion: attendance import deferred'); }
+        if (microtime(true)>=$until) break;
     }
+    if ($next!==$cursor) $s->put('pion_meta','cursor',['after'=>$next]);
 }

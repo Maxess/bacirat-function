@@ -1,6 +1,7 @@
 package livecore
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -82,5 +83,43 @@ func TestReportDeadline(t *testing.T) {
 	v, e := g.report(k)
 	if e != nil || v.Ended != end.Unix() || v.Started != 0 {
 		t.Fatal(v, e)
+	}
+}
+
+func TestExpiredJournalRecovery(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	g := NewGateway("https://lab.invalid", dir)
+	defer g.Stop()
+	k := Key{"pion:bell-10-expired", "expired"}
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	f, err := os.Create(journalPath(dir, k))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := json.NewEncoder(f)
+	for i, e := range []Event{{Kind: MediaUp, Member: Member{User: "teacher-1", Staff: true}}, {Kind: MediaUp, Member: Member{User: "student-1"}}, {Kind: Drawn}} {
+		e.Seq = uint64(i + 1)
+		e.At = start.Add(time.Duration(i) * 5 * time.Second)
+		if err := enc.Encode(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.WriteString(`{"Seq":4`)
+	f.Close()
+	for _, deadline := range []int64{0, start.Unix() + 1, time.Now().Unix() + 60} {
+		if _, err = g.readReport(k, deadline); err == nil {
+			t.Fatal("unsafe recovery")
+		}
+	}
+	v, err := g.readReport(k, start.Unix()+1800)
+	if err != nil || !v.Recovered || v.Active != 10 || v.Seconds["student-1"] != 5 || v.Ended != start.Unix()+10 {
+		t.Fatal(v, err)
+	}
+	f, _ = os.OpenFile(journalPath(dir, k), os.O_WRONLY|os.O_APPEND, 0600)
+	f.WriteString("bad\n")
+	f.Close()
+	if _, err = g.readReport(k, start.Unix()+1800); err == nil {
+		t.Fatal("accepted corrupt complete record")
 	}
 }

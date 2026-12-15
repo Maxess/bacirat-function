@@ -83,4 +83,10 @@ patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPag
     <?php elseif ($roomPage): ?>''')
 patch(room/'room-view.php','<section data-pilot=', '''<section data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
+patch(room/'reports.php', '        <section class="card report-summary">', '''        <section class="card report-summary">
+            <?php if (isset($r['pion_epoch'])): ?>
+            <p role="note">گزارش آزمایشی حضور رسانه‌ای؛ مشاهدهٔ تخته بدون رسانه در زمان حضور منظور نمی‌شود.</p>
+            <?php if (!empty($r['pion_recovered'])): ?>
+            <p role="alert">گزارش پس از وقفه بازیابی شده است. زمان فقط تا آخرین رویداد معتبر محاسبه شده؛ پیش از ثبت غیبت بررسی کنید.</p>
+            <?php endif; endif; ?>''')
 for path,text in changes.items():path.write_text(text)
