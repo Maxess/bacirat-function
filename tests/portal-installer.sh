@@ -17,6 +17,7 @@ trap 'rm -rf "$work"' EXIT
 tar xzf "artifacts/$archive" -C "$work"
 for path in install-vps.sh server/portal school-addon/upload/online-classroom; do diff -qr "$path" "$work/$path"; done
 python3 -IB tests/portal-upgrade.py "$work"
+python3 -IB tests/portal-wizard.py "$work"
 # A pre-existing media deployment is never a valid --full target.
 sed -e 's|^source /etc/os-release|ID=ubuntu; VERSION_ID=24.04|' -e 's|/etc/school-classroom |/etc/passwd |' server/portal/setup.sh > "$work/server/portal/test.sh"
 if [[ $EUID == 0 ]]; then

@@ -47,7 +47,17 @@ base=/opt/baci-portal
 private=/var/lib/baci-portal
 cfg=/etc/baci/portal.php
 if [[ ! -e $cfg ]]; then
-  read -rp 'Portal hostname (class.example.org): ' domain
+  easy=false
+  if $full && [[ ${BACI_EASY:-} == yes ]]; then
+    easy=true
+    read -rp 'نشانی مدرسه (مثال school.ir یا school.ir/subfolder): ' school
+    school=https://${school#https://}
+    suffix=${school#https://}; suffix=${suffix%%/*}; suffix=${suffix#www.}
+    read -rp "دامنه کلاس [class.$suffix]: " domain
+    domain=${domain:-class.$suffix}
+  else
+    read -rp 'Portal hostname (class.example.org): ' domain
+  fi
   if $upgrade; then
     read -r media ip old profile < <(python3 -c 'import json; s=json.load(open("/etc/school-classroom/offline-vps.json")); print(s["media"],s["ipv4"],s["origin"],s["profile"])')
     read -rp "Media hostname [$media]: " replacement
@@ -56,27 +66,41 @@ if [[ ! -e $cfg ]]; then
     ip=${replacement:-$ip}
     [[ https://$domain != "$old" ]] || { echo 'Use a distinct portal hostname.'; exit 1; }
   else
-    read -rp 'Media hostname: ' media
+    if $easy; then
+      read -rp "دامنه رسانه [media.$suffix]: " media
+      media=${media:-media.$suffix}
+    else read -rp 'Media hostname: ' media; fi
   fi
   for host in "$domain" "$media"; do [[ $host =~ ^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$ ]] || exit 2; done
   [[ $domain != "$media" ]] || exit 2
-  read -rp 'School base URL (https://school.example.org or https://school.example.org/subfolder): ' school
+  $easy || read -rp 'School base URL (https://school.example.org or https://school.example.org/subfolder): ' school
   school=${school%/}
   [[ $school =~ ^https://([a-z0-9.-]+)(/[a-zA-Z0-9_.-]+)*$ && $school != *..* ]] || { echo 'Invalid school URL'; exit 2; }
   schoolhost=${BASH_REMATCH[1]}
   [[ $schoolhost != "$domain" && $schoolhost != "$media" ]] || { echo 'Use distinct school, portal and media hosts.'; exit 2; }
-  read -rp 'Bridge path relative to school URL [plugins/class-bridge.php]: ' bridge
+  bridge=''
+  $easy || read -rp 'Bridge path relative to school URL [plugins/class-bridge.php]: ' bridge
   bridge=${bridge:-plugins/class-bridge.php}
   [[ $bridge =~ ^[a-zA-Z0-9_./-]+$ && $bridge != *..* ]] || exit 2
   url="$school/${bridge#/}"
   echo "School bridge: $url"
-  read -rsp 'Shared bridge key (64 hex): ' shared; echo
+  read -rsp 'کلید مشترک ۶۴ کاراکتری مدرسه: ' shared; echo
   [[ $shared =~ ^[a-fA-F0-9]{64}$ ]] || exit 2
   if $full || $upgrade; then
-    if $full; then read -rp 'Public VPS IPv4: ' ip; fi
+    if $easy; then
+      guess=$(python3 -IB server/portal/wizard.py ip "$domain" 2>/dev/null || true)
+      read -rp "IPv4 عمومی VPS را با پنل میزبان تطبیق دهید [$guess]: " ip
+      ip=${ip:-$guess}
+      python3 -IB server/portal/wizard.py check "$domain" "$media" "$ip" "$url" <<<"$shared"
+    elif $full; then read -rp 'Public VPS IPv4: ' ip; fi
     if $upgrade; then python3 -IB server/portal/upgrade.py dns "$domain" "$media" "$ip"; fi
     getent ahostsv4 "$domain" | awk '{print $1}' | grep -Fx "$ip" >/dev/null || { echo 'Portal DNS must point to this IPv4'; exit 1; }
-    if $full; then bash install-vps.sh --tls auto --profile "$profile" --site "https://$domain" --media "$media" --ipv4 "$ip"; fi
+    if $full; then
+      if ! bash install-vps.sh --tls auto --profile "$profile" --site "https://$domain" --media "$media" --ipv4 "$ip"; then
+        echo "نصب رسانه کامل نشد. در خطای TLS، رکورد مستقیم رسانه و ورودی 443 پنل میزبان را بررسی کنید؛ درخواست صدور گواهی را پشت سر هم تکرار نکنید." >&2
+        exit 1
+      fi
+    fi
     read -r api secret recsecret < <(python3 -c 'import json; p=json.load(open("/etc/school-classroom/site-pairing.json")); print(p["api_key"],p["api_secret"],p["recording_secret"])')
     [[ $recsecret =~ ^[a-f0-9]{64}$ ]] || exit 2
     if [[ $profile != live ]]; then recording=true; fi
