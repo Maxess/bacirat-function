@@ -229,8 +229,8 @@ function fixture(staff, autoSlot = 0, options = {}) {
                     if (staff) Object.assign(reply,{pupilScreenEnabled:!!srv.pupilScreenEnabled,access:structuredClone(srv.access),members:Object.fromEntries([lastRoom.localParticipant,
                         ...lastRoom.remoteParticipants.values()].map(p=>[p.identity,p.sid]))});
                 }
-                if (srv.events && reply.admitted && input.eventView && !input.pulseOnly) {
-                    reply.leaseRev=String(srv.boardRev || 1);
+                if (srv.events && reply.admitted && (input.eventView || input.viewWire===2) && !input.pulseOnly) {
+                    reply.viewWire=2;reply.leaseRev=String(srv.boardRev || 1);
                     if (!input.checkpoint && input.leaseRev===reply.leaseRev) {
                         reply={ok:true,ready:true,admitted:true,phase:'live',epoch:srv.epoch,lesson:srv.lesson,leaseAck:input.leaseRev};
                         srv.acks=(srv.acks || 0)+1;

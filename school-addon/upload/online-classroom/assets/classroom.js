@@ -724,7 +724,10 @@
                     && pub === person.getTrackPublication(pub.source)) || canReceiveVideo(person, pub);
                 if (pub.isDesired !== wanted) pub.setSubscribed(wanted);
                 if (portalRoom() && wanted && pub.source === cameraSource && pub.setVideoQuality && lk.VideoQuality) {
-                    const low = economical() || active.constrained;
+                    // The strip is at most 6.5rem wide. Request the 120px layer
+                    // unless this camera is enlarged; never change the recorder or screen.
+                    const thumbnail = pub.simulcasted === true && (!previewTile || previewTile.track !== pub.track);
+                    const low = thumbnail || economical() || active.constrained;
                     const layer = low ? lk.VideoQuality.LOW : lk.VideoQuality.HIGH;
                     if (requestedLayer.get(pub) !== layer) {
                         pub.setVideoQuality(layer);
@@ -746,10 +749,15 @@
         put(el('camera-preview-name'), tile.caption.textContent);
         cameraPreview.showModal();
         previewTile = tile;
-        // Attach the same single-layer track. No new receiver, permission or capture.
+        // Keep the existing receiver, changing only its requested layer.
+        if (portalRoom()) updateSubscriptions();
         tile.track.attach(previewVideo);
     }
-    cameraPreview.addEventListener('close', () => { if (!cameraPreview.open) detachCameraPreview(); });
+    cameraPreview.addEventListener('close', () => {
+        if (cameraPreview.open) return;
+        detachCameraPreview();
+        if (portalRoom() && hasAccess()) updateSubscriptions();
+    });
 
     function renderCameras() {
         const strip = el('camera-strip');
@@ -1407,7 +1415,7 @@
 
     function makeRoom() {
         return new lk.Room({
-            adaptiveStream:false, // Enlarging a tile must not request another receiver or quality layer.
+            adaptiveStream:false, // Manual layer selection reuses the existing receiver.
             dynacast:true, // Suspend unused layers if explicitly enabled later; only eligible large cameras add a low layer.
             singlePeerConnection:false, // Preserve the tested first-speaker fix; publishing does not renegotiate the receiving PC.
             audioCaptureDefaults:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},
@@ -1540,7 +1548,11 @@
                 lk.RoomEvent.AudioPlaybackStatusChanged,lk.RoomEvent.ConnectionStateChanged]) {
                 room.on(event, () => {
                     if (active !== link) return;
-                    if ((event===lk.RoomEvent.ParticipantConnected || event===lk.RoomEvent.ParticipantDisconnected)) nudgeStatus(link);
+                    // LiveKit already owns the participant list. Do not turn each
+                    // join into a synchronized HTTP refresh by every passive viewer.
+                    if (event===lk.RoomEvent.ParticipantConnected || event===lk.RoomEvent.ParticipantDisconnected) {
+                        if (staff || (!document.hidden && !el('people-panel').hidden)) nudgeStatus(link);
+                    }
                     if (event===lk.RoomEvent.ConnectionStateChanged && room.state===lk.ConnectionState.Reconnecting) rememberMedia(link);
                     render();
                 });
@@ -1711,6 +1723,7 @@
         if (polling || stopped || permanent || (connecting && !active)) return; // Don't contend with our own open/ticket.
         boardOnly &&= hasAccess() && !document.hidden;
         polling = true;
+        let unchanged = false;
         const forced = needsRefresh;
         if (!boardOnly) needsRefresh = false;
         const captured = flow;
@@ -1743,7 +1756,14 @@
             const renew = portalRoom() && !staff && !forced && !people && !busy && !slowLink && !pulseOnly
                 && hasAccess() && calmPolls >= 3 && !boardBusy && !state.chatMore && !position.checkpoint
                 && state.leaseRev && requestedAt - active.viewAt < 22000;
-            const result = await api('status', {...local, ...(!staff && portalRoom() ? {eventView:true} : {}), ...(renew ? {leaseRev:state.leaseRev} : {}), ...(wantTicket ? {wantTicket:true,practice:optedIntoTest} : {}), ...(pulseOnly ? {} : position), chat:chatCursor, people:people && !pulseOnly,
+            // Negotiate compact defaults with the portal first. Keep the board
+            // cursor on the wire so a missed hint still recovers in one response.
+            const compactView = portalRoom() && !staff && hasAccess() && state.viewWire === 2 && !pulseOnly;
+            const view = compactView ? {viewWire:2,board:position.board,ink:position.ink,checkpoint:position.checkpoint}
+                : {...(!staff && portalRoom() ? {eventView:true} : {}), ...(pulseOnly ? {} : position)};
+            const result = await api('status', {...local, ...view, ...(renew ? {leaseRev:state.leaseRev} : {}),
+                ...(wantTicket ? {wantTicket:true,practice:optedIntoTest} : {}), chat:chatCursor,
+                people:compactView && !people ? undefined : people && !pulseOnly,
                 ...(slowLink ? {slowLink:true} : {}), ...(pulseOnly ? {pulseOnly:true,compact:true} : {}),
                 ...(staff && portalRoom() ? {deltaRoster:true,rosterRev:hasAccess() && state.members && state.access ? state.rosterRev : undefined} : {}),
                 profilesRev:!renew && hasAccess() ? state.profilesRev : undefined, qualityRev:!renew && hasAccess() ? state.qualityRev : undefined});
@@ -1754,6 +1774,7 @@
                     && scope().sid === local.sid && result.epoch === local.epoch && result.lesson === local.lesson
                     && result.leaseAck === state.leaseRev) {
                     inkRead = performance.now();
+                    unchanged = true;
                     return;
                 }
                 needsRefresh = true;
@@ -1907,7 +1928,10 @@
                 // First recovery is intentionally quick; repeated failures back off even
                 // if UI events or another tab becoming visible request status again.
                 if (statusFailures) statusAt = statusRetryAt;
-                render();
+                // No UI/model change on a validated renewal. Avoid rescanning every
+                // remote publication, tile and audio attachment on large calls.
+                if (!unchanged) render();
+                else if (active?.constrained) updateSubscriptions();
             }
             schedulePoll();
         }

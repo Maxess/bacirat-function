@@ -1678,3 +1678,34 @@ test('server events bypass quiet leases and a revoked admission is never cached'
     assert.equal(f.position.rev,7);
     f.srv.holdAdmission=true;await f.advance(9000);assert.equal(f.elements['chat-text'].disabled,true);
 });
+
+test('portal roster bursts only wake visible rosters and staff; compact cursor survives a missed cue',async()=>{
+    for(const staff of [false,true]) {
+        const f=fixture(staff); f.elements.classroom.dataset.api='/?app=room&route=api';
+        Object.assign(f.srv,{phase:'live',events:true,checkpoint:true});
+        await f.advance(30000);await f.status();const before=f.requests.length;
+        for(let n=0;n<40;n++) f.room.emit('ParticipantConnected');
+        await f.advance(800);assert.equal(f.requests.length-before,staff?1:0);
+        if(staff) continue;
+        f.srv.boardRev=9;await f.status();
+        const read=f.requests.at(-1);
+        assert.equal(read.viewWire,2);assert.equal(read.board,1);assert.equal(read.compact,undefined);
+        assert.equal(f.position.rev,9);
+        await f.elements['toggle-people'].click();await f.advance(500);
+        const opened=f.requests.length;
+        f.room.emit('ParticipantConnected');await f.advance(800);
+        assert.equal(f.requests.length,opened+1);assert.equal(f.requests.at(-1).people,true);
+    }
+});
+
+test('portal uses the thumbnail layer, upgrades only the enlarged camera and never resubscribes',async()=>{
+    const f=fixture(false);f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live';await f.advance(3000);
+    const host=f.room.remoteParticipants.get('teacher-1');f.change(host.identity,camera);
+    const pub=f.remoteTrack(host,'camera',f.fixtureVideo()), layers=[];
+    pub.simulcasted=true;pub.setVideoQuality=q=>layers.push(q);
+    const before=f.subscriptions.length;
+    await f.status();await f.elements['camera-strip'].children[0].children[0].click();
+    f.elements['camera-preview'].close();
+    assert.deepEqual(layers,[0,2,0]);assert.equal(f.subscriptions.length,before);
+});

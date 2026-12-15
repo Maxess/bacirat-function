@@ -22,6 +22,11 @@ cl_json_reply(static function (): array {
     if ($action === 'status' && empty($body['wantTicket']) && !empty($context['portal']) && function_exists('ob_gzhandler')
         && !ini_get('zlib.output_compression') && !headers_sent()) ob_start('ob_gzhandler');
     if ($isUpload) $body['board'] = cl_id($body['board'] ?? null);
+    // Compact portal cursors describe capabilities only. Identity, SID, epoch,
+    // permissions and the class still go through the normal authorization path.
+    if ($action === 'status' && !empty($context['portal']) && ($body['viewWire'] ?? null) === 2) {
+        $body += ['compact'=>true,'boardNotice'=>true,'wire'=>1,'pageWire'=>1,'eventView'=>true];
+    }
     $s = cl_store();
     $year = cl_current_year($s->db);
     $class = cl_all_classes($s, $cfg, $s->db, $year)[cl_id($body['class'] ?? null)]
@@ -126,6 +131,7 @@ cl_json_reply(static function (): array {
                         'admitted'=>true,'leaseAck'=>$rev];
                 }
                 $result['leaseRev'] = $rev;
+                $result['viewWire'] = 2;
             }
             if ($allowed) {
                 $result += ['cameraCodec'=>cl_webcam_codec($cfg, $lesson), 'screen'=>cl_screen_state($cfg, $lesson),
