@@ -4,6 +4,7 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/../../.."
 umask 077
+trap 'echo "PION: cutover failed at line $LINENO" >&2' ERR
 [[ $EUID == 0 && -f /etc/baci/full-install && -f /etc/baci/isolated-pion-test ]] || exit 2
 exec 9>/run/baci-install.lock
 flock -n 9 || exit 1
@@ -110,6 +111,8 @@ if [[ ${3:-} == --movies ]]; then
   install -d -m755 /etc/systemd/system/baci-live.service.d
   cat >/etc/systemd/system/baci-live.service.d/90-movies.conf <<'UNIT'
 [Service]
+# Go enumerates IPv4 interfaces through rtnetlink for the shared UDP mux.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
 ExecStart=
 ExecStart=/usr/local/libexec/baci-live -origin ${PORTAL_ORIGIN} -journal /var/lib/baci-live -pion-config /etc/baci/live-movies.json
 UNIT
@@ -127,6 +130,8 @@ else
   chown baci-live:www-data /etc/baci/pion-network.json
   cat >"$drop" <<'UNIT'
 [Service]
+# Go enumerates IPv4 interfaces through rtnetlink for the shared UDP mux.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
 ExecStart=
 ExecStart=/usr/local/libexec/baci-live -origin ${PORTAL_ORIGIN} -journal /var/lib/baci-live -pion-config /etc/baci/pion-network.json
 UNIT

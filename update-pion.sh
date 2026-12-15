@@ -10,10 +10,29 @@ trap 'echo "PION: توقف در خط $LINENO؛ گزارش خطای بالا را
 case ${1:---check} in
  --rollback) exec bash server/livecore/scripts/cutover.sh --rollback;;
  --check) ;;
+ --retry-all)
+  [[ $# == 1 && -f /etc/baci/isolated-pion-test ]] || fail 'TEST-COPY only'
+  (
+    exec 9>/run/baci-install.lock
+    flock -n 9 || fail 'install busy'
+    state=/etc/baci/pion-swap
+    tree=/opt/baci-portal.pion-swap
+    [[ -d $state && ! -L $state && -d $tree && ! -L $tree && -f $tree/server/portal/live-adapter.php && ! -e /opt/baci-portal/server/portal/live-adapter.php ]] || fail 'Unexpected portal state'
+    [[ $(ls -A1 "$state") == $'network\nportal.caddy' ]] && cmp -s "$state/portal.caddy" /etc/baci/portal.caddy || fail 'Unexpected rollback state'
+    for f in /etc/baci/{pion-network.json,pion-lab.json,live-pilot-class} /etc/systemd/system/baci-live.service.d/80-pion-test.conf /etc/cron.d/baci-pion-school; do
+      [[ ! -e $f && ! -L $f ]] || fail 'Configuration still active'
+    done
+    saved=$(mktemp -d /opt/.pion-retry.XXXXXXXX)
+    backup=$(mktemp -d /etc/baci/.pion-retry.XXXXXXXX)
+    echo "PION: preserving failed attempt in $saved and $backup"
+    mv -T "$tree" "$saved/tree"
+    mv -T "$state" "$backup/state" || { mv -T "$saved/tree" "$tree"; exit 1; }
+  )
+  set -- --activate all;;
  --activate-all) [[ $# == 1 ]] || exit 2; set -- --activate all;;
  --sync) exec runuser -u www-data -- php /opt/baci-portal/server/portal/cli.php school-sync;;
  --activate) [[ $# == 2 && $2 =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail 'نمونه: --activate 10,11';;
- *) fail '--check | --activate-all | --sync | --activate CLASS_IDS | --rollback';;
+ *) fail '--check | --retry-all | --activate-all | --sync | --activate CLASS_IDS | --rollback';;
 esac
 base=/opt/baci-portal
 [[ ! -e /etc/baci/pion-swap && ! -e $base.pion-swap && ! -e /etc/baci/live-pilot-class && ! -e /etc/baci/pion-lab.json ]] || fail 'آزمایش یا پشتیبان قبلی موجود است؛ دوباره نصب نکنید.'
