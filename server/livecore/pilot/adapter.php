@@ -192,7 +192,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
         throw new ClassroomError(403,'ورود به این زنگ برای شما مجاز نیست.');
     }
     $reply=$control($staff&&isset($current['movie'])?'record-ticket':'ticket','bell-'.$id.'-'.$current['epoch'],['User'=>$actor['identity'],'SID'=>'PA_'.bin2hex(random_bytes(12)),
-        'Staff'=>$staff,'Deadline'=>$current['end']],true);
+        'Name'=>cl_room_actor_name($actor+['name'=>'']),'Staff'=>$staff,'Deadline'=>$current['end']],true);
     if (!preg_match('/^[a-f0-9]{64}$/D',$reply['ticket'] ?? '')) throw new ClassroomError(503,'مجوز هسته دریافت نشد.');
     if ($new) {
         $s->db->beginTransaction();

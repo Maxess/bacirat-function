@@ -45,3 +45,25 @@ func (s *Session) Show(p Page) error {
 		return nil
 	})
 }
+
+// X and Y are fractions of the available pan range in thousandths.
+type View struct{ Zoom, X, Y int }
+
+func (v View) valid() bool {
+	return v.Zoom >= 100 && v.Zoom <= 400 && v.X >= 0 && v.X <= 1000 && v.Y >= 0 && v.Y <= 1000
+}
+func (s *Session) SetView(p Page, v View) error {
+	return s.apply(func(st *state) error {
+		if !s.member.Staff {
+			return ErrDenied
+		}
+		if p != st.page || !v.valid() {
+			return ErrInvalid
+		}
+		if st.view != v {
+			st.view = v
+			st.emit(Event{Kind: ViewChanged, View: &v, Member: s.member})
+		}
+		return nil
+	})
+}

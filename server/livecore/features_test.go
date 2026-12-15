@@ -44,6 +44,10 @@ func TestPages(t *testing.T) {
 	}
 	a.Draw([]Point{{1, 2}})
 	a.Show(p)
+	v := View{200, 300, 400}
+	if b.SetView(p, v) != ErrDenied || a.SetView(p, View{401, 0, 0}) != ErrInvalid || a.SetView(p, v) != nil {
+		t.Fatal("view")
+	}
 	a.Draw([]Point{{3, 4}})
 	c.Stop()
 	c2 := Core{JournalDir: d}
@@ -53,7 +57,7 @@ func TestPages(t *testing.T) {
 		t.Fatal(e)
 	}
 	_, snap := join(t, r, "a", "T", true)
-	if snap.Page != p || snap.Board[0].Points[0].X != 3 || snap.Pages[0].Board[0].Points[0].X != 1 {
+	if snap.View != v || snap.Page != p || snap.Board[0].Points[0].X != 3 || snap.Pages[0].Board[0].Points[0].X != 1 {
 		t.Fatal(snap)
 	}
 }

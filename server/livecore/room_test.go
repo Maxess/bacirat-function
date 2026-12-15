@@ -18,7 +18,7 @@ func host(t testing.TB) *Room {
 }
 func join(t testing.TB, r *Room, user, sid string, staff bool) (*Session, Snapshot) {
 	t.Helper()
-	s, v, err := r.Join(Admission{r.key, user, sid, staff, r.deadline})
+	s, v, err := r.Join(Admission{r.key, user, sid, staff, r.deadline, ""})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestRoom(t *testing.T) {
 }
 func TestExpiry(t *testing.T) {
 	r := host(t)
-	a := Admission{r.key, "p", "p", false, r.deadline}
+	a := Admission{r.key, "p", "p", false, r.deadline, ""}
 	a.Room.Epoch = "old"
 	if _, _, err := r.Join(a); err != ErrDenied {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestCore(t *testing.T) {
 	if again, _ := c.Open(k, deadline); again != r {
 		t.Fatal("duplicate")
 	}
-	a := Admission{k, "a", "A", true, deadline}
+	a := Admission{k, "a", "A", true, deadline, ""}
 	s, _, err := c.Join(a)
 	if err != nil {
 		t.Fatal(err)

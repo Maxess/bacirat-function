@@ -43,8 +43,10 @@ type Admission struct {
 	User, SID string
 	Staff     bool
 	Until     time.Time
+	Name      string
 }
 type Member struct {
+	Name      string `json:",omitempty"`
 	Sources   Rights `json:",omitempty"`
 	User, SID string
 	Staff     bool
@@ -59,6 +61,7 @@ type Stroke struct {
 }
 type Message struct{ User, Text string }
 type Snapshot struct {
+	View     View
 	Teaching bool `json:",omitempty"`
 	Page     Page
 	Pages    []PageInk
@@ -89,9 +92,11 @@ const (
 	SourcesChanged
 	Teaching
 	Undo
+	ViewChanged
 )
 
 type Event struct {
+	View    *View `json:",omitempty"`
 	Enabled bool  `json:",omitempty"`
 	Ink     uint8 `json:",omitempty"`
 	Page    *Page `json:",omitempty"`
@@ -130,6 +135,7 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
+	view        View
 	teaching    bool
 	dirty       map[*Session]struct{}
 	next        time.Time
@@ -299,7 +305,9 @@ func (st *state) emit(e Event) {
 		e.Seq = st.seq
 		e.At = st.now
 		st.observe(e)
-		if st.log != nil && st.log.writer.Encode(e) != nil {
+		diskEvent := e
+		diskEvent.Member.Name = ""
+		if st.log != nil && st.log.writer.Encode(diskEvent) != nil {
 			st.writeFailed = true
 			st.ended = true
 			for _, s := range st.people {
@@ -369,7 +377,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 				return ErrClosed
 			}
 		}
-		s = &Session{room: r, events: make(chan Event, 64), member: Member{User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
+		s = &Session{room: r, events: make(chan Event, 64), member: Member{Name: a.Name, User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
 		if a.Staff {
 			s.member.Rights = all
 		}
@@ -381,7 +389,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		if s.until.Before(st.next) {
 			st.next = s.until
 		}
-		snap = Snapshot{Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap = Snapshot{View: st.view, Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		for _, p := range st.people {
 			snap.People = append(snap.People, p.member)
 		}

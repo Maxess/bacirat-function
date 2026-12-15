@@ -10,7 +10,7 @@ const Deadline=Math.floor(Date.now()/1000)+180+Number(process.argv[4]||30);
 function ticket(User,action='ticket',Lesson=process.env.PORTAL_FIXTURE?'pion:bell-browser':'pion:browser'){return new Promise((resolve,reject)=>{
  if(process.env.MOVIE_TEST){Lesson='pion:bell-1-'+movieEpoch;if(action==='ticket'&&User==='teacher')action='record-ticket';}
  const req=http.request({socketPath,path:'/'+action,method:'POST'},res=>{let text='';res.on('data',b=>text+=b);res.on('end',()=>{if(res.statusCode===204)return resolve({closed:true});if(res.statusCode!==200)return reject(Error('control '+res.statusCode));resolve(JSON.parse(text))})});
- req.on('error',reject);req.end(JSON.stringify({Lesson,Epoch:process.env.MOVIE_TEST?movieEpoch:'test',User,SID:'PA_'+User,Staff:User==='teacher',Deadline}));
+ req.on('error',reject);req.end(JSON.stringify({Lesson,Epoch:process.env.MOVIE_TEST?movieEpoch:'test',User,Name:User==='teacher'?'مدرس':'مینا امینی',SID:'PA_'+User,Staff:User==='teacher',Deadline}));
 })}
 let browser,service,server,turn;
 const drivers=[];

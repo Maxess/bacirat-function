@@ -80,7 +80,7 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
     }
     if ($action === 'book-import')""")
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
-    <script type="module" src="<?= cl_html(cl_asset('pion-room.js')) ?>"></script>
+    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=follow1') ?>"></script>
     <?php elseif ($roomPage): ?>''')
 patch(room/'room-view.php','<section data-pilot=', '''<section data-movies="<?= !empty($pionLab['movies']) ? 'yes' : 'no' ?>" data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()

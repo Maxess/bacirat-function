@@ -50,6 +50,10 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.evaluate(()=>[...document.querySelectorAll('.board-toolbar button')].find(b=>b.textContent==='بازگشت قلم').click());
         await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
         console.log('PASS real pointer stroke and remote undo');
+        await a.click("#board-zoom-in");
+        await b.waitForFunction(()=>document.querySelector("#board-stage").style.transform==="scale(1.25)",{timeout:3000});
+        assert.ok(await a.$eval("#people",n=>n.textContent.includes("مینا امینی")&&!!n.querySelector("button svg")));
+        await a.click("#board-zoom");
         await a.click('#toggle-access');
         await a.waitForSelector('#all-mic-give',{visible:true,timeout:3000});
         await a.click('#all-mic-give');

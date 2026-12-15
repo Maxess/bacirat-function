@@ -45,6 +45,7 @@ type Request struct {
 	Lesson, Epoch, User, SID string
 	Staff                    bool
 	Deadline                 int64
+	Name                     string
 }
 
 func (g *Gateway) issue(req Request) (string, error) {
@@ -54,7 +55,7 @@ func (g *Gateway) issueWithCapture(req Request, capture *Capture) (string, error
 	now := time.Now()
 	until := time.Unix(req.Deadline, 0)
 	k := Key{req.Lesson, req.Epoch}
-	if !valid(req.User) || !valid(req.SID) || !until.After(now) || until.After(now.Add(3*time.Hour)) {
+	if len(req.Name) > 512 || !valid(req.User) || !valid(req.SID) || !until.After(now) || until.After(now.Add(3*time.Hour)) {
 		return "", ErrInvalid
 	}
 	var nonce [32]byte
@@ -87,7 +88,7 @@ func (g *Gateway) issueWithCapture(req Request, capture *Capture) (string, error
 	if _, err := g.core.Open(k, until); err != nil {
 		return "", err
 	}
-	g.pending[key] = ticket{capture, Admission{k, req.User, req.SID, req.Staff, until}, now.Add(15 * time.Second)}
+	g.pending[key] = ticket{capture, Admission{k, req.User, req.SID, req.Staff, until, req.Name}, now.Add(15 * time.Second)}
 	return key, nil
 }
 func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
@@ -165,6 +166,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	View                View
 	Enabled             bool
 	Ink                 uint8
 	Page                Page
@@ -194,6 +196,8 @@ func (g *Gateway) execute(s *Session, c command) error {
 		return s.bundleVideo(c.ID, c.Enabled)
 	case "post":
 		return s.Post(c.Text)
+	case "view":
+		return s.SetView(c.Page, c.View)
 	case "page":
 		return s.Show(c.Page)
 	case "draw":

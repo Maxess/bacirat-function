@@ -81,6 +81,11 @@ func (st *state) load(dir string) error {
 			}
 			st.board = st.board[:len(st.board)-1]
 			st.strokes--
+		case ViewChanged:
+			if e.View == nil || !e.View.valid() {
+				return ErrInvalid
+			}
+			st.view = *e.View
 		case PageChanged:
 			if e.Page == nil || st.switchPage(*e.Page) != nil {
 				return ErrInvalid
