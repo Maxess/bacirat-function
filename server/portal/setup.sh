@@ -65,8 +65,8 @@ if [[ ! -e $cfg ]]; then
   [[ $school =~ ^https://([a-z0-9.-]+)(/[a-zA-Z0-9_.-]+)*$ && $school != *..* ]] || { echo 'Invalid school URL'; exit 2; }
   schoolhost=${BASH_REMATCH[1]}
   [[ $schoolhost != "$domain" && $schoolhost != "$media" ]] || { echo 'Use distinct school, portal and media hosts.'; exit 2; }
-  read -rp 'Bridge path relative to school URL [class-bridge]: ' bridge
-  bridge=${bridge:-class-bridge}
+  read -rp 'Bridge path relative to school URL [plugins/class-bridge.php]: ' bridge
+  bridge=${bridge:-plugins/class-bridge.php}
   [[ $bridge =~ ^[a-zA-Z0-9_./-]+$ && $bridge != *..* ]] || exit 2
   url="$school/${bridge#/}"
   echo "School bridge: $url"

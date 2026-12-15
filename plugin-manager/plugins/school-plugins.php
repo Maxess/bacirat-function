@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-    const MPM_VERSION = '0.1.55';
+    const MPM_VERSION = '0.1.56';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -65,6 +65,7 @@ const MPM_CATALOG = [
         '0.4.41' => '4f7b4662aac13f0247d558d9034da72b8a565eaba93766c8ade949b8e2f18bda',
         '0.4.42' => 'ce15cd964521244a3bf174bf6193f0af45392cbd4f779dc501b58e04889e8396',
         '0.4.43' => '598157b0d677b762ddb39077c4f05668cf1ade182b8890db83d85151560d3cc8',
+        '0.5.0' => 'a94501b9c60e594651a8059a40b94f1ce1c490c40f1fd2687fa919cdbdf853ef',
         '0.4.44' => 'd672f6a1c20a2659136364a7490a46bf8e96320d988f5f517f42585893d4a38f',
     ],
 ];
@@ -117,7 +118,7 @@ function mpm_site_path(): string
     if (PHP_SAPI === 'cli') $path = $GLOBALS['MPM_CLI_SITE_PATH'] ?? '';
     else {
         $script = (string)($_SERVER['SCRIPT_NAME'] ?? '');
-        $path = preg_replace('~/(?:other-settings\.php|school-classroom-settings\.php|plugins/school-plugins\.php)$~D', '', $script);
+        $path = preg_replace('~/(?:other-settings\.php|school-classroom-settings\.php|plugins/school-plugins\.php|plugins/class-bridge\.php)$~D', '', $script);
         if ($path === $script) throw new MpmNotice('مسیر عمومی افزونه شناخته نشد.');
     }
     if (strlen($path) > 220 || !preg_match('~^(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*$~D', $path)) {
@@ -1291,7 +1292,7 @@ function mpm_dispatch(PDO $db, array $site, string $slug, string $route, string 
         }
         $manifest = mpm_manifest_for($dir, $row);
         $role = mpm_find_role($_SESSION ?? []);
-        $machineRoute = (in_array($route, ['events','recording'], true) && $slug === 'school-classroom')
+        $machineRoute = (in_array($route, ['events','recording','bridge'], true) && $slug === 'school-classroom')
             || ($route === 'job' && (($jobMode === 'cli' && PHP_SAPI === 'cli') || $jobMode === 'after-response'));
         if ($route === 'job' && !$machineRoute) {
             http_response_code(404);
@@ -1493,6 +1494,78 @@ function mpm_is_manager(PDO $db): bool
     return $row && (int)$row['status'] === 1 && $row['role'] === 'super_admin';
 }
 
+const MPM_BRIDGE_TABLES = ['students'=>'دانش‌آموزان','teachers'=>'دبیران','admins'=>'مدیران'];
+const MPM_BRIDGE_BOTS = ['bale'=>'بله','telegram'=>'تلگرام','rubika'=>'روبیکا'];
+
+function mpm_bridge_values(PDO $db, array $values, array $post, string $origin): array
+{
+    $portal = strtolower(rtrim(trim((string)($post['portal_origin'] ?? '')), '/'));
+    if (!str_starts_with($portal,'https://') || !mpm_hostname(substr($portal,8)) || $origin === $portal) {
+        throw new MpmNotice('نشانی HTTPS پرتال کلاس را بدون مسیر و جدا از سایت مدرسه وارد کنید.');
+    }
+    $values['portal_origin']=$portal;
+    $values['bridge_sync']=($post['bridge_sync'] ?? '')==='yes';
+    foreach (MPM_BRIDGE_BOTS as $provider=>$label) {
+        $values['notify_school_'.$provider]=($post['bot'][$provider] ?? '')==='yes';
+    }
+    $values['bridge_mapping']=[];
+    foreach (MPM_BRIDGE_TABLES as $table=>$label) {
+        foreach (['login_name','login_hash'] as $key) {
+            $column=trim($post['mapping'][$table][$key] ?? '');
+            if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/D',$column)) throw new MpmNotice('نام ستون ورود نامعتبر است.');
+            $values['bridge_mapping'][$table][$key]=$column;
+            if ($values['bridge_sync']) {
+                try { $db->query("SELECT `$column` FROM `$table` LIMIT 0"); }
+                catch (PDOException $e) { throw new MpmNotice('ستون '.$column.' در جدول '.$label.' یافت نشد.'); }
+            }
+        }
+    }
+    if (empty($values['bridge_key']) || ($post['rotate'] ?? '')==='yes') $values['bridge_key']=bin2hex(random_bytes(32));
+    return $values;
+}
+
+function mpm_bridge_form(PDO $db,array $row,array $values,string $base,string $action,string $csrf): void
+{
+    $slug=$row['slug'];
+    echo '<h3>اتصال مدرسه به کلاس روی سرور</h3><p>کلاس و ورود کاربران روی سرور اجرا می‌شود. فقط داده‌های انتخابی و گزارش پایان زنگ بین دو سامانه منتقل می‌شوند.</p>';
+    foreach (['آدرس سایت مدرسه'=>$base,'مسیر پل'=>'plugins/class-bridge.php','نشانی کامل پل'=>$base.'/plugins/class-bridge.php'] as $label=>$text) {
+        echo '<p>'.$label.' <code dir="ltr">'.mpm_html($text).'</code></p>';
+    }
+    if (!empty($values['bridge_key'])) {
+        if (($_SESSION['mpm_bridge_reveal'] ?? null)===($row['owner'].':'.$_SESSION['admin_id'])) {
+            unset($_SESSION['mpm_bridge_reveal']);
+            echo '<label>کلید مشترک • فقط برای نصب روی سرور <input dir="ltr" class="form-control" readonly value="'.mpm_html($values['bridge_key']).'"></label>';
+        } else {
+            echo '<form method="post" action="'.$action.'">';
+            mpm_hidden($csrf,'bridge-reveal',$slug);
+            echo '<button class="btn btn-secondary">نمایش کلید مشترک برای این بار</button></form>';
+        }
+    }
+    $store=mpm_check_store($db,$row);
+    foreach (['last-snapshot'=>'آخرین خروجی اطلاعات','last-attendance'=>'آخرین گزارش دریافتی'] as $key=>$label) {
+        $at=mpm_store_json_row($db,$store,'bridge',$key)['value']['at'] ?? null;
+        echo '<p>'.$label.': <bdi>'.($at ? gmdate('Y-m-d H:i',(int)$at).' UTC' : 'هنوز ثبت نشده').'</bdi></p>';
+    }
+    echo '<form method="post" action="'.$action.'">';
+    mpm_hidden($csrf,'bridge-save',$slug);
+    echo '<fieldset><legend>ارتباط و اعلان‌ها</legend><label>نشانی پرتال کلاس <input required type="url" dir="ltr" name="portal_origin" placeholder="https://class.example.ir" value="'.mpm_html($values['portal_origin'] ?? '').'"></label>'
+        .'<p><label><input type="checkbox" name="bridge_sync" value="yes" '.(!empty($values['bridge_sync'])?'checked':'').'> اجازهٔ دریافت اطلاعات مدرسه و هش ورود با دستور مدیر سرور</label></p>'
+        .'<details><summary>ستون‌های ورود در بانک مدرسه (نام ستون، نه رمز کاربر)</summary>';
+    foreach (MPM_BRIDGE_TABLES as $table=>$label) {
+        echo '<p>'.$label.' ';
+        foreach (['login_name'=>'username','login_hash'=>'password'] as $key=>$default) {
+            echo '<label>'.($key==='login_name'?'نام کاربری':'هش رمز').' <input dir="ltr" required name="mapping['.$table.']['.$key.']" value="'.mpm_html($values['bridge_mapping'][$table][$key] ?? $default).'"></label> ';
+        }
+        echo '</p>';
+    }
+    echo '</details><p>ارسال گزارش حضور با ربات‌های فعال همین مدرسه:</p>';
+    foreach (MPM_BRIDGE_BOTS as $provider=>$label) {
+        echo '<label><input type="checkbox" name="bot['.$provider.']" value="yes" '.(!empty($values['notify_school_'.$provider])?'checked':'').'> '.$label.'</label> ';
+    }
+    if (!empty($values['bridge_key'])) echo '<p><label><input type="checkbox" name="rotate" value="yes"> تولید کلید جایگزین (اتصال قبلی قطع می‌شود)</label></p>';
+    echo '<p><button class="btn btn-primary">'.(empty($values['bridge_key'])?'ذخیره و ساخت کلید مشترک':'ذخیره تنظیمات اتصال').'</button></p></fieldset></form>';
+}
+
 function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
 {
     $posted = $_POST['csrf'] ?? null;
@@ -1561,6 +1634,18 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             return 'غیرفعال شد؛ داده‌ها و فایل‌ها حفظ شدند.' . mpm_deactivate($db, $site, $dir, $row);
         }
         $manifest = mpm_manifest_for($dir, $row);
+        if (isset($manifest['routes']['bridge'])) {
+            if ($action === 'bridge-reveal') {
+                $_SESSION['mpm_bridge_reveal']=$row['owner'].':'.$_SESSION['admin_id'];
+                return 'کلید را فقط روی سرور خود وارد کنید.';
+            }
+            if ($action === 'bridge-save') {
+                $values=mpm_bridge_values($db,mpm_settings($db,$dir,$row),$_POST,$site['origin']);
+                mpm_write_settings($db,$dir,$row,$values);
+                return 'تنظیمات اتصال ذخیره شد. پس از فعال‌سازی، کلید مشترک را در نصب‌کنندهٔ سرور وارد کنید.';
+            }
+            if (!in_array($action,['bell-hours','enable'],true)) throw new MpmNotice('عملیات مربوط به نسخهٔ اجرایی کلاس است.');
+        }
         if ($action === 'pair-vps-recovery') {
             if (($_POST['confirm_old_vps_idle'] ?? null) !== 'yes') throw new MpmNotice('پیش از جفت‌سازی دوباره، بی‌کاری VPS قبلی را تأیید کن.');
             $upload = $_FILES['vps_pair'] ?? [];
@@ -1648,7 +1733,9 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
             if (mpm_owned_row($db, $row)['runtime'] !== null) throw new MpmNotice('اتاق قبلی هنوز بسته نشده است؛ ابتدا وضعیت VPS را بررسی کن.');
             mpm_require_classroom_idle($db, $row);
             $values = mpm_settings($db, $dir, $row);
-            if (empty($values['signal_url']) || empty($values['api_key']) || empty($values['api_secret'])) throw new MpmNotice('ابتدا تنظیمات رسانه را ذخیره کن.');
+            if (isset($manifest['routes']['bridge'])) {
+                if (empty($values['bridge_key']) || empty($values['portal_origin'])) throw new MpmNotice('ابتدا اتصال پرتال را ذخیره کنید.');
+            } elseif (empty($values['signal_url']) || empty($values['api_key']) || empty($values['api_secret'])) throw new MpmNotice('ابتدا تنظیمات رسانه را ذخیره کن.');
             foreach ($manifest['files'] as $name => $hash) mpm_verified_file($dir, $row, $manifest, $name);
             mpm_state($db, $row, 'enabled');
             return 'افزونه فعال شد و پیوندش در پنل‌ها ظاهر می‌شود.';
@@ -1871,6 +1958,8 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
         if ($runtimeError !== null) echo '<p role="alert">نشانگر اجرای قبلی خوانده نشد: ' . mpm_html($runtimeError) . '</p>';
         if ($idleReportError !== null) echo '<p role="alert">وضعیت بی‌کاری دفتر کلاس تأیید نشد: ' . mpm_html($idleReportError) . '</p>';
         $compatible = mpm_native_release($row);
+        $bridge = isset($manifest['routes']['bridge']);
+        if ($bridge && $settingsReadable) mpm_bridge_form($db,$row,$values,$siteBase,$action,$csrf);
         $recoveryPairAllowed = $manifest && $settingsReadable && $compatible && $row['state'] === 'disabled'
             && is_string($runtime) && $runtime !== '' && $idleReport !== null && $idleReport['busy'] !== []
             && array_filter($idleReport['busy'], static fn(array $item): bool => ($item['kind'] ?? '') !== 'active') === [];
@@ -1880,7 +1969,7 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
         if ($idleReport !== null && $idleReport['stale'] !== []) {
             echo '<p>در دفتر کلاس ' . count($idleReport['stale']) . ' اشاره‌گر یتیم یا متعلق به کار پایان‌یافته پیدا شد؛ این با زنگ/ضبط معتبر یکی نیست. تنظیمات و سابقه حفظ شده‌اند.</p>';
         }
-        if ($manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null
+        if (!$bridge && $manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null
             && $idleReport !== null && $idleReport['busy'] === [] && $idleReport['stale'] === []) {
             if (mpm_vps_pair_supported($row, $manifest)) {
                 echo '<form class="mb-3" method="post" enctype="multipart/form-data" action="' . $action . '">';
@@ -1903,7 +1992,7 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
             mpm_hidden($csrf, 'pair-vps-recovery', $slug);
             echo '</form>';
         }
-        if ($manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null
+        if (!$bridge && $manifest && $settingsReadable && $compatible && $row['state'] === 'disabled' && $runtime === null
             && $idleReport !== null && $idleReport['busy'] === [] && $idleReport['stale'] === []) {
             echo '<form class="mb-3" method="post" action="' . $action . '">';
             mpm_hidden($csrf, 'settings', $slug);
@@ -1972,7 +2061,7 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
                 version_compare($row['version'], MPM_CLASSROOM_PUPIL_TRIAL, '>='), $action);
         }
         if (!$compatible && !$pending) echo '<p>این نسخهٔ قدیمی را در حالت غیرفعال به بستهٔ یکپارچهٔ کلاس ارتقا بده.</p>';
-        if ($compatible && $manifest) {
+        if (!$bridge && $compatible && $manifest) {
             echo '<p>گیرندهٔ وب‌هوک LiveKit (در سرور رسانهٔ موجود): <br><code dir="ltr" style="overflow-wrap:anywhere">'
                 . mpm_html($siteBase . '/plugins/school-plugins.php?plugin=school-classroom&route=events') . '</code></p>';
             echo '<p class="text-muted">اعلان‌ها فقط به حساب‌های خصوصیِ متصل در ربات فعال همین سایت می‌رسند. برای آزمایش روی نسخهٔ کپی‌شده، آن‌ها را خاموش نگه دار.</p>';
@@ -2068,14 +2157,14 @@ function mpm_run(): void
             http_response_code(404);
             throw new MpmNotice('این افزونه در دسترس نیست.');
         }
-        if (!in_array($route, ['events','job','recording'], true)) require_once $root . '/includes/auth.php';
+        if (!in_array($route, ['events','job','recording','bridge'], true)) require_once $root . '/includes/auth.php';
         mpm_dispatch($db, $site, $plugin, $route);
     } catch (Throwable $error) {
         header('Cache-Control: no-store, private');
         $message = $error instanceof MpmNotice ? $error->getMessage() : 'مدیر افزونه‌ها موقتاً در دسترس نیست.';
         if (!$error instanceof MpmNotice) error_log('mtagbot plugin manager: request failed (' . get_class($error) . ')');
         if ((int)http_response_code() < 400) http_response_code(503);
-        if (in_array($route, ['api', 'events', 'recording', 'content', 'asset', 'pdf', 'job'], true)) {
+        if (in_array($route, ['api', 'bridge', 'events', 'recording', 'content', 'asset', 'pdf', 'job'], true)) {
             header('Content-Type: application/json; charset=UTF-8');
             echo json_encode(['ok' => false, 'message' => $message], JSON_UNESCAPED_UNICODE);
         } else {

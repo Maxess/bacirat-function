@@ -18,8 +18,8 @@ HOST = ROOT / 'plugin-manager'
 SRC = ROOT / 'school-addon/upload/online-classroom'
 LEGACY = ARTIFACTS / 'school-classroom-pilot-v0.1.0.zip'
 LEGACY_SHA = 'bebc35a02f57346880373a034ee493b757a8017a12812a133ab957358d9de161'
-VERSION = '0.4.44'
-MANAGER_VERSION = '0.1.55'
+VERSION = '0.5.0'
+MANAGER_VERSION = '0.1.56'
 SITE_MANAGER_BASE_VERSION = '0.1.45'
 SITE_MANAGER_BASE_UPDATE_SHA = '9c3b1edadeaf1b94c689364e840aeae08337fd6672d0e4949b3b1ed3dea41c66'
 SITE_MANAGER_BASE_FULL_SHA = '820488cdcb168bb49a0f404fce28b7b5c9d8028d1e86a77175137b7df753a12e'
@@ -139,58 +139,24 @@ def default_video_settings(presets):
 
 
 def plugin_entries(pdf_archive):
+    # The school keeps the original plugin identity and ledger, but serves no room assets.
+    with ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.44.zip') as previous:
+        raw = previous.read('plugin.json')
+    if hashlib.sha256(raw).hexdigest() != 'd672f6a1c20a2659136364a7490a46bf8e96320d988f5f517f42585893d4a38f':
+        raise ValueError('Unexpected predecessor')
+    old = json.loads(raw)
     files = {name: (SRC / name).read_bytes() for name in (
-        'index.php', 'core.php', 'calendar.php', 'api.php', 'deactivate.php', 'media.php', 'school.php', 'store.php', 'lesson.php',
-        'textbooks.php', 'textbooks-view.php', 'book-import.php', 'class-files.php',
-        'activity.php', 'content.php', 'events.php', 'reports.php', 'notifications.php', 'job.php', 'room-view.php',
-        'quality.php', 'video-presets.json', 'recording.php', 'recording-api.php', 'recordings-view.php', 'capacity.php',
-        'assets/classroom.js', 'assets/classroom-entry.js', 'assets/classroom.css', 'assets/board.js', 'assets/room-attention.js',
-    )}
-    if hashlib.sha256(LEGACY.read_bytes()).hexdigest() != LEGACY_SHA:
-        raise ValueError('Original reviewed SDK archive is not the published v0.1.0 ZIP')
-    with ZipFile(LEGACY) as archive:
-        for name in ('assets/livekit-client.umd.js', 'assets/livekit-client.LICENSE.txt'):
-            files[name] = archive.read(f'upload/online-classroom/{name}')
-    files.update(pdf_entries(pdf_archive))
-    presets = json.loads(files['video-presets.json'])
+        'core.php','calendar.php','media.php','school.php','store.php','notifications.php')}
+    for name in ('index.php','job.php','bridge.php','exchange.php'):
+        files[name] = (ROOT / 'school-addon/bridge' / name).read_bytes()
+    for name in ('data.php','transport.php'):
+        files[name] = (ROOT / 'server/portal' / name).read_bytes()
     manifest = {
-        'format': 1, 'id': 'school-classroom', 'version': VERSION, 'title': 'کلاس مجازی',
-        'menus': {role: 'کلاس مجازی' for role in ('student', 'teacher', 'admin', 'deputy')},
-        'report_menus': {role: 'حضور و غیاب کلاس مجازی' for role in ('teacher', 'admin', 'deputy')},
-        'routes': {'page': 'index.php', 'api': 'api.php', 'content': 'content.php', 'events': 'events.php', 'job': 'job.php', 'recording': 'recording-api.php', 'capacity': 'capacity.php'},
-        'store': True, 'pdf_resources': 'assets/pdf-resources.zip',
-        'preserve_settings_from': ['0.2.0', '0.2.1', '0.2.2', '0.2.3', '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14', '0.4.15', '0.4.16', '0.4.17', '0.4.18', '0.4.19', '0.4.20', '0.4.21', '0.4.22', '0.4.23', '0.4.24', '0.4.25', '0.4.26', '0.4.27', '0.4.28', '0.4.29', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.34', '0.4.35', '0.4.36', '0.4.37', '0.4.38', '0.4.39', '0.4.40', '0.4.41', '0.4.42', '0.4.43'],
-        'hooks': {'deactivate': 'deactivate.php'},
-        'settings': [
-            {'key': 'signal_url', 'type': 'wss', 'label': 'آدرس رسانه (wss://)'},
-            {'key': 'api_key', 'type': 'token', 'label': 'شناسهٔ رسانه (API Key)', 'min': 12, 'max': 64},
-            {'key': 'api_secret', 'type': 'secret', 'label': 'کلید خصوصی رسانه (API Secret)', 'min': 32, 'max': 128},
-            {'key': 'max_participants', 'type': 'integer', 'min': 4, 'max': 220, 'default': 4, 'label': 'سقف اتصال هر اتاق، شامل دبیر/مسئول (پیش‌فرض: ۴؛ تا ۲۲۰ برای گردهمایی ۲۰۰ کاربری)'},
-            {'key': 'screen_share', 'type': 'switch', 'label': 'اشتراک سبک صفحه (بدون صدای سیستم)'},
-            {'key': 'student_screen_share', 'type': 'switch', 'label': 'اشتراک صفحهٔ دانش‌آموز (با اجازهٔ موردی دبیر؛ نیازمند اشتراک صفحه)'},
-            {'key': 'camera_share', 'type': 'switch', 'label': 'وبکم کم‌مصرف (تصویر مربع، با اجازهٔ دبیر)'},
-            {'key': 'room_video_quality', 'type': 'switch', 'label': 'اجازهٔ تغییر کیفیت تصویر در اتاق هر کلاس (دبیر یا مسئول مجاز)'},
-            {'key': 'class_media_modes', 'type': 'class-modes', 'label': 'حالت رسانه برای هر کلاس'},
-            *default_video_settings(presets),
-            *video_settings(presets),
-            {'key': 'record_lessons', 'type': 'switch', 'label': 'ضبط اختیاری کلاس با سرویس جداگانهٔ VPS'},
-            {'key': 'recording_delay_minutes', 'type': 'integer', 'min': 1, 'max': 720, 'default': 180,
-             'label': 'فاصلهٔ پایان واقعی زنگ تا امکان شروع ساخت فیلم (دقیقه؛ پیش‌فرض: ۱۸۰)'},
-            {'key': 'recording_secret', 'type': 'secret', 'label': 'کلید مستقل سرویس ضبط (فقط برای ضبط؛ متفاوت از کلید رسانه)', 'min': 32, 'max': 128},
-            {'key': 'repeat_bells', 'type': 'switch', 'label': 'اجازهٔ برگزاری مجدد زنگ پایان‌یافته در همان روز (دستی، با گزارش جدا)'},
-            {'key': 'grade_classes', 'type': 'switch', 'label': 'فعالسازی برگزاری کلاس پایه ای (دانش‌آموزان هر پایه فقط با هم‌پایه‌ای‌ها)'},
-            {'key': 'general_class', 'type': 'switch', 'label': 'ورود به صورت کلی (یک کلاس برای دانش‌آموزان همهٔ پایه‌ها)'},
-            {'key': 'attendance_min_minutes', 'type': 'integer', 'min': 0, 'max': 120, 'default': 0,
-             'label': 'حداقل حضور برای اعلان (دقیقه؛ صفر: بدون حداقل)'},
-            {'key': 'notify_school_bale', 'type': 'switch', 'label': 'ارسال حضور به گفت‌وگوهای خصوصی ربات بله'},
-            {'key': 'notify_school_telegram', 'type': 'switch', 'label': 'ارسال حضور به گفت‌وگوهای خصوصی ربات تلگرام'},
-            {'key': 'notify_school_rubika', 'type': 'switch', 'label': 'ارسال حضور به گفت‌وگوهای خصوصی ربات روبیکا'},
-            {'key': 'bell_hours', 'type': 'bell-hours', 'label': 'ساعت زنگ‌های کلاس مجازی'},
-            {'key': 'bell_grace_minutes', 'type': 'select', 'default': '5',
-             'options': ['0', '5', '15', '20'],
-             'label': 'مهلت ورود/ادامهٔ زنگ پس از پایان ساعت زنگ (دقیقه؛ ۰: بدون مهلت)'},
-            {'key': 'friday_test', 'type': 'friday-test', 'label': 'آزمایش ۲۴ ساعتهٔ جمعه'},
-        ],
+        'format': 1, 'id': old['id'], 'version': VERSION, 'title': 'کلاس مجازی • ارتباط با سرور',
+        'menus': old['menus'], 'report_menus': {}, 'store': True, 'hooks': {},
+        'routes': {'page':'index.php','job':'job.php','bridge':'bridge.php'},
+        'preserve_settings_from': [*old['preserve_settings_from'],old['version']],
+        'settings': [f for f in old['settings'] if f['key']=='bell_hours'],
         'files': {name: hashlib.sha256(content).hexdigest() for name, content in files.items()},
     }
     files['plugin.json'] = (json.dumps(manifest, sort_keys=True, ensure_ascii=False, indent=2) + '\n').encode()
@@ -407,6 +373,7 @@ def site_managers(output_dir, gateway):
         with ZipFile(BytesIO(verified_release(base, digest))) as archive:
             entries = {name: archive.read(name) for name in archive.namelist()}
         entries['plugins/school-plugins.php'] = gateway
+        entries['plugins/class-bridge.php'] = (HOST / 'plugins/class-bridge.php').read_bytes()
         if stem == 'baci-plugin-manager':
             entries['README-fa.md'] = (HOST / 'README-fa.md').read_bytes()
         write_zip(output_dir / f'{stem}-v{MANAGER_VERSION}.zip', entries)
@@ -437,7 +404,7 @@ def main():
         build(opts.output_dir)
         return
     # This incomplete site build is a candidate, never the published site release.
-    opts.output_dir = opts.output_dir or (ARTIFACTS if opts.pairing_manager or opts.recorder_only else ARTIFACTS / 'candidates/site-0.4.44')
+    opts.output_dir = opts.output_dir or (ARTIFACTS if opts.pairing_manager or opts.recorder_only else ARTIFACTS / 'candidates/site-0.5.0')
     if opts.pairing_manager:
         if opts.approve_reviewed_manifest or opts.pdf_archive or opts.native_build:
             parser.error('the pairing updater does not rebuild the published site or VPS programs')

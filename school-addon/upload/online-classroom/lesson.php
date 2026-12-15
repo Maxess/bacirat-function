@@ -984,7 +984,7 @@ function cl_finish_lesson(ClassroomStore $s, array $cfg, array $lesson, int $now
             $providers = array_values(array_filter(['bale','rubika','telegram'], static fn($p) => ($cfg['notify_school_' . $p] ?? false) === true));
             if (!empty(cl_manager_context()['portal']) && $lesson['active_seconds'] > 0) {
                 $s->put('portal-outbox', $id, array_intersect_key($lesson, array_flip([
-                    'id','phase','class_id','class_name','subject','date','period','started','ended','active_seconds',
+                    'id','phase','year','class_id','class_name','subject','date','period','started','ended','active_seconds',
                     'repeat_of','attendance_min_minutes','first_seen','seconds','roster',
                 ])));
             } elseif ($providers && $lesson['active_seconds'] > 0) $s->put('host-pending', $id, ['providers'=>$providers]);

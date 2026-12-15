@@ -1,0 +1,41 @@
+<?php
+declare(strict_types=1);
+function ensureBridge(bool $valid):void {if (!$valid) throw new RuntimeException('Bridge migration failed');}
+$work=sys_get_temp_dir().'/bridge-test-'.bin2hex(random_bytes(6));
+$root=$work.'/public_html';
+mkdir($root.'/plugins',0755,true);
+mkdir($root.'/includes');
+copy(__DIR__.'/../plugin-manager/plugins/school-plugins.php',$root.'/plugins/school-plugins.php');
+copy(__DIR__.'/../school-addon/upload/online-classroom/calendar.php',$root.'/includes/classroom-calendar.php');
+require $root.'/plugins/school-plugins.php';
+try {
+    $_SERVER['DOCUMENT_ROOT']=$root;
+    $_SERVER['HTTP_HOST']='school.example.org';
+    $_SERVER['HTTPS']='on';
+    $_SERVER['SCRIPT_NAME']='/school-classroom-settings.php';
+    $_SESSION=['admin_id'=>1];
+    $db=new PDO('sqlite::memory:');
+    $origin=mpm_origin();
+    $site=mpm_initialize($db,$origin,$work.'/private');
+    $dir=$site['private_dir'];
+    $slug='school-classroom';
+    $packages=__DIR__.'/../artifacts/school-classroom-plugin-v';
+    mpm_install($db,$dir,$packages.'0.4.44.zip');
+    $row=mpm_row($db,$slug);
+    mpm_write_settings($db,$dir,$row,['bell_hours'=>['1'=>['start'=>'08:00']]]);
+    ensureBridge(mpm_install($db,$dir,$packages.'0.5.0.zip'));
+    ensureBridge(mpm_row($db,$slug)['owner']===$row['owner']);
+    $_POST=['slug'=>$slug,'csrf'=>'test','action'=>'bridge-save','portal_origin'=>'https://class.example.org'];
+    foreach (MPM_BRIDGE_TABLES as $table=>$label) $_POST['mapping'][$table]=['login_name'=>'username','login_hash'=>'password'];
+    mpm_post($db,$site,$origin,'test');
+    $settings=mpm_settings($db,$dir,mpm_row($db,$slug));
+    ensureBridge(strlen($settings['bridge_key'])===64 && $settings['bell_hours'][1]['start']==='08:00');
+    $_POST['action']='enable';
+    mpm_post($db,$site,$origin,'test');
+    ob_start();
+    mpm_render_settings($db,$site,'test','');
+    $html=ob_get_clean();
+    ensureBridge(str_contains($html,'plugins/class-bridge.php') && !str_contains($html,$settings['bridge_key']) && !str_contains($html,'route=events'));
+    mpm_dispatch($db,$site,$slug,'job',PHP_SAPI==='cli'?'cli':'after-response');
+    echo "PASS manager 0.4.44 -> 0.5.0, encrypted settings, existing ledger, activation and job\n";
+} finally {mpm_remove_tree($work);}
