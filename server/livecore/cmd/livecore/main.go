@@ -3,6 +3,7 @@ package main
 import (
 	"baci/livecore"
 	"context"
+	"encoding/json"
 	"flag"
 	"log"
 	"net"
@@ -20,12 +21,29 @@ func main() {
 	socket := flag.String("socket", "/run/baci-live/control.sock", "private admission socket")
 	dir := flag.String("journal", "", "optional private event journal directory")
 	port := flag.Uint("port", 7896, "loopback port")
+	media := flag.String("media-credentials", "", "optional private JSON for isolated media rooms only")
 	flag.Parse()
 	u, e := url.Parse(*origin)
 	if e != nil || u.Scheme != "https" || u.Host == "" || *origin != "https://"+u.Host {
 		log.Fatal("invalid origin")
 	}
 	g := livecore.NewGateway(*origin, *dir)
+	if *media != "" {
+		info, err := os.Lstat(*media)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
+			log.Fatal("private regular credentials file required")
+		}
+		raw, err := os.ReadFile(*media)
+		var cfg struct {
+			APIKey, APISecret string
+			ScreenAudio       bool
+		}
+		if err != nil || json.Unmarshal(raw, &cfg) != nil || cfg.APIKey == "" || cfg.APISecret == "" {
+			log.Fatal("invalid media config")
+		}
+		g.SFU = livecore.NewLiveKit(cfg.APIKey, cfg.APISecret)
+		g.ScreenAudio = cfg.ScreenAudio
+	}
 	syscall.Umask(0077)
 	control, e := net.Listen("unix", *socket)
 	if e != nil {

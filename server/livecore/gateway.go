@@ -18,11 +18,13 @@ import (
 // Gateway has two trust boundaries. Control is ONLY for a filesystem-protected
 // Unix socket. Public sockets cannot specify identities, roles or room names.
 type Gateway struct {
-	Origin  string
-	core    Core
-	mu      sync.Mutex
-	pending map[string]ticket
-	closed  map[Key]time.Time
+	SFU         *LiveKit
+	ScreenAudio bool
+	Origin      string
+	core        Core
+	mu          sync.Mutex
+	pending     map[string]ticket
+	closed      map[Key]time.Time
 }
 
 func NewGateway(origin, dir string) *Gateway {
@@ -152,6 +154,14 @@ func (g *Gateway) execute(s *Session, c command) error {
 	case "clear":
 		return s.Clear()
 	case "grant":
+		if strings.HasPrefix(s.room.key.Lesson, "media:") {
+			transport := strings.TrimPrefix(s.room.key.Lesson, "media:")
+			if g.SFU == nil || !strings.HasSuffix(transport, "-"+s.room.key.Epoch) {
+				return ErrDenied
+			}
+			controller := MediaController{Room: s.room, Transport: transport, SFU: g.SFU, ScreenAudio: g.ScreenAudio}
+			return controller.Grant(s, c.User, c.SID, c.Rights)
+		}
 		return s.Grant(c.User, c.SID, c.Rights)
 	case "end":
 		g.mu.Lock()

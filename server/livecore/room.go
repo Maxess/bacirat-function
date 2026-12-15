@@ -5,6 +5,7 @@ package livecore
 import (
 	"errors"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -99,6 +100,7 @@ func (s *Session) Events() <-chan Event { return s.events }
 func (s *Session) Reason() error { return s.reason }
 
 type Room struct {
+	mediaMu  sync.Mutex
 	key      Key
 	deadline time.Time
 	inbox    chan func(*state)
@@ -125,7 +127,7 @@ func newRoom(key Key, deadline time.Time, dir string) (*Room, error) {
 	if !valid(key.Lesson) || !valid(key.Epoch) || !deadline.After(time.Now()) {
 		return nil, ErrInvalid
 	}
-	r := &Room{key, deadline, make(chan func(*state)), make(chan struct{})}
+	r := &Room{key: key, deadline: deadline, inbox: make(chan func(*state)), done: make(chan struct{})}
 	st := &state{r: r, people: make(map[string]*Session)}
 	if err := st.load(dir); err != nil {
 		st.log.close()
@@ -313,17 +315,19 @@ func (s *Session) apply(fn func(*state) error) error {
 func (s *Session) Leave() error {
 	return s.apply(func(st *state) error { st.remove(s, nil); st.emit(Event{Kind: Left, Member: s.member}); return nil })
 }
+func (st *state) setRights(p *Session, r Rights) {
+	if p.member.Rights != r {
+		p.member.Rights = r
+		st.emit(Event{Kind: Granted, Member: p.member})
+	}
+}
 func (s *Session) Grant(user, sid string, rights Rights) error {
 	return s.apply(func(st *state) error {
 		p := st.people[user]
 		if !s.member.Staff || p == nil || p.member.SID != sid || p.member.Staff || rights & ^all != 0 {
 			return ErrDenied
 		}
-		if p.member.Rights == rights {
-			return nil
-		}
-		p.member.Rights = rights
-		st.emit(Event{Kind: Granted, Member: p.member})
+		st.setRights(p, rights)
 		return nil
 	})
 }
