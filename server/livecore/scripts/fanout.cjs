@@ -3,8 +3,8 @@
 const fs=require('node:fs');
 const {execFileSync}=require('node:child_process');
 const {setTimeout:wait}=require('node:timers/promises');
-module.exports=async function fanout(page,issue,service,count,seconds){
-    if(!Number.isInteger(count)||count<1||count>59||!Number.isInteger(seconds)||seconds<5||seconds>120) throw Error('expected 1..59 pupils and 5..120 seconds');
+module.exports=async function fanout(page,issue,service,count,seconds,barrier){
+    if(!Number.isInteger(count)||count<1||count>59||!Number.isInteger(seconds)||seconds<5||seconds>9900) throw Error('expected 1..59 pupils and 5..9900 seconds');
     const hz=Number(execFileSync('getconf',['CLK_TCK']));
     let peakKiB=0,peakFD=0;
     function sample(){
@@ -51,7 +51,8 @@ module.exports=async function fanout(page,issue,service,count,seconds){
             return result;
         }));
     },count);
-    await page.waitForFunction(()=>pupils.every(({tracks})=>tracks.mic?.currentTime>0&&tracks.camera?.videoWidth===320),{timeout:30000});
+    await page.waitForFunction(()=>pupils.every(({tracks})=>tracks.mic?.currentTime>0&&tracks.camera?.videoWidth===320),{timeout:90000});
+    await barrier();
     const read=()=>page.evaluate(()=>readPupils());
     const before=await read(),start=performance.now(),cpu=sample();
     let last=before;
@@ -64,12 +65,14 @@ module.exports=async function fanout(page,issue,service,count,seconds){
             if((![1,2].includes(p.ids.length))||p.ids.join()!==prev.ids.join()||p.playback<=prev.playback||p.audio<=prev.audio||p.frames<=prev.frames)throw Error(`stalled or replaced subscriber ${j} at ${i}s: ${JSON.stringify([prev,p])}`);
         });
         last=current;
+        if(i%300===0)console.log('progress',i,peakKiB,peakFD);
     }
     const elapsed=(performance.now()-start)/1000;
     const diff=key=>last.map((p,i)=>p[key]-before[i][key]);
     const sum=key=>diff(key).reduce((a,b)=>a+b,0);
-    console.log({pupils:count,receiverPCs:last.reduce((n,p)=>n+p.ids.length,0),seconds:elapsed,additionalTicketRequests:admissions,peakKiB,peakFD,
+    const result={pupils:count,receiverPCs:last.reduce((n,p)=>n+p.ids.length,0),seconds:elapsed,additionalTicketRequests:admissions,peakKiB,peakFD,
         coreCPUPercent:100*(sample()-cpu)/elapsed,minFPS:Math.min(...diff('frames'))/elapsed,
-        minAudioPlayback:Math.min(...diff('playback')),aggregatePayloadMbps:8*sum('bytes')/elapsed/1e6,lost:sum('lost')});
+        minAudioPlayback:Math.min(...diff('playback')),aggregatePayloadMbps:8*sum('bytes')/elapsed/1e6,lost:sum('lost')};console.log(result);
     await page.evaluate(()=>pupils.forEach(({room})=>room.close()));
+    return result;
 };

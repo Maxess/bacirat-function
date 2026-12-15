@@ -24,14 +24,14 @@ node --check "$work/lab/school-addon/upload/online-classroom/assets/classroom.js
  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/baci-live" ./cmd/livecore
 )
 node server/livecore/scripts/pilot-test.cjs "$work/baci-live" "$work/lab/school-addon/upload/online-classroom/assets/classroom.js"
-(cd "$work/lab"; bash server/portal/prepare-assets.sh "$work/lab"; cp -R --parents server/portal/{bootstrap.php,cli.php,live-adapter.php,public/index.php,static-livepilot1} school-addon/upload/online-classroom/{reports.php,store.php,lesson.php,api.php,events.php,index.php,room-view.php,assets/classroom.js,assets/pion-room.js} "$work/overlay")
-cp server/livecore/pilot/{baci-live.service,LAB-fa.md} "$work/"
+(cd "$work/lab"; bash server/portal/prepare-assets.sh "$work/lab"; cp -R --parents server/portal/{bootstrap.php,cli.php,movie.php,live-adapter.php,public/index.php,static-livepilot1} school-addon/upload/online-classroom/{reports.php,store.php,lesson.php,api.php,events.php,index.php,room-view.php,assets/classroom.js,assets/pion-room.js} "$work/overlay")
+cp server/livecore/pilot/{baci-live.service,baci-movies.service,baci-movies.timer,LAB-fa.md} "$work/"
 cp server/livecore/pilot/pion-client.mjs "$work/"
 mkdir -p "$work/server/livecore/scripts" "$work/server/recorder"
-cp server/livecore/scripts/{delivery.py,render.py} "$work/server/livecore/scripts/"
+cp server/livecore/scripts/{delivery.py,render.py,movie_queue.py} "$work/server/livecore/scripts/"
 cp server/recorder/transport.py "$work/server/recorder/"
 cp server/livecore/scripts/{soak.cjs,render.py} "$work/"
 cp "$(cd server/livecore && go list -m -f '{{.Dir}}' github.com/gorilla/websocket)/LICENSE" "$work/GORILLA-LICENSE"
 cp server/livecore/pilot/GO-LICENSE "$work/GO-LICENSE"
-tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 -czf "$out" overlay baci-live baci-live.service LAB-fa.md pion-client.mjs soak.cjs render.py GORILLA-LICENSE GO-LICENSE licenses server
+tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 -czf "$out" overlay baci-live baci-live.service baci-movies.service baci-movies.timer LAB-fa.md pion-client.mjs soak.cjs render.py GORILLA-LICENSE GO-LICENSE licenses server
 sha256sum "$out"

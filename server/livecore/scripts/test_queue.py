@@ -1,0 +1,39 @@
+import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+import movie_queue as queue
+import delivery
+
+
+class Queue(unittest.TestCase):
+    def test_receipt_retry_never_resends(self):
+        epoch = 'b'*24
+        calls = []
+        saved = []
+        def control(action, **args):
+            if action=='list': return [epoch]
+            if action=='permit': return dict(epoch=epoch,until=4000000000)
+            saved.append(args)
+        def send(permit, path):
+            calls.append(path.read_bytes())
+            return 'accepted','42'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(queue,'WORK',Path(tmp)), patch.object(delivery,'send_video',send), patch.object(delivery,'render',lambda job,path:path.write_bytes(b'film')):
+            (Path(tmp)/epoch).mkdir(mode=0o700)
+            worker=lambda e,p=None:queue.process(e,p)
+            queue.dispatch(control,worker)
+            queue.dispatch(control,worker)
+            self.assertEqual(calls,[b'film'])
+            self.assertEqual(saved,[dict(epoch=epoch,result='accepted',receipt='42')]*2)
+
+    def test_denied(self):
+        calls=[]
+        def control(action,**kw):return ['a'*24] if action=='list' else []
+        def worker(epoch,permit=None):
+            calls.append(permit)
+            return {'result':'ready'}
+        queue.dispatch(control,worker)
+        self.assertEqual(calls,[None])
+
+
+if __name__=='__main__': unittest.main()

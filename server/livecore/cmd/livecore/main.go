@@ -42,10 +42,18 @@ func main() {
 		var cfg struct {
 			Network livecore.Network
 			Capture *livecore.Capture
+			Movies  string
 		}
 		raw, e := os.ReadFile(*network)
 		if e != nil || json.Unmarshal(raw, &cfg) != nil || g.ConfigureNetwork(cfg.Network) != nil {
 			log.Fatal("invalid network")
+		}
+		if cfg.Movies != "" {
+			d, e := os.Lstat(cfg.Movies)
+			if cfg.Capture != nil || e != nil || !d.IsDir() || d.Mode().Perm()&0077 != 0 {
+				log.Fatal("invalid private movie directory")
+			}
+			g.Movies = cfg.Movies
 		}
 		if c := cfg.Capture; c != nil {
 			d, e := os.Lstat(c.Directory)

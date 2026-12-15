@@ -71,6 +71,7 @@ patch(j,"            await api('chat',", """            if (root.dataset.pilot==
 for f in [portal/'public/index.php',portal/'prepare-assets.sh']:
     patch(f,'static-529','static-livepilot1')
 changes[portal/'public/index.php']=changes[portal/'public/index.php'].replace('portal-529','portal-livepilot1')
+changes[portal/'movie.php']=(src/'movie.php').read_text()
 changes[portal/'live-adapter.php']=(src/'adapter.php').read_text()
 patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($context['portal']) && ($lab=pionLab($class['id'])) !== null) {
         if (($lab['schedule'] ?? false)===true) return cl_class_lock($s,$cfg,$class['id'],static fn()=>pionScheduled($s,$cfg,$class,$actor,$body,time(),'pilotControl'));
@@ -81,7 +82,7 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
     <script type="module" src="<?= cl_html(cl_asset('pion-room.js')) ?>"></script>
     <?php elseif ($roomPage): ?>''')
-patch(room/'room-view.php','<section data-pilot=', '''<section data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
+patch(room/'room-view.php','<section data-pilot=', '''<section data-movies="<?= !empty($pionLab['movies']) ? 'yes' : 'no' ?>" data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
 patch(room/'reports.php', '        <section class="card report-summary">', '''        <section class="card report-summary">
             <?php if (isset($r['pion_epoch'])): ?>

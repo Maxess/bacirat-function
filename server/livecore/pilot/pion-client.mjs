@@ -258,7 +258,7 @@ export class PionRoom {
                 this.seq=s.Seq;
                 this.people=new Map(s.People.map(m=>[m.User,m]));
                 this.clearReceivers();
-                const cfg={iceServers:packet.iceServers||[]};
+                const cfg={iceServers:packet.iceServers||[],iceTransportPolicy:packet.relayOnly?"relay":"all"};
                 if (this.media) this.media.rebind(this.ws,cfg,s.People);
                 else {
                     this.media=new ClassroomMedia(this.ws,cfg);

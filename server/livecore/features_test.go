@@ -11,6 +11,9 @@ import (
 
 func TestNetwork(t *testing.T) {
 	g := NewGateway("https://test.invalid", "")
+	if g.ConfigureNetwork(Network{RelayOnly: true}) == nil {
+		t.Fatal("relay without TURN")
+	}
 	if g.ConfigureNetwork(Network{PublicIP: "127.0.0.1"}) == nil {
 		t.Fatal("loopback")
 	}
@@ -135,4 +138,23 @@ func TestBoardSupervision(t *testing.T) {
 	}
 	a.Leave()
 	check(false)
+}
+
+func TestMovieScope(t *testing.T) {
+	g := NewGateway("https://test.invalid", "")
+	g.Movies = t.TempDir()
+	epoch := strings.Repeat("a", 24)
+	req := Request{Lesson: "pion:bell-10-" + epoch, Epoch: epoch}
+	if _, err := g.recording(req); err == nil {
+		t.Fatal("student capture")
+	}
+	req.Staff = true
+	c, err := g.recording(req)
+	if err != nil || c.Directory != filepath.Join(g.Movies, epoch) {
+		t.Fatal(err)
+	}
+	req.Epoch = "../"
+	if _, err := g.recording(req); err == nil {
+		t.Fatal("epoch mismatch")
+	}
 }

@@ -4,11 +4,11 @@ declare(strict_types=1);
 // the normal portal checks in api.php. The socket is not an HTTP route in Caddy.
 function pilotClass(int $class): bool
 {
-    return $class > 0 && (string)$class === trim((string)@file_get_contents('/etc/baci/live-pilot-class'));
+    return $class > 0 && in_array((string)$class,explode(',',trim((string)@file_get_contents('/etc/baci/live-pilot-class'))),true);
 }
 function pilotControl(string $command, string $room, array $claims,bool $pion=false): ?array
 {
-    if (!in_array($command,['ticket','leave','retire','credit','report'],true)) return null;
+    if (!in_array($command,['ticket','record-ticket','leave','retire','credit','report'],true)) return null;
     $ch=curl_init('http://localhost/'.$command);
     curl_setopt_array($ch,[CURLOPT_UNIX_SOCKET_PATH=>'/run/baci-live/control.sock',CURLOPT_PROXY=>'',
         CURLOPT_TIMEOUT_MS=>($command==='credit' ? 80 : 500),CURLOPT_RETURNTRANSFER=>true,CURLOPT_FOLLOWLOCATION=>false,
@@ -66,6 +66,10 @@ function pionLab(int $class): ?array
 {
     if (!pilotClass($class)) return null;
     $lab=json_decode((string)@file_get_contents('/etc/baci/pion-lab.json'),true);
+    if (is_array($lab) && ($lab['schedule']??false)===true && isset($lab['classes'])) {
+        if (!is_array($lab['classes']) || !in_array($class,$lab['classes'],true)) throw new ClassroomError(503,'کلاس در فهرست هسته نیست.');
+        $lab['class']=$class;
+    }
     if (!is_array($lab) || ($lab['class'] ?? null)!==$class) return null;
     if (($lab['schedule'] ?? false)===true) return $lab;
     if (!is_string($lab['epoch'] ?? null) || !preg_match('/^[a-f0-9]{24}$/D',$lab['epoch'])
@@ -170,6 +174,14 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
                 'attendance_min_minutes'=>cl_attendance_minimum($cfg),'roster'=>cl_roster($s->db,$class),
                 'class'=>$class['id'],'start'=>$now,'end'=>$end,'key'=>$key];
             if ($repeat) $current['repeat_of']=$repeat;
+            if (($body['record']??false)===true) {
+                if (empty(pionLab($class['id'])['movies']) || !cl_rec_enabled($cfg) || !$slotId || !($target=cl_rec_link($s,$class))
+                    || (cl_rec_bot($target['provider'])['revision']??null)!==$target['bot']
+                    || !cl_rec_inventory($s->db,$target['provider'],$target['chat'])) {
+                    throw new ClassroomError(403,'ضبط یا گروه مقصد تنظیم نشده است.');
+                }
+                $current['movie']=['target'=>$target,'delay'=>cl_rec_delay($cfg)];
+            }
             $new=true;
         }
     }
@@ -177,7 +189,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
     if ($staff && ($current['host']!==$actor['identity'] || !cl_assigned($actor,$current['teacher']))) {
         throw new ClassroomError(403,'ورود به این زنگ برای شما مجاز نیست.');
     }
-    $reply=$control('ticket','bell-'.$id.'-'.$current['epoch'],['User'=>$actor['identity'],'SID'=>'PA_'.bin2hex(random_bytes(12)),
+    $reply=$control($staff&&isset($current['movie'])?'record-ticket':'ticket','bell-'.$id.'-'.$current['epoch'],['User'=>$actor['identity'],'SID'=>'PA_'.bin2hex(random_bytes(12)),
         'Staff'=>$staff,'Deadline'=>$current['end']],true);
     if (!preg_match('/^[a-f0-9]{64}$/D',$reply['ticket'] ?? '')) throw new ClassroomError(503,'مجوز هسته دریافت نشد.');
     if ($new) {
@@ -191,7 +203,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
             throw $e;
         }
     }
-    return ['ticket'=>$reply['ticket'],'epoch'=>$current['epoch'],'subject'=>$current['subject'],'period'=>$current['period']];
+    return ['ticket'=>$reply['ticket'],'recording'=>isset($current['movie']),'epoch'=>$current['epoch'],'subject'=>$current['subject'],'period'=>$current['period']];
 }
 
 // Durable handoff. A failed import cannot reserve the classroom or overwrite
@@ -238,6 +250,11 @@ function pionImport(ClassroomStore $s,array $bell,callable $control): bool
                 'teacher_name','active_seconds','started','ended']));
             $key=sprintf('%012d:%s',$row['created'],$id);
             $s->put('lesson',$id,$row);
+            if (isset($bell['movie']) && empty($report['Recovered'])) {
+                $after=$end+60*$bell['movie']['delay'];
+                $s->put('pion_movies',$bell['epoch'],['epoch'=>$bell['epoch'],'class'=>$bell['class'],'year'=>$bell['year'],
+                    'id'=>$id,'after'=>$after,'expires'=>$after+86400,'target'=>$bell['movie']['target']]);
+            }
             $s->put('reports',$key,$entry);
             $s->put('reports:teacher-'.$row['teacher'],$key,$entry);
         }

@@ -20,6 +20,7 @@ import (
 type Gateway struct {
 	network     *pionNetwork
 	Capture     *Capture
+	Movies      string
 	SFU         *LiveKit
 	ScreenAudio bool
 	Origin      string
@@ -36,6 +37,7 @@ func NewGateway(origin, dir string) *Gateway {
 }
 
 type ticket struct {
+	capture *Capture
 	a       Admission
 	expires time.Time
 }
@@ -46,6 +48,9 @@ type Request struct {
 }
 
 func (g *Gateway) issue(req Request) (string, error) {
+	return g.issueWithCapture(req, nil)
+}
+func (g *Gateway) issueWithCapture(req Request, capture *Capture) (string, error) {
 	now := time.Now()
 	until := time.Unix(req.Deadline, 0)
 	k := Key{req.Lesson, req.Epoch}
@@ -82,7 +87,7 @@ func (g *Gateway) issue(req Request) (string, error) {
 	if _, err := g.core.Open(k, until); err != nil {
 		return "", err
 	}
-	g.pending[key] = ticket{Admission{k, req.User, req.SID, req.Staff, until}, now.Add(15 * time.Second)}
+	g.pending[key] = ticket{capture, Admission{k, req.User, req.SID, req.Staff, until}, now.Add(15 * time.Second)}
 	return key, nil
 }
 func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
@@ -94,7 +99,11 @@ func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
 		return nil, Snapshot{}, ErrDenied
 	}
 	// A new portal-confirmed ticket can replace a lost socket on the same media SID.
-	return g.core.join(t.a, true)
+	s, snap, err := g.core.join(t.a, true)
+	if err == nil {
+		s.capture = t.capture
+	}
+	return s, snap, err
 }
 func (g *Gateway) Stop() {
 	g.core.Stop()
@@ -108,7 +117,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 		creditHandler(w, r)
 		return
 	}
-	if r.Method != "POST" || (r.URL.Path != "/ticket" && r.URL.Path != "/retire" && r.URL.Path != "/leave" && r.URL.Path != "/report") {
+	if r.Method != "POST" || (r.URL.Path != "/ticket" && r.URL.Path != "/record-ticket" && r.URL.Path != "/retire" && r.URL.Path != "/leave" && r.URL.Path != "/report") {
 		http.NotFound(w, r)
 		return
 	}
@@ -129,7 +138,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(report)
 		return
 	}
-	if r.URL.Path != "/ticket" {
+	if r.URL.Path != "/ticket" && r.URL.Path != "/record-ticket" {
 		if err := g.retire(req, r.URL.Path == "/retire"); err != nil && err != ErrClosed {
 			http.Error(w, "invalid", 400)
 			return
@@ -137,7 +146,16 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	token, err := g.issue(req)
+	var capture *Capture
+	if r.URL.Path == "/record-ticket" {
+		var e error
+		capture, e = g.recording(req)
+		if e != nil {
+			http.Error(w, "recording unavailable", 403)
+			return
+		}
+	}
+	token, err := g.issueWithCapture(req, capture)
 	if err != nil {
 		http.Error(w, "denied", 403)
 		return
@@ -252,9 +270,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if pionRoom {
 		welcome["bundleAV"] = true
 		s.network = g.network
-		s.capture = g.Capture
+		if s.capture == nil {
+			s.capture = g.Capture
+		}
 		if g.network != nil {
 			welcome["iceServers"] = g.network.cfg.ice(s.until)
+			welcome["relayOnly"] = g.network.cfg.RelayOnly
 		}
 	}
 	if send(ws, welcome) != nil {

@@ -55,3 +55,15 @@ $deny($guest+['pion_epoch'=>$epoch],$join,$t+11);
 checkBell($run($guest+['pion_epoch'=>$again['epoch']],$join,$t+11)['epoch']===$again['epoch']);
 $deny($guest+['pion_epoch'=>$again['epoch']],['action'=>'pion-invite','epoch'=>$again['epoch']],$t+11);
 echo "PION-REPEAT-GUEST OK\n";
+$closeRepeat=['action'=>'pion-close','epoch'=>$again['epoch']];
+$run($teacher,$closeRepeat,$t+15);
+$repeatJob=array_values($s->rows('pion_pending',1))[0];
+$repeatJob['movie']=['target'=>['provider'=>'bale','chat'=>'test','bot'=>'revision'],'delay'=>5];
+$s->put('pion_pending',$repeatJob['key'],$repeatJob);
+$second=['Room'=>['Lesson'=>'pion:bell-10-'.$again['epoch'],'Epoch'=>$again['epoch']],
+    'Started'=>$t+10,'Ended'=>$t+15,'Active'=>4,'Seconds'=>[],'First'=>[]];
+checkBell(pionImport($s,$repeatJob,fn()=>$second));
+$movie=$s->get('pion_movies',$again['epoch']);
+checkBell($movie['after']===$t+315 && $movie['target']===$repeatJob['movie']['target'] && $movie['id']===$repeatJob['key']);
+checkBell(!$s->get('pion_movies',$epoch));
+echo "PION-MOVIE-QUEUE OK\n";

@@ -19,6 +19,7 @@ type Network struct {
 	SharedUDP      uint16
 	MinUDP, MaxUDP uint16
 	TURN, Secret   string
+	RelayOnly      bool
 }
 type pionNetwork struct {
 	api, down *webrtc.API
@@ -27,7 +28,7 @@ type pionNetwork struct {
 }
 
 func (g *Gateway) ConfigureNetwork(n Network) error {
-	if g.network != nil {
+	if g.network != nil || n.RelayOnly && n.TURN == "" {
 		return ErrInvalid
 	}
 	var se webrtc.SettingEngine

@@ -4,34 +4,51 @@ const {spawn,execFileSync}=require('node:child_process'), http=require('node:htt
 const puppeteer=require('puppeteer-core'), chromium=require('@sparticuz/chromium');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pion-browser-')),socketPath=path.join(dir,'control');
 const sleep=require('node:timers/promises').setTimeout;
-const Deadline=Math.floor(Date.now()/1000)+180;
+const movieEpoch='a'.repeat(24);
+const Deadline=Math.floor(Date.now()/1000)+180+Number(process.argv[4]||30);
 
 function ticket(User,action='ticket',Lesson=process.env.PORTAL_FIXTURE?'pion:bell-browser':'pion:browser'){return new Promise((resolve,reject)=>{
+ if(process.env.MOVIE_TEST){Lesson='pion:bell-1-'+movieEpoch;if(action==='ticket'&&User==='teacher')action='record-ticket';}
  const req=http.request({socketPath,path:'/'+action,method:'POST'},res=>{let text='';res.on('data',b=>text+=b);res.on('end',()=>{if(res.statusCode===204)return resolve({closed:true});if(res.statusCode!==200)return reject(Error('control '+res.statusCode));resolve(JSON.parse(text))})});
- req.on('error',reject);req.end(JSON.stringify({Lesson,Epoch:'test',User,SID:'PA_'+User,Staff:User==='teacher',Deadline}));
+ req.on('error',reject);req.end(JSON.stringify({Lesson,Epoch:process.env.MOVIE_TEST?movieEpoch:'test',User,SID:'PA_'+User,Staff:User==='teacher',Deadline}));
 })}
-let browser,service,server;
+let browser,service,server,turn;
+const drivers=[];
+const port=Number(process.env.TEST_PORT||18968),clip=process.env.TEST_WEBM;
+if(!Number.isInteger(port)||port<1024||port>65535)throw Error('invalid port');
 const gal=process.env.GALENE_PROTOCOL,password=require('node:crypto').randomBytes(16).toString('hex');
 function moduleSource(){return gal?fs.readFileSync(gal,'utf8')+'\nconst password='+JSON.stringify(password)+';\n'+fs.readFileSync(path.join(__dirname,'galene.mjs'),'utf8'):fs.readFileSync(path.join(__dirname,'../pilot/pion-client.mjs'));}
 async function run(){
  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=localhost','-keyout','key','-out','cert','-days','1'],{cwd:dir,stdio:'ignore'});
  server=https.createServer({key:fs.readFileSync(dir+'/key'),cert:fs.readFileSync(dir+'/cert')},(req,res)=>{
+ if(clip&&req.url==='/sample.webm'){res.setHeader('Content-Type','video/webm');fs.createReadStream(clip).pipe(res);return;}
  if(req.url==='/media.mjs'){res.setHeader('Content-Type','text/javascript');res.end(moduleSource())}else res.end('<!doctype html><body></body>');
  });
  server.on('upgrade',(req,client,head)=>{
- const upstream=require('node:net').connect(18968,'127.0.0.1');
+ const upstream=require('node:net').connect(port,'127.0.0.1');
  upstream.on('error',()=>client.destroy());client.on('error',()=>upstream.destroy());
  upstream.write('GET '+(gal?'/ws':'/live/ws')+' HTTP/1.1\r\n'+Object.entries(req.headers).map(([k,v])=>k+': '+v).join('\r\n')+'\r\n\r\n');upstream.write(head);client.pipe(upstream).pipe(client);
  });
  await new Promise(ok=>server.listen(0,'127.0.0.1',ok));const origin='https://127.0.0.1:'+server.address().port;
- const store=path.join(dir,'capture');fs.mkdirSync(store,{mode:0o700});
- const cfg=path.join(dir,'settings.json');fs.writeFileSync(cfg,JSON.stringify({Network:{SharedUDP:Number(process.env.SHARED_UDP||0)},Capture:process.env.COMPARE?null:{Room:{Lesson:'pion:browser',Epoch:'test'},Directory:store}}),{mode:0o600});
+ const root=path.join(dir,'capture');fs.mkdirSync(root,{mode:0o700});const store=process.env.MOVIE_TEST?path.join(root,movieEpoch):root;
+ const network={SharedUDP:Number(process.env.SHARED_UDP||0)};
+ if(process.env.TEST_TURN){
+    const ip=Object.values(os.networkInterfaces()).flat().find(i=>!i.internal&&i.family==='IPv4')?.address;
+    network.RelayOnly=true;
+    network.Secret=require('node:crypto').randomBytes(32).toString('hex');
+    turn=spawn(process.env.TEST_TURN,[],{env:{PROBE_SECRET:network.Secret,PROBE_IP:ip},stdio:['pipe','pipe','inherit']});
+    network.TURN='turn:'+await new Promise((resolve,reject)=>{
+        turn.once('error',reject);turn.once('exit',()=>reject(Error('relay exited')));
+        turn.stdout.once('data',s=>resolve(s.toString().trim()));
+    });
+ }
+ const cfg=path.join(dir,'settings.json');fs.writeFileSync(cfg,JSON.stringify({Network:network,Movies:process.env.MOVIE_TEST?root:undefined,Capture:process.env.COMPARE||process.env.MOVIE_TEST?null:{Room:{Lesson:'pion:browser',Epoch:'test'},Directory:store}}),{mode:0o600});
  if(gal){
     if(!process.argv[3])throw Error('Galène requires pupil count');
     for(const d of ['groups','data','static'])fs.mkdirSync(dir+'/'+d);
     fs.writeFileSync(dir+'/groups/test.json',JSON.stringify({'wildcard-user':{password,permissions:'present'},codecs:['opus','vp8']}));
-    service=spawn(path.resolve(process.argv[2]),['-insecure','-turn','','-http','127.0.0.1:18968'],{cwd:dir,stdio:'inherit'});
- }else service=spawn(process.argv[2],[...(process.env.PORTAL_FIXTURE?['-journal',dir]:[]),'-pion-config',cfg,'-port','18968','-socket',socketPath,'-origin',origin],{stdio:'inherit'});
+    service=spawn(path.resolve(process.argv[2]),['-insecure','-turn','','-http','127.0.0.1:'+port],{cwd:dir,stdio:'inherit'});
+ }else service=spawn(process.argv[2],[...(process.env.PORTAL_FIXTURE?['-journal',dir]:[]),'-pion-config',cfg,'-port',String(port),'-socket',socketPath,'-origin',origin],{stdio:'inherit'});
  browser=await puppeteer.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--ignore-certificate-errors','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling'],headless:true});
  if(process.env.PORTAL_FIXTURE)return require('./portal-browser.cjs')(browser,origin,ticket,process.env.PORTAL_FIXTURE);
  async function page(user,lesson){const p=await browser.newPage();p.on('pageerror',e=>console.error(e));p.on('console',m=>console.log(user,m.text()));await p.exposeFunction("issue",()=>ticket(user,'ticket',lesson));await p.goto(origin);
@@ -45,19 +62,60 @@ async function run(){
  },user);await p.waitForFunction(()=>!!room.media,{timeout:5000});return p;}
  const classes=Number(process.env.CLASSES||1);
  if(!Number.isInteger(classes)||classes<1||classes>8||classes>1&&(!process.argv[3]||gal||!process.env.COMPARE))throw Error('CLASSES needs COMPARE=1 and Pion fanout');
+ let ready=0,release;
+ const together=new Promise(ok=>release=ok);
+ function barrier(){if(++ready===classes)release();return together;}
  async function exercise(index){
  const lesson=classes===1?'pion:browser':'pion:class-'+index;
- const teacher=await page('teacher',lesson),pupil=await page('student',lesson);
- await teacher.evaluate(compare=>{
+ const teacher=process.env.REPLAY?null:await page('teacher',lesson),pupil=await page('student',lesson);
+ if(process.env.REPLAY){
+    if(!process.env.RTP_DRIVER||!process.argv[3])throw Error('REPLAY needs RTP_DRIVER and fanout');
+    const publisher=spawn(process.env.RTP_DRIVER,['publish'],{stdio:['pipe','inherit','inherit']});drivers.push(publisher);
+    publisher.stdin.end(JSON.stringify({port,origin,tickets:[await ticket('teacher','ticket',lesson)]}));
+ }else if(clip){
+    await teacher.evaluate(async()=>{
+        const player=document.createElement('video');player.loop=true;player.src='/sample.webm';document.body.append(player);
+        await player.play();
+        const audio=new AudioContext(),out=audio.createMediaStreamDestination();
+        audio.createMediaElementSource(player).connect(out);window.audio=audio;
+        const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;document.body.append(canvas);
+        const ctx=canvas.getContext('2d');setInterval(()=>ctx.drawImage(player,0,0,320,180),70);
+        room.media.maintain('mic',out.stream.getAudioTracks()[0]);
+        room.media.maintain('camera',canvas.captureStream(12).getVideoTracks()[0]);
+    });
+ }else await teacher.evaluate(compare=>{
  const audio=new AudioContext(),osc=audio.createOscillator(),out=audio.createMediaStreamDestination();osc.connect(out);osc.start();window.audio=audio;
  const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;document.body.append(canvas);const ctx=canvas.getContext('2d');
  setInterval(()=>{ctx.fillStyle=`hsl(${Date.now()%360} 80% 50%)`;ctx.fillRect(0,0,320,180)},60);
  const video=canvas.captureStream(12).getVideoTracks()[0];room.media.maintain('mic',out.stream.getAudioTracks()[0]);room.media.maintain('camera',video);if(!compare)room.media.maintain('cameraLow',video);
  },!!process.env.COMPARE);
  if(gal)await teacher.waitForFunction(()=>room.up?.pc.connectionState==="connected",{timeout:5000});
- if(process.argv[3])return require("./fanout.cjs")(pupil,user=>ticket(user,'ticket',lesson),service,Number(process.argv[3]),Number(process.argv[4]||30));
+ if(process.env.RTP_DRIVER){
+    const count=Number(process.argv[3]),seconds=Number(process.argv[4]||30);
+    if(!process.env.COMPARE||gal||!Number.isInteger(count)||count<2||count>59)throw Error('invalid RTP test');
+    await pupil.waitForFunction(()=>tracks.camera?.videoWidth===320&&tracks.mic?.currentTime>0,{timeout:15000});
+    const driver=spawn(process.env.RTP_DRIVER,[],{stdio:['pipe','pipe','inherit']});drivers.push(driver);
+    const lines=require('node:readline').createInterface({input:driver.stdout})[Symbol.asyncIterator]();
+    const tickets=await Promise.all(Array.from({length:count-1},(_,i)=>ticket('peer-'+i,'ticket',lesson)));
+    driver.stdin.write(JSON.stringify({port,origin,tickets})+'\n');
+    if((await lines.next()).value!=='ready')throw Error('RTP setup failed');
+    const result=await require('./fanout.cjs')(pupil,null,service,1,seconds,async()=>{
+        await barrier();driver.stdin.end(seconds+'\n');
+    });
+    const rate=Number((await lines.next()).value);if(!(rate>0))throw Error('RTP test failed');
+    result.aggregatePayloadMbps+=rate;return result;
+ }
+ if(process.argv[3])return require("./fanout.cjs")(pupil,user=>ticket(user,'ticket',lesson),service,Number(process.argv[3]),Number(process.argv[4]||30),barrier);
  async function playable(){await pupil.waitForFunction(()=>tracks.camera?.videoWidth===320&&tracks.camera.currentTime>0&&tracks.mic?.currentTime>0,{timeout:12000});}
  try{await playable();console.log('PASS browser Opus + VP8 playback');
+ if(turn){
+    for(const p of [teacher,pupil])await p.evaluate(async()=>{
+        for(const {pc} of room.media.links.values()){
+            const stats=await pc.getStats();const t=[...stats.values()].find(v=>v.type==='transport');
+            if(stats.get(stats.get(t?.selectedCandidatePairId)?.localCandidateId)?.candidateType!=='relay')throw Error('not relayed');
+        }
+    });console.log('PASS authenticated TURN relay selected on publisher and subscriber');return;
+ }
  if(process.env.LOSS_TEST){
     await pupil.evaluate(()=>room.ws.close());
     await pupil.waitForFunction(()=>[...room.receivers.values()].some(r=>r.name==='av'),{timeout:3000});
@@ -89,7 +147,7 @@ async function run(){
  const video=document.querySelector('canvas').captureStream(10).getVideoTracks()[0];
  const osc=audio.createOscillator(),out=audio.createMediaStreamDestination();osc.frequency.value=660;osc.connect(out);osc.start();
  room.media.maintain('screenAudio',out.stream.getAudioTracks()[0]);room.media.maintain('screen',video);
- for(const cmd of [{Op:'page',Page:{Book:'algebra',Number:3}},{Op:'draw',Points:[{X:10,Y:20}]},{Op:'post',Text:'درس'}])room.ws.send(JSON.stringify(cmd));
+ for(const cmd of [{Op:'page',Page:{Book:'algebra',Number:3}},{Op:'draw',Page:{Book:'algebra',Number:3},Points:[{X:10,Y:20}]},{Op:'post',Text:'درس'}])room.ws.send(JSON.stringify(cmd));
  });
  await pupil.waitForFunction(()=>tracks.screen?.videoWidth===320&&tracks.screen.currentTime>0&&tracks.screenAudio?.currentTime>0&&tracks.mic.currentTime>0&&[4,5,11].every(k=>received.includes(k)),{timeout:12000});
  console.log('PASS screen + separate sound + chat, page and draw events');
@@ -112,6 +170,10 @@ async function run(){
  console.log('PASS MP4 video and audio decode');
  }catch(e){for(const p of [teacher,pupil])console.log(await p.evaluate(()=>({events:received,tracks:Object.keys(tracks),people:[...room.people.values()],links:[...room.media.links.values()].map(l=>l.pc.connectionState)})));throw e}
  }
- await Promise.all(Array.from({length:classes},(_,i)=>exercise(i)));
+ const results=await Promise.all(Array.from({length:classes},(_,i)=>exercise(i)));
+ if(process.argv[3])console.log('TOTAL',JSON.stringify({classes,browserReceivers:process.env.RTP_DRIVER?classes:classes*Number(process.argv[3]),users:classes*(1+Number(process.argv[3])),
+    peakKiB:Math.max(...results.map(r=>r.peakKiB)),cpu:Math.max(...results.map(r=>r.coreCPUPercent)),
+    minFPS:Math.min(...results.map(r=>r.minFPS)),minPlayback:Math.min(...results.map(r=>r.minAudioPlayback)),
+    Mbps:results.reduce((a,r)=>a+r.aggregatePayloadMbps,0),lost:results.reduce((a,r)=>a+r.lost,0)}));
 }
-run().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await browser?.close();service?.kill();server?.close();fs.rmSync(dir,{recursive:true,force:true})});
+run().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await browser?.close();service?.kill();turn?.stdin.end();drivers.forEach(d=>d.kill());server?.close();fs.rmSync(dir,{recursive:true,force:true})});

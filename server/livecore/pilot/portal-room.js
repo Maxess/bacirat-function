@@ -187,6 +187,21 @@ function watch(){
 }
 document.addEventListener('visibilitychange',watch);
 const room=new PionRoom(identity,display,event);
+bar.append(button('بررسی اتصال',async()=>{
+    let relay=0,direct=0,waiting=0,worst=0;
+    for(const {pc} of room.media?.links.values()||[]){
+        try{
+            const stats=await pc.getStats();
+            const transport=[...stats.values()].find(row=>row.type==='transport');
+            const pair=stats.get(transport?.selectedCandidatePairId);
+            if(!pair||pair.state!=='succeeded'){waiting++;continue;}
+            const type=stats.get(pair.localCandidateId)?.candidateType;
+            if(type==='relay')relay++;else if(type)direct++;else waiting++;
+            worst=Math.max(worst,Math.round((pair.currentRoundTripTime||0)*1000));
+        }catch{waiting++;}
+    }
+    info(`مستقیم: ${direct} • TURN: ${relay} • نامشخص: ${waiting} • بیشترین تأخیر رفت‌وبرگشت: ${worst||'—'} میلی‌ثانیه`);
+}));
 function finish(text){closed=true;ready=false;for(const name of local.keys())stop(name);room.close();info(text);}
 for(const [name,id,bit] of controls)el(id).onclick=()=>toggle(name,id,bit);
 for(const panel of ['chat','people']){
@@ -233,15 +248,22 @@ function connect(first){
         }
     });
 }
+const recording=document.createElement('input');recording.type='checkbox';
+if(staff&&scheduled&&root.dataset.movies==='yes'){
+    const consent=document.createElement('label');
+    consent.append(recording,' با رضایت لازم، رسانهٔ من ضبط و فیلم به گروه همین کلاس فرستاده شود.');
+    el('open').before(consent);
+}
 async function enter(slot){
     if(opening||closed||room.recovery)return;
     opening=true;
     try{
-        const result=await request(slot?'pion-open':'pion-ticket',slot?{slot}:{},AbortSignal.timeout(10000));
+        const result=await request(slot?'pion-open':'pion-ticket',slot?{slot,record:recording.checked}:{},AbortSignal.timeout(10000));
         if(closed)return;
         if(result.ticket&&result.epoch){
             if(staff)el('staff-start').hidden=true;
             el('join').hidden=true;el('wait-message').textContent=result.period+' • '+result.subject;
+            if(result.recording){const notice=document.createElement('strong');notice.textContent='ضبط رسانهٔ دبیر فعال است';bar.prepend(notice);}
             connect(result);return;
         }
         el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'پس از شروع زنگ، ورود را بزنید.';

@@ -7,7 +7,10 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media/oggwriter"
 	"log"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -53,7 +56,17 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 			return
 		}
 
+		// Reserve room for the journal/DB. A partial file prevents delivery.
+		nextCheck := time.Now()
 		for p := range q {
+			if time.Now().After(nextCheck) {
+				if !captureSpace(c.Directory) {
+					w.Close()
+					log.Print("capture stopped: storage reserve")
+					return
+				}
+				nextCheck = time.Now().Add(5 * time.Second)
+			}
 			if w.WriteRTP(p) != nil {
 				w.Close()
 				log.Print("capture write failed")
@@ -65,4 +78,28 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 		}
 	}()
 	return q
+}
+
+// Only the trusted portal can opt a staff admission into a scheduled recording.
+// No filesystem path or provider credential crosses the public socket.
+func (g *Gateway) recording(req Request) (*Capture, error) {
+	if g.Movies == "" || g.Capture != nil || !req.Staff || !movieRoom.MatchString(req.Lesson) || !strings.HasSuffix(req.Lesson, "-"+req.Epoch) || len(req.Epoch) != 24 {
+		return nil, ErrDenied
+	}
+	dir := filepath.Join(g.Movies, req.Epoch)
+	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+		return nil, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, ErrDenied
+	}
+	return &Capture{Room: Key{req.Lesson, req.Epoch}, Directory: dir}, nil
+}
+
+var movieRoom = regexp.MustCompile(`^pion:bell-[1-9][0-9]*-[a-f0-9]{24}$`)
+
+func captureSpace(dir string) bool {
+	var st syscall.Statfs_t
+	return syscall.Statfs(dir, &st) == nil && uint64(st.Bavail)*uint64(st.Bsize) > 512<<20
 }
