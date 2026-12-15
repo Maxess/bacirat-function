@@ -86,7 +86,7 @@ func (st *state) load(dir string) error {
 			st.board = nil
 		case Ended:
 			return ErrClosed
-		case Joined, Left, Granted, Restarted, MediaUp, MediaDown: // Never restore membership or grants from disk.
+		case Joined, Left, Granted, Restarted, MediaUp, MediaDown, SourcesChanged: // Never restore membership or grants from disk.
 		default:
 			return ErrInvalid
 		}

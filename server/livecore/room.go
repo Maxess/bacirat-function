@@ -45,6 +45,7 @@ type Admission struct {
 	Until     time.Time
 }
 type Member struct {
+	Sources   Rights `json:",omitempty"`
 	User, SID string
 	Staff     bool
 	Rights    Rights
@@ -83,6 +84,7 @@ const (
 	MediaUp
 	MediaDown
 	PageChanged
+	SourcesChanged
 )
 
 type Event struct {
@@ -214,11 +216,18 @@ func (r *Room) do(fn func(*state) error) error {
 			if !st.ended && strings.HasPrefix(st.r.key.Lesson, "pion:") {
 				for _, p := range st.people {
 					online := false
+					var sources Rights
 					for _, l := range p.links {
 						if l.connected {
 							online = true
-							break
+							if l.upstream == nil {
+								sources |= l.source
+							}
 						}
+					}
+					if sources != p.member.Sources {
+						p.member.Sources = sources
+						st.emit(Event{Kind: SourcesChanged, Member: p.member})
 					}
 					if online != p.online {
 						p.online = online

@@ -27,8 +27,8 @@ node server/livecore/scripts/pilot-test.cjs "$work/baci-live" "$work/lab/school-
 (cd "$work/lab"; bash server/portal/prepare-assets.sh "$work/lab"; cp -R --parents server/portal/{bootstrap.php,live-adapter.php,public/index.php,static-livepilot1} school-addon/upload/online-classroom/{lesson.php,api.php,events.php,index.php,room-view.php,assets/classroom.js} "$work/overlay")
 cp server/livecore/pilot/{baci-live.service,LAB-fa.md} "$work/"
 cp server/livecore/pilot/pion-client.mjs "$work/"
-cp server/livecore/scripts/soak.cjs "$work/"
+cp server/livecore/scripts/{soak.cjs,render.py} "$work/"
 cp "$(cd server/livecore && go list -m -f '{{.Dir}}' github.com/gorilla/websocket)/LICENSE" "$work/GORILLA-LICENSE"
 cp server/livecore/pilot/GO-LICENSE "$work/GO-LICENSE"
-tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 -czf "$out" overlay baci-live baci-live.service LAB-fa.md pion-client.mjs soak.cjs GORILLA-LICENSE GO-LICENSE licenses
+tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 -czf "$out" overlay baci-live baci-live.service LAB-fa.md pion-client.mjs soak.cjs render.py GORILLA-LICENSE GO-LICENSE licenses
 sha256sum "$out"

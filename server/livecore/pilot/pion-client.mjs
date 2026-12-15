@@ -190,3 +190,90 @@ export class ClassroomMedia {
         for (const link of this.links.values()) link.detach();
     }
 }
+
+// Reconcile subscriptions from authoritative snapshots and deltas only.
+// No roster scans on a timer; a replacement must acquire fresh permissions.
+export class PionRoom {
+    constructor(identity, onTrack, onEvent=()=>{}) {
+        this.identity=identity;
+        this.onTrack=onTrack;
+        this.onEvent=onEvent;
+        this.receivers=new Map();
+        this.people=new Map();
+        this.small=new Set();
+        this.hidden=new Set();
+        this.clearReceivers=()=>{
+            for (const entry of this.receivers.values()) {
+                entry.stop();this.onTrack(entry.member,entry.name,null);
+            }
+            this.receivers.clear();
+        };
+        this.receive=({data})=>{
+            const packet=JSON.parse(data);
+            if (packet.ID || packet.error) return;
+            if (packet.Snapshot) {
+                const s=packet.Snapshot;
+                this.seq=s.Seq;
+                this.people=new Map(s.People.map(m=>[m.User,m]));
+                this.clearReceivers();
+                const cfg={iceServers:packet.iceServers||[]};
+                if (this.media) this.media.rebind(this.ws,cfg,s.People);
+                else {
+                    this.media=new ClassroomMedia(this.ws,cfg);
+                    this.media.monitor();
+                }
+                for (const m of s.People) this.sync(m.User);
+                this.onEvent(packet);
+                return;
+            }
+            const e=Array.isArray(packet)?{Seq:packet[0],Kind:4,Member:{User:packet[1]},Text:packet[2]}:packet.Event;
+            if (!e || e.Seq!==this.seq+1) return this.ws.close();
+            this.seq=e.Seq;
+            if ([1,2,3,12].includes(e.Kind)) {
+                if (e.Kind===2) this.people.delete(e.Member.User);
+                else this.people.set(e.Member.User,e.Member);
+                this.sync(e.Member.User);
+            }
+            this.onEvent({Event:e});
+            if (e.Kind===7) this.close();
+        };
+    }
+    bind(ws) {
+        this.ws?.removeEventListener('message',this.receive);
+        this.ws?.removeEventListener('close',this.clearReceivers);
+        this.ws=ws;
+        ws.addEventListener('close',this.clearReceivers);
+        ws.addEventListener('message',this.receive);
+    }
+    view(user,visible,small=false) {
+        if (visible) this.hidden.delete(user); else this.hidden.add(user);
+        if (small) this.small.add(user); else this.small.delete(user);
+        this.sync(user);
+    }
+    sync(user) {
+        if (user===this.identity || !this.media) return;
+        const m=this.people.get(user),mask=m?.Sources||0;
+        const low=this.small.has(user)&&!!(mask&32);
+        for(const [name,bit] of [['mic',1],['screenAudio',16],['screen',4],['camera',2],['cameraLow',32]]) {
+            const key=JSON.stringify([user,name]);
+            const old=this.receivers.get(key);
+            const enabled=!!(mask&bit) && (bit===1||bit===16||(!this.hidden.has(user)&&
+                (bit===4||(bit===32?low:!low))));
+            if (old && (!enabled||old.sid!==m.SID)) {
+                old.stop();this.receivers.delete(key);this.onTrack(m||{User:user},name,null);
+            }
+            if (!enabled||this.receivers.has(key)) continue;
+            const entry={sid:m.SID,member:m,name};
+            this.receivers.set(key,entry);
+            entry.stop=this.media.maintain(name,null,m,t=>{
+                if(this.receivers.get(key)===entry) this.onTrack(m,name,t);
+            });
+        }
+    }
+    close() {
+        this.ws?.removeEventListener('message',this.receive);
+        this.ws?.removeEventListener('close',this.clearReceivers);
+        this.clearReceivers();
+        this.media?.close();this.ws?.close();this.people.clear();
+    }
+}

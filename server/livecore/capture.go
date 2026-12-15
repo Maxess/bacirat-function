@@ -7,6 +7,7 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media/oggwriter"
 	"log"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -24,6 +25,7 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 	if c == nil || c.Room != k || l.source == CameraLow {
 		return nil
 	}
+	start := time.Now().UnixMilli()
 	q := make(chan *rtp.Packet, 128)
 	go func() {
 		defer func() {
@@ -34,7 +36,7 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 		if l.audio() {
 			ext = "ogg"
 		}
-		f, err := os.CreateTemp(c.Directory, fmt.Sprintf("%d-%d-*.%s", time.Now().UnixMilli(), l.source, ext))
+		f, err := os.CreateTemp(c.Directory, fmt.Sprintf("%d-%d-*.%s.part", start, l.source, ext))
 		if err != nil {
 			log.Print("capture open failed")
 			return
@@ -50,12 +52,16 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 			log.Print("capture init failed")
 			return
 		}
-		defer w.Close()
+
 		for p := range q {
 			if w.WriteRTP(p) != nil {
+				w.Close()
 				log.Print("capture write failed")
 				return
 			}
+		}
+		if w.Close() != nil || os.Rename(f.Name(), strings.TrimSuffix(f.Name(), ".part")) != nil {
+			log.Print("capture finalization failed")
 		}
 	}()
 	return q
