@@ -9,6 +9,7 @@ for file in data.php public/index.php; do
   if [[ $file == public/index.php ]] && echo "cd82fc057eaecd67511536641c15901da0c63267cb055739d8f1c76617c6d6f4  $dst/$file" | sha256sum --status -c -; then pin=cd82fc057eaecd67511536641c15901da0c63267cb055739d8f1c76617c6d6f4; fi
   if [[ $file == public/index.php ]] && echo "75f3044efc927334a506b659518146d0ffd94e541071d4f23457fc66792bf886  $dst/$file" | sha256sum --status -c -; then continue; fi
   if [[ $file == public/index.php ]] && echo "bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6  $dst/$file" | sha256sum --status -c -; then continue; fi
+  if [[ $file == public/index.php ]] && echo "aafd4a35b8959a28e2b1aee908bdfb07a58311ddd3ca61642d8b9dac8698d401  $dst/$file" | sha256sum --status -c -; then continue; fi
   echo "$pin  $dst/$file" | sha256sum --status -c - || { echo "فایل محلی متفاوت است: $file"; exit 1; }
   php -l "$src/$file"
 done

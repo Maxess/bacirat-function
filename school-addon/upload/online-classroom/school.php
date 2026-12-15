@@ -405,14 +405,20 @@ function cl_bell_grace_label(int $grace): string
     return $grace > 0 ? ' (یا تا ' . $grace . ' دقیقه پس از پایان)' : '';
 }
 
-function cl_slots_for_date(PDO $db, array $class, int $now): array
+function cl_schedule_rows(PDO $db): PDOStatement
 {
-    $rows = cl_query($db, 'SELECT cs.id,cs.academic_year,cs.class_name,cs.day_of_week,cs.period_num,cs.subject_name,cs.teacher_id,
+    return cl_query($db, 'SELECT cs.id,cs.academic_year,cs.class_name,cs.day_of_week,cs.period_num,cs.subject_name,cs.teacher_id,
         t.id AS assigned_id,t.full_name AS assigned_name FROM class_schedules cs
         LEFT JOIN teachers t ON t.id=cs.teacher_id AND t.status=1 ORDER BY cs.id', []);
+}
+
+function cl_slots_for_date(PDO $db, array $class, int $now, ?array $prefetched=null): array
+{
+    $rows = $prefetched ?? cl_schedule_rows($db);
     $day = (int)cl_day($now)->format('w');
     $periods = [];
-    while ($slot = $rows->fetch(PDO::FETCH_ASSOC)) {
+    if ($rows instanceof PDOStatement) $rows->setFetchMode(PDO::FETCH_ASSOC);
+    foreach ($rows as $slot) {
         if (!cl_slot_class($slot, $class) || cl_schedule_day($slot['day_of_week']) !== $day) continue;
         $number = cl_period_key($slot['period_num']);
         if ($number !== '' && cl_id($slot['id'])) $periods[$number][] = $slot;

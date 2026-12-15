@@ -9,9 +9,9 @@ if [[ -f /etc/baci/full-install && -f /etc/baci/portal.php && -f /etc/baci/porta
   systemctl start mariadb php8.3-fpm cron school-classroom-https.service
   bash server/portal/login-fix.sh
   bash server/portal/auth-update.sh
-  bash server/portal/finish.sh
   exec 9>&-
   bash server/portal/room-update.sh
+  bash server/portal/finish.sh
 else
   echo 'نصب اختصاصی Ubuntu 24.04 — ابتدا افزونه مدرسه و اجازه همگام‌سازی را فعال کنید.'
   BACI_EASY=yes bash server/portal/setup.sh --full

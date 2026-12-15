@@ -3,7 +3,7 @@ $token='<input type="hidden" name="csrf" value="'.$csrf.'">';
 $title=cl_school_name($db) ?: 'کلاس مجازی';
 ?>
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=511">
+<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=514">
 <main class="<?=$actor?'panel':'login'?>">
 <header><strong><b>ب</b> <?=cl_html($title)?></strong>
 <?php if ($actor): ?><form method="post"><?=$token?><button name="logout">خروج</button></form><?php endif ?></header>
@@ -31,32 +31,56 @@ $title=cl_school_name($db) ?: 'کلاس مجازی';
 <label class="remember"><input type="checkbox" name="remember" value="1">مرا ۱۴ روز در این دستگاه به خاطر بسپار</label>
 <button name="login">ورود به پرتال ←</button></form></section></div>
 <?php else:
-$classes=array_filter(cl_all_classes($s,$config,$db,$year),fn($c)=>cl_access_class($db,$c,$actor,false)); ?>
+// Read the timetable once per dashboard, not once per class. Keep shared-bell
+// rows intact until the normal slot validator has resolved ambiguity.
+$now=time(); $today=[]; $assigned=[]; $liveByClass=[];
+$day=(int)cl_day($now)->format('w');
+$rows=cl_schedule_rows($db);
+while ($slot=$rows->fetch(PDO::FETCH_ASSOC)) {
+    if (cl_year($slot['academic_year'])!==$year) continue;
+    $key=cl_class_key($slot['class_name']);
+    if ((int)$slot['teacher_id']===$actor['id']) $assigned[$key]=true;
+    if (cl_schedule_day($slot['day_of_week'])===$day) $today[$key][]=$slot;
+}
+$classes=array_filter(cl_all_classes($s,$config,$db,$year),static function($c) use ($actor,$assigned,$db) {
+    if ($actor['role']==='teacher' && empty($actor['office']) && empty($c['kind'])) return isset($assigned[$c['key']]);
+    return cl_access_class($db,$c,$actor,false);
+});
+foreach ($s->scan('active') as $id=>$index) if (isset($classes[$id])) $liveByClass[$id]=cl_active($s,(int)$id); ?>
 <small><?=ROLES[$actor['role']]?> · سال تحصیلی <?=cl_html($year)?></small><h1><?=cl_html($actor['name'])?>، خوش آمدید</h1>
 <nav><a href="/?app=room&view=classes">کلاس‌های من</a>
 <?php if (cl_is_staff($actor)): ?><a href="/?app=room&view=reports">جلسات برگزارشده و مدت حضور</a><?php endif ?>
-<?php if ($admin): ?><a href="/?app=room&view=textbooks">کتاب‌های درسی</a><a href="#manage">مدیریت سرور</a><?php endif ?></nav>
+<?php if ($admin): ?><a href="/?app=room&view=textbooks">کتاب‌های درسی</a><a href="/?app=room&view=recordings">تخصیص گروه‌ها و ضبط</a><a href="#manage">مدیریت سرور</a><?php endif ?></nav>
 <h2><?=$admin?'مانیتور کلاس‌ها':'برنامهٔ امروز'?></h2><div class="grid">
-<?php foreach ($classes as $class): $live=cl_active($s,$class['id']); ?>
+<?php foreach ($classes as $class): $live=$liveByClass[$class['id']]??null; ?>
 <section><small><?=$live?'● در حال برگزاری':'بدون جلسهٔ فعال'?></small><h2><?=cl_html($class['name'])?></h2>
 <?php if ($live): ?><p><?=cl_html($live['subject'])?> · <?=cl_duration($live['active_seconds'])?></p><?php endif ?>
-<?php if (empty($class['kind'])): foreach (cl_slots_for_date($db,$class,time()) as $slot):
+<?php if (empty($class['kind'])): foreach (cl_slots_for_date($db,$class,$now,$today[$class['key']]??[]) as $slot):
 if ($actor['role']==='teacher' && !cl_assigned($actor,$slot['teacher'])) continue; ?>
 <p>زنگ <?=cl_html($slot['period'])?> · <?=cl_html($slot['subject'])?></p><?php endforeach; endif ?>
 <a href="/?app=room&class=<?=(int)$class['id']?>">مشاهدهٔ کلاس ←</a></section>
 <?php endforeach ?></div>
 <?php if ($admin): ?>
+<?php if (!empty($_SESSION['syncNotice'])): unset($_SESSION['syncNotice']); ?><p role="status">همگام‌سازی با موفقیت انجام شد.</p><?php endif ?>
 <h2 id="manage">مدیریت سرور</h2>
 <details><summary>تنظیمات کلاس</summary><form method="post"><?=$token?>
+<label class="remember"><input type="checkbox" name="webcam" <?=!empty($config['camera_share'])?'checked':''?>> امکان استفاده از وبکم با اجازهٔ دبیر</label>
 <label>حداکثر افراد هر اتاق<input name="capacity" type="number" required min="4" max="220" value="<?=(int)($config['max_participants']??4)?>"></label>
 <label>حداقل حضور معتبر (دقیقه)<input type="number" name="attendance_min_minutes" required min="0" max="120" value="<?=cl_attendance_minimum($config)?>"></label><button>ذخیره</button></form></details>
-<details><summary>همگام‌سازی با مدرسه</summary><p>آخرین دریافت: <?=cl_day($snapshot['time'])->format('Y-m-d H:i')?> · گزارش‌های در صف: <?=iterator_count($s->scan('portal-outbox'))?></p>
-<form method="post"><?=$token?><p>اطلاعات مدرسه جایگزین می‌شود و همه باید دوباره وارد شوند. فقط خارج از ساعات کلاس اجرا کنید.</p><button name="sync">دریافت اطلاعات جدید</button></form></details>
-<details><summary>مدیریت کاربران</summary>
-<?php $blocked=iterator_to_array($s->scan('blocked'));
-foreach (['student','teacher'] as $role): ?>
+<details><summary>همگام‌سازی با مدرسه</summary><p>آخرین دریافت: <?=cl_day($snapshot['time'])->format('Y-m-d H:i')?> · گزارش‌های در صف: <?=(int)$db->query("SELECT COUNT(*) FROM ".LOCAL_STORE." WHERE bucket='portal-outbox'")->fetchColumn()?></p>
+<form method="post"><?=$token?><p>اگر مشخصات ورود شما تغییر نکند، نشست فعلی مدیر حفظ می‌شود. سایر نشست‌ها پایان می‌یابند. فقط خارج از ساعات کلاس اجرا کنید.</p><button name="sync">دریافت اطلاعات جدید</button></form></details>
+<details id="users" <?=isset($_GET['users'])?'open':''?>><summary>مدیریت کاربران</summary>
+<?php if (!isset($_GET['users'])): ?><a href="/?users=student#users">نمایش فهرست کاربران</a>
+<?php else:
+$role=($_GET['users']==='teacher')?'teacher':'student';
+$offset=min(1000000,max(0,(int)($_GET['offset']??0)));
+$list=cl_query($db,"SELECT u.id,u.login_name,b.item AS blocked FROM `{$role}s` u LEFT JOIN ".LOCAL_STORE." b ON b.bucket='blocked' AND b.item=CONCAT(?,u.id) ORDER BY u.login_name LIMIT 51 OFFSET $offset",[$role.'-'])->fetchAll(PDO::FETCH_ASSOC); ?>
+<nav><a href="/?users=student#users">دانش‌آموزان</a><a href="/?users=teacher#users">دبیران</a></nav>
 <h3><?=ROLES[$role]?></h3>
-<?php foreach ($db->query("SELECT id,login_name FROM `{$role}s` ORDER BY login_name") as $row): $identity=$role.'-'.$row['id']; ?>
-<form class="row" method="post"><?=$token?><?=cl_html($row['login_name'])?><button name="toggle" value="<?=cl_html($identity)?>"><?=isset($blocked[$identity])?'رفع مسدودی':'مسدود کردن'?></button></form>
-<?php endforeach; endforeach ?></details>
+<?php foreach (array_slice($list,0,50) as $row): $identity=$role.'-'.$row['id']; ?>
+<form class="row" method="post"><?=$token?><?=cl_html($row['login_name'])?><button name="toggle" value="<?=cl_html($identity)?>"><?=$row['blocked']!==null?'رفع مسدودی':'مسدود کردن'?></button></form>
+<?php endforeach; ?>
+<nav><?php if ($offset): ?><a href="/?users=<?=$role?>&offset=<?=max(0,$offset-50)?>#users">قبلی</a><?php endif ?>
+<?php if(count($list)>50): ?><a href="/?users=<?=$role?>&offset=<?=$offset+50?>#users">بعدی</a><?php endif ?></nav>
+<?php endif ?></details>
 <?php endif; endif ?></main></html>

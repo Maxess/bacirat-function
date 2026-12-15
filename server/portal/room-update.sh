@@ -17,7 +17,19 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A latest=(
+  [$src/school.php]=8c82f7ae72620ef1616963d2e5286a016975e22567890bc0f891aa4ac0eaaffa
+  [$src/recording.php]=033e5512d44ee54b435a92fa97a82f8ff15b42049e7caf437a69bd3c1575edf9
+  [$src/recordings-view.php]=10c41b76123d6d54ce435c5c6bc802c23008170d244510fc72819c60d50e8009
+  [server/portal/dashboard.php]=091742dade48238ad9b6ea9530291a37e7de65a0ff9c7462c872eab1fdddf448
+  [server/portal/public/portal.css]=919fac837c363124cec36517345890492e47552739feb56be243d4fbe683c33b
+  [server/portal/bootstrap.php]=dee18e55b9d17302dc6341bf047f4d4b5ab8073700065809e3dea67703161a2f
+  [server/portal/public/index.php]=aafd4a35b8959a28e2b1aee908bdfb07a58311ddd3ca61642d8b9dac8698d401
+)
 declare -A pins=(
+  [$src/school.php]=${latest[$src/school.php]}
+  [$src/recording.php]=${latest[$src/recording.php]}
+  [$src/recordings-view.php]=${latest[$src/recordings-view.php]}
   [server/portal/cli.php]=${previous[server/portal/cli.php]}
   [$src/book-import.php]=${previous[$src/book-import.php]}
   [$src/api.php]=${previous[$src/api.php]}
@@ -36,7 +48,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${previous[$file]:-}" ]]; then
+  if [[ $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -47,10 +59,14 @@ for file in "${!pins[@]}"; do
   fi
   if [[ $file == *.php ]]; then php -l "$file"; fi
 done
+php -l server/portal/groups.php
+install -m 0644 server/portal/groups.php /opt/baci-portal/server/portal/groups.php
+install -d -m 0755 /opt/baci-portal/server/portal/fonts
+install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-513"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-514"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"

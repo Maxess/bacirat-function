@@ -14,8 +14,10 @@ if (!str_starts_with($portal['dsn'],'mysql:unix_socket=') || !preg_match('/;dbna
 if (PHP_SAPI==='cli' && ($argv[1] ?? '')==='install') { installPortal($db); exit; }
 $s = new ClassroomStore($db,LOCAL_STORE);
 $snapshot = $s->get('portal','snapshot');
-$config = array_replace($portal['config'],$s->get('portal','settings') ?? [],['bell_hours'=>$snapshot['bells'] ?? []]);
+require_once __DIR__.'/groups.php';
+$config = array_replace(['camera_share'=>true,'room_video_quality'=>true],$portal['config'],$s->get('portal','settings') ?? [],['bell_hours'=>$snapshot['bells'] ?? []]);
 $GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['portal'=>true,'pdo'=>$db,'store'=>LOCAL_STORE,'base'=>'/?app=room','site_base'=>'/?back=',
+    'recording_bot'=>static fn(string $provider)=>portalBotRead($s,$provider,$portal['config']['api_secret']),
     'config'=>$config,'plugin_dir'=>$portal['private'],'site_root'=>$portal['private']];
 function syncPortal(array $portal,ClassroomStore $s,?int $admin): void
 {

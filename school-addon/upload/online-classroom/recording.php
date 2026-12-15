@@ -70,6 +70,7 @@ function cl_rec_bot(string $provider): ?array
 
 function cl_rec_inventory(PDO $db, string $provider, ?string $chat = null): array
 {
+    if (!empty(cl_manager_context()['portal'])) return portalInventory(cl_store(),$provider,$chat);
     // Older Rubika updates don't include chat_type, so Baci can store a group GUID as 'private'.
     // These are candidates only. Never authorize a destination from a webhook row alone.
     try {

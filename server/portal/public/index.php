@@ -3,6 +3,12 @@ declare(strict_types=1);
 ini_set('display_errors','0');
 // Static lesson resources must not open a DB connection or lock a session.
 $route = $_GET['route'] ?? '';
+if ($route==='font') {
+    $weight=($_GET['weight']??'')==='700'?'Bold':'Regular';
+    header('Content-Type: font/woff2');
+    header('Cache-Control: public, max-age=31536000, immutable');
+    readfile(dirname(__DIR__).'/fonts/Vazirmatn-FD-'.$weight.'.woff2'); exit;
+}
 if ($route==='asset' || $route==='pdf') {
     $room=dirname(__DIR__,3).'/school-addon/upload/online-classroom';
     if ($route==='pdf') $portal=require '/etc/baci/portal.php';
@@ -13,11 +19,11 @@ if ($route==='asset') {
     $name = $_GET['name'] ?? '';
     if (!preg_match('~^assets/[a-zA-Z0-9.-]+\.(js|css)$~D',$name,$m)) { http_response_code(404); exit; }
     header('Content-Type: '.($m[1]==='css'?'text/css':'application/javascript'));
-    $prepared=dirname(__DIR__).'/static-513/'.basename($name);
+    $prepared=dirname(__DIR__).'/static-514/'.basename($name);
     $path=is_file($prepared) ? $prepared : ($name==='assets/livekit-client.umd.js'
         ? (require '/etc/baci/portal.php')['private'].'/livekit-client.umd.js' : $room.'/'.$name);
     if (!is_file($path)) { http_response_code(404); exit; }
-    if (($_GET['v'] ?? '')==='portal-513') header('Cache-Control: private, max-age=604800, immutable');
+    if (($_GET['v'] ?? '')==='portal-514') header('Cache-Control: private, max-age=604800, immutable');
     header('Vary: Accept-Encoding');
     if ($path===$prepared && is_file($path.'.gz') && preg_match('/(?:^|,)\s*gzip\s*(?:,|$)/i',$_SERVER['HTTP_ACCEPT_ENCODING'] ?? '')) {
         header('Content-Encoding: gzip');
@@ -110,17 +116,29 @@ if ($actor && $s->get('blocked',$actor['identity'])) { session_destroy(); http_r
 if ($actor && ($_GET['app'] ?? '')==='room') {
     $file = [''=>'index','api'=>'api','content'=>'content'][$route] ?? null;
     if (!$file) { http_response_code(404); exit; }
-    $GLOBALS['MTAG_PLUGIN_CONTEXT']['asset_hashes']=array_fill_keys(['assets/classroom.js','assets/classroom-entry.js','assets/board.js','assets/room-attention.js','assets/classroom.css','assets/livekit-client.umd.js'],'portal-513');
+    $GLOBALS['MTAG_PLUGIN_CONTEXT']['asset_hashes']=array_fill_keys(['assets/classroom.js','assets/classroom-entry.js','assets/board.js','assets/room-attention.js','assets/classroom.css','assets/livekit-client.umd.js'],'portal-514');
     require $room.'/'.$file.'.php'; exit;
 }
 $admin = cl_is_super_admin($db,$actor);
 if ($admin && $post) {
     if (isset($_POST['sync'])) {
-        try { syncPortal($portal,$s,$actor['id']); home(); }
+        try {
+            $identity=static fn()=>cl_query($db,"SELECT login_name,login_hash FROM admins WHERE id=? AND status=1 AND role='super_admin'",[$actor['id']])->fetch(PDO::FETCH_ASSOC);
+            $before=$identity();
+            syncPortal($portal,$s,$actor['id']);
+            $next=$s->get('portal','snapshot');
+            // Keep only the initiating administrator, with the original expiry and unchanged credentials.
+            if ($before && $before===$identity() && $next && ($_SESSION['until']??0)>time()) {
+                $_SESSION['version']=$next['version'];
+                $_SESSION['csrf']=bin2hex(random_bytes(32));
+                $_SESSION['syncNotice']=true;
+            }
+            home();
+        }
         catch (Throwable $e) { $error='همگام‌سازی ناموفق بود. اطلاعات قبلی حفظ شد.'; }
     }
     if (isset($_POST['capacity'])) {
-        $s->put('portal','settings',['max_participants'=>max(4,min(220,(int)$_POST['capacity'])),
+        $s->put('portal','settings',['camera_share'=>isset($_POST['webcam']),'max_participants'=>max(4,min(220,(int)$_POST['capacity'])),
             'attendance_min_minutes'=>cl_attendance_minimum($_POST)]); home();
     }
     if (preg_match('/^(student|teacher)-[1-9][0-9]*$/D',$_POST['toggle'] ?? '')) {

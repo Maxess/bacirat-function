@@ -21,6 +21,11 @@ try {
             || !is_string($_POST['csrf'] ?? null) || !hash_equals($configuration['csrf'], $_POST['csrf'])) {
             throw new ClassroomError(403, 'نشست فرم معتبر نیست؛ صفحه را دوباره باز کن.');
         }
+        if (!empty($configuration['portal']) && isset($_POST['registerGroup'])) {
+            portalRegisterGroup($s,$cfg['api_secret'],(string)($_POST['provider']??''),baciDigits(trim((string)($_POST['chat']??''))),trim((string)($_POST['botToken']??'')));
+            header('Location: '.cl_href(['view'=>'recordings','registered'=>'yes']),true,303);
+            return;
+        }
         $id = cl_id($_POST['class'] ?? null);
         $selected = $classes[$id] ?? null;
         if (!$selected || ($_POST['year'] ?? null) !== $year) {
@@ -55,6 +60,7 @@ try {
     }
     if ($method !== 'GET' && $method !== 'HEAD') throw new ClassroomError(405, 'نوع درخواست مجاز نیست.');
     $selected = $classes[cl_id($_GET['class'] ?? null)] ?? ($classes[array_key_first($classes)] ?? null);
+    if (($_GET['registered']??null)==='yes') $notice='گروه تأیید شد. حالا کلاس را انتخاب و تخصیص را ذخیره کنید.';
     if (($_GET['saved'] ?? null) === 'yes') $notice = 'گروه کلاس ذخیره شد.';
     if (is_string($_GET['done'] ?? null)) $notice = CL_REC_CONTROL_NOTICE[$_GET['done']] ?? 'عملیات انجام شد.';
     $armed = ($_GET['done'] ?? null) === 'confirm-film' || ($_GET['done'] ?? null) === 'confirm-send'
@@ -79,7 +85,7 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
 <html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>گروه‌های پیام‌رسان و ضبط کلاس</title><link rel="stylesheet" href="<?= cl_html(cl_asset('classroom.css')) ?>"></head>
 <body><main class="school-main">
-    <header class="banner"><nav><a href="<?= cl_html(cl_site_href('other-settings.php?hub_tab=plugins')) ?>">تنظیمات افزونه</a>
+    <header class="banner"><nav><a href="<?= cl_html(cl_site_href('other-settings.php?hub_tab=plugins')) ?>">بازگشت به پنل</a>
         <a href="<?= cl_html(cl_href(['view'=>'classes'])) ?>">کلاس‌ها</a></nav><h1>گروه‌های پیام‌رسان و ضبط کلاس</h1></header>
     <?php if ($errorMessage !== null): ?><p class="card" role="alert"><?= cl_html($errorMessage) ?></p><?php endif; ?>
     <?php if ($configuration): ?>
@@ -88,9 +94,22 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
         <p role="status">سرویس ضبط: <?= cl_rec_health($s, $cfg, time()) ? 'آماده' : (cl_rec_enabled($cfg) ? 'متصل نیست' : 'خاموش') ?></p>
         <p>ساخت فیلم از <?= cl_html(cl_persian_digits((string)cl_rec_delay($cfg))) ?> دقیقه پس از پایان واقعی همان زنگ مجاز است. اگر کلاس دیگری باز باشد، ساخت و شروع ارسال منتظر می‌مانند.</p>
         <?php if ($notice): ?><p role="status"><?= cl_html($notice) ?></p><?php endif; ?>
+        <?php if (!empty($configuration['portal'])): ?>
+        <details><summary>ثبت گروه جدید برای ارسال ضبط کلاس</summary>
+        <p>ربات را به گروه اضافه کنید. توکن فقط برای اولین گروه هر پیام‌رسان لازم است و در سرور به‌صورت رمز‌شده ذخیره می‌شود. ارسال گزارش حضور از مسیر قبلی انجام می‌شود.</p>
+        <form method="post" action="<?= cl_html(cl_href(['view'=>'recordings'])) ?>">
+        <input type="hidden" name="csrf" value="<?= cl_html($configuration['csrf']) ?>">
+        <label>پیام‌رسان <select name="provider"><?php foreach(CL_REC_PROVIDERS as $provider=>$label): ?><option value="<?=$provider?>"><?=$label?></option><?php endforeach ?></select></label>
+        <label>شناسه گروه <input name="chat" dir="ltr" maxlength="64" required></label>
+        <label>توکن ربات <input name="botToken" type="password" dir="ltr" autocomplete="new-password" maxlength="180"></label>
+        <label><input type="checkbox" name="replaceBot"> تأیید تعویض ربات و بی‌اعتبار شدن تخصیص‌های ربات قبلی</label>
+        <button name="registerGroup">بررسی و ثبت گروه</button></form></details>
+        <?php else: ?>
         <p>برای هر کلاس یک گروه انتخاب کن. مدیر بودن ربات شرط نیست، اما برای ارسال باید اجازهٔ انتشار ویدیو داشته باشد. اگر گروه در فهرست نیست، در همان گروه ربات را خطاب کن یا گروه را از «گفتگوهای ربات» در پنل پیام‌رسان ثبت کن.</p>
+        <?php endif; ?>
         <?php if (!$selected): ?><p>برای سال جاری کلاس قابل تخصیص پیدا نشد.</p><?php else: ?>
-        <form class="actions" method="get" action="school-plugins.php">
+        <form class="actions" method="get" action="<?= !empty($configuration['portal']) ? '/' : 'school-plugins.php' ?>">
+            <?php if (!empty($configuration['portal'])): ?><input type="hidden" name="app" value="room"><?php endif; ?>
             <input type="hidden" name="plugin" value="school-classroom"><input type="hidden" name="view" value="recordings">
             <label>کلاس <select name="class"><?php foreach ($classes as $class): ?>
                 <option value="<?= $class['id'] ?>"<?= $class['id'] === $selected['id'] ? ' selected' : '' ?>><?= cl_html($class['name']) ?></option>
