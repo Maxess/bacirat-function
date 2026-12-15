@@ -30,7 +30,7 @@
                 throw invalid;
             }
             if (!res.ok || reply?.ok !== true) throw new PublicError((typeof reply?.message === 'string' && reply.message) || 'پاسخ معتبر از پرتال نرسید.', res.ok ? 502 : res.status);
-            if (portalRoom() && ['chat','set-access','set-wake','screen-access','set-quality','start-recording','record-source','guest-access'].includes(action)) {
+            if (!reply.notified && portalRoom() && ['chat','set-access','set-wake','screen-access','set-quality','start-recording','record-source','guest-access'].includes(action)) {
                 announceChange(data.sid);
             }
             return reply;
@@ -1540,7 +1540,7 @@
                 lk.RoomEvent.AudioPlaybackStatusChanged,lk.RoomEvent.ConnectionStateChanged]) {
                 room.on(event, () => {
                     if (active !== link) return;
-                    if (staff && (event===lk.RoomEvent.ParticipantConnected || event===lk.RoomEvent.ParticipantDisconnected)) nudgeStatus(link);
+                    if ((event===lk.RoomEvent.ParticipantConnected || event===lk.RoomEvent.ParticipantDisconnected)) nudgeStatus(link);
                     if (event===lk.RoomEvent.ConnectionStateChanged && room.state===lk.ConnectionState.Reconnecting) rememberMedia(link);
                     render();
                 });
@@ -1549,7 +1549,7 @@
                 room.on(lk.RoomEvent.DataReceived, (payload, person, kind, topic) => {
                     if (topic === changeTopic) {
                         if (kind === lk.DataPacket_Kind.RELIABLE && payload?.length === 1 && payload[0] === 1
-                            && person?.permissions?.canPublishData && room.remoteParticipants.get(person.identity) === person) nudgeStatus(link);
+                            && (!person || (person.permissions?.canPublishData && room.remoteParticipants.get(person.identity) === person))) nudgeStatus(link);
                         return;
                     }
                     if (topic === headTopic) receiveBoardHead(link,payload,person,kind);
@@ -1711,6 +1711,7 @@
         if (polling || stopped || permanent || (connecting && !active)) return; // Don't contend with our own open/ticket.
         boardOnly &&= hasAccess() && !document.hidden;
         polling = true;
+        const forced = needsRefresh;
         if (!boardOnly) needsRefresh = false;
         const captured = flow;
         const local = connected() ? scope() : {};
@@ -1739,12 +1740,25 @@
             const slowLink = portalRoom() && (requestedAt < slowUntil || network?.saveData || ['slow-2g','2g','3g'].includes(network?.effectiveType));
             const pulseOnly = portalRoom() && !!local.sid && (statusFailures > 0 || !active.confirmed);
             const wantTicket = portalRoom() && !!lk?.Room && !active && !retiring && !connecting && !dormant && wanted && since() >= retryAt;
-            const result = await api('status', {...local, ...(wantTicket ? {wantTicket:true,practice:optedIntoTest} : {}), ...(pulseOnly ? {} : position), chat:chatCursor, people:people && !pulseOnly,
+            const renew = portalRoom() && !staff && !forced && !people && !busy && !slowLink && !pulseOnly
+                && hasAccess() && calmPolls >= 3 && !boardBusy && !state.chatMore && !position.checkpoint
+                && state.leaseRev && requestedAt - active.viewAt < 22000;
+            const result = await api('status', {...local, ...(!staff && portalRoom() ? {eventView:true} : {}), ...(renew ? {leaseRev:state.leaseRev} : {}), ...(wantTicket ? {wantTicket:true,practice:optedIntoTest} : {}), ...(pulseOnly ? {} : position), chat:chatCursor, people:people && !pulseOnly,
                 ...(slowLink ? {slowLink:true} : {}), ...(pulseOnly ? {pulseOnly:true,compact:true} : {}),
                 ...(staff && portalRoom() ? {deltaRoster:true,rosterRev:hasAccess() && state.members && state.access ? state.rosterRev : undefined} : {}),
-                profilesRev:hasAccess() ? state.profilesRev : undefined, qualityRev:hasAccess() ? state.qualityRev : undefined});
+                profilesRev:!renew && hasAccess() ? state.profilesRev : undefined, qualityRev:!renew && hasAccess() ? state.qualityRev : undefined});
             if (captured !== flow || stopped) return;
             if (since()-requestedAt > 1800) slowUntil = since()+90000;
+            if (result.leaseAck) {
+                if (renew && hasAccess() && result.admitted && result.ready && result.phase === 'live'
+                    && scope().sid === local.sid && result.epoch === local.epoch && result.lesson === local.lesson
+                    && result.leaseAck === state.leaseRev) {
+                    inkRead = performance.now();
+                    return;
+                }
+                needsRefresh = true;
+                return;
+            }
             const issued = result.joinTicket;
             delete result.joinTicket;
             const siteReturned = statusFailures > 0;
@@ -1796,6 +1810,7 @@
                     needsRefresh = true;
                     return;
                 }
+                active.viewAt = requestedAt;
                 attention.snapshot(result.profiles, pushChat(result.chat), result.chatMore, active.room.localParticipant.identity);
                 receiveBoard(result.board, scope(), requestedAt);
                 if (state.board && state.board === result.board) advertiseHead(active,headOf(result.board));

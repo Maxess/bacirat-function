@@ -56,10 +56,10 @@ function cl_layer(ClassroomStore $s, string $lesson, array $state): array
     return $s->get('layers:' . $lesson, $key) ?? ['key'=>substr(hash('sha256', $key), 0, 16), 'seq'=>0];
 }
 
-function cl_activity_sync(ClassroomStore $s, array $lesson, array $actor, array $input, ?int $at = null): array
+function cl_activity_sync(ClassroomStore $s, array $lesson, array $actor, array $input, ?int $at = null, ?array $snapshot = null): array
 {
     $id = $lesson['id'];
-    $state = cl_book_tick($s,$lesson,cl_activity($s,$id),$at ?? time());
+    $state = cl_book_tick($s,$lesson,$snapshot ?? cl_activity($s,$id),$at ?? time());
     $n = cl_id($input['chat'] ?? null);
     $chat = $n !== $state['messages'] ? array_values($s->rows('chat:' . $id, ($input['slowLink'] ?? false) === true ? 5 : 40, cl_seq($n))) : [];
     $fresh = time() - 6;

@@ -38,12 +38,20 @@ bash "$work/server/portal/mock.sh"
 echo 'PASS login route and idempotent patch'
 # Exercise the real upgrade inventory against the preceding package, without services.
 mkdir "$work/installed" "$work/backups"
-tar xzf artifacts/baci-portal-0.5.23-rc1.tar.gz -C "$work/installed"
+tar xzf artifacts/baci-portal-0.5.24-rc1.tar.gz -C "$work/installed"
 sed -e '/^systemctl start/,$d' -e '/^\[\[ \$EUID/d' -e '/^exec 9>/d' -e '/^flock /d' \
   -e "s@/opt/baci-portal@$work/installed@g" -e "s@/etc/baci/@$work/backups/@g" -e 's/php -l /true /g' \
   "$work/server/portal/room-update.sh" > "$work/server/portal/patch-test.sh"
 bash "$work/server/portal/patch-test.sh"
 bash "$work/server/portal/patch-test.sh"
-for file in "$work/installed/server/portal/static-524/"*.gz; do gzip -dc "$file" | cmp - "${file%.gz}"; done
+for file in "$work/installed/server/portal/static-525/"*.gz; do gzip -dc "$file" | cmp - "${file%.gz}"; done
 for file in server/portal/{public/index.php,bootstrap.php,cli.php,data.php,groups.php,dashboard.php,public/portal.css} school-addon/upload/online-classroom/{api.php,activity.php,core.php,index.php,media.php,recording.php,recordings-view.php,school.php,room-view.php,lesson.php,book-import.php,assets/classroom.js}; do cmp "$work/$file" "$work/installed/$file"; done
-echo 'PASS 0.5.23 room upgrade, repeated application and precompressed resources'
+echo 'PASS 0.5.24 room upgrade, repeated application and precompressed resources'
+mkdir -p "$work/pool" "$work/units"
+printf 'pm = ondemand\npm.process_idle_timeout = 15s\n' > "$work/pool/baci-portal.conf"
+touch "$work/units/school-classroom-postprocess.service"
+sed -e "s|/etc/php/8.3/fpm/pool.d|$work/pool|g;s|/etc/systemd/system|$work/units|g;s/php-fpm8.3 -t/true/g;s/systemctl daemon-reload/true/" server/portal/economy.sh > "$work/economy-test.sh"
+for pass in 1 2; do bash "$work/economy-test.sh"; done
+grep -qx 'pm.process_idle_timeout = 10s' "$work/pool/baci-portal.conf"
+grep -qx 'CPUWeight=5' "$work/units/school-classroom-postprocess.service.d/55-baci-economy.conf"
+echo 'PASS scoped economy settings and repeat installation'

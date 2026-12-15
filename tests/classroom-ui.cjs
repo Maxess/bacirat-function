@@ -1645,16 +1645,16 @@ test('portal invalidation hints coalesce and never substitute for authenticated 
 });
 
 test('quiet portal class stays below 1400 status reads per 31 users in five virtual minutes',async()=>{
-    let count=0,bytes=0;
+    let count=0,bytes=0,acks=0;
     for(let i=0;i<31;i++) {
         const f=fixture(i===0); f.elements.classroom.dataset.api='/?app=room&route=api';
-        f.srv.phase='live';await f.advance(3000);const start=f.requests.length;
-        await f.advance(300000);
+        f.srv.phase='live';f.srv.checkpoint=true;await f.advance(3000);const start=f.requests.length;
+        f.srv.events=true;await f.advance(300000);acks+=f.srv.acks||0;
         for(const r of f.requests.slice(start)) if(r.action==='status') {
             count++;bytes+=Buffer.byteLength(JSON.stringify(r));assert.ok(r.sid);
         }
     }
-    console.log({count,bytes});assert.ok(count>1100 && count<1400);
+    console.log({count,bytes,acks});assert.ok(acks>450);assert.ok(count>1100 && count<1400);
 });
 
 for(const effectiveType of ['4g','2g']) test('portal large VP8 camera layer policy on '+effectiveType,async()=>{
@@ -1666,4 +1666,15 @@ for(const effectiveType of ['4g','2g']) test('portal large VP8 camera layer poli
     const opts=f.publications[0].opts;
     assert.equal(opts.simulcast,effectiveType==='4g');
     if(opts.simulcast) assert.equal(opts.videoSimulcastLayers[0].bitrate,25000);
+});
+
+test('server events bypass quiet leases and a revoked admission is never cached',async()=>{
+    const f=fixture(false);f.elements.classroom.dataset.api='/?app=room&route=api';
+    Object.assign(f.srv,{phase:'live',events:true});await f.advance(35000);
+    assert.ok(f.srv.acks);const start=f.requests.length;
+    f.srv.boardRev=7;
+    f.room.emit('DataReceived',new Uint8Array([1]),undefined,0,'baci.invalidate.1');
+    await f.advance(800);assert.ok(f.requests.length>start);assert.equal(f.requests.at(-1).leaseRev,undefined);
+    assert.equal(f.position.rev,7);
+    f.srv.holdAdmission=true;await f.advance(9000);assert.equal(f.elements['chat-text'].disabled,true);
 });

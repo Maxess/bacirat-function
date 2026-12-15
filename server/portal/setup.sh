@@ -200,11 +200,12 @@ listen.allowed_clients = 127.0.0.1
 pm = ondemand
 pm.max_children = $workers
 pm.max_requests = 500
-pm.process_idle_timeout = 15s
+pm.process_idle_timeout = 10s
 php_admin_value[upload_max_filesize] = 20M
 php_admin_value[post_max_size] = 22M
 POOL
 php-fpm8.3 -t
+if $full && $recording; then bash server/portal/economy.sh; fi
 systemctl reload php8.3-fpm
 if $full || $upgrade; then mariadb -e "REVOKE CREATE ON baci_classroom.* FROM 'baci_portal'@'localhost'"; fi
 cat >/etc/cron.d/baci-portal <<CRON

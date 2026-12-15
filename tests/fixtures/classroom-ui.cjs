@@ -229,6 +229,13 @@ function fixture(staff, autoSlot = 0, options = {}) {
                     if (staff) Object.assign(reply,{pupilScreenEnabled:!!srv.pupilScreenEnabled,access:structuredClone(srv.access),members:Object.fromEntries([lastRoom.localParticipant,
                         ...lastRoom.remoteParticipants.values()].map(p=>[p.identity,p.sid]))});
                 }
+                if (srv.events && reply.admitted && input.eventView && !input.pulseOnly) {
+                    reply.leaseRev=String(srv.boardRev || 1);
+                    if (!input.checkpoint && input.leaseRev===reply.leaseRev) {
+                        reply={ok:true,ready:true,admitted:true,phase:'live',epoch:srv.epoch,lesson:srv.lesson,leaseAck:input.leaseRev};
+                        srv.acks=(srv.acks || 0)+1;
+                    }
+                }
                 if (input.pulseOnly && reply.admitted) { reply.pulseOnly=true; delete reply.board; delete reply.chat; }
                 if (srv.afterStatus) await srv.afterStatus();
             } else if (input.action==='board-sync') {

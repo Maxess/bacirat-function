@@ -45,7 +45,8 @@ cl_json_reply(static function (): array {
     // poll shares then never waits on SFU latency. Only status consumes the snapshot; board-sync
     // would just stall the sampling cadence and ticket keeps the inline fallback.
     $presence = $action === 'status' ? cl_prime_presence($s, $class, $rpc, time(), $cfg) : null;
-    return cl_class_lock($s, $cfg, $class['id'], static function () use ($s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload, $presence, $idle) {
+    $notifyRoom = null;
+    $reply = cl_class_lock($s, $cfg, $class['id'], static function () use (&$notifyRoom, $s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload, $presence, $idle) {
         $now = time();
         $lesson = cl_active($s, $class['id']);
         $expiredTest = $lesson && cl_is_friday_test($lesson) && cl_lesson_expired($cfg, $lesson, $now);
@@ -110,13 +111,29 @@ cl_json_reply(static function (): array {
             }
             if ($phase === 'paused' && isset($lesson['start_failure'])) $result['startFailure'] = $lesson['start_failure'];
             $result += cl_rec_status($s, $cfg, $lesson, $actor, $allowed && cl_controls_board($lesson, $actor, $now));
+            if ($allowed && !empty($context['portal']) && !cl_is_staff($actor) && $outage === null
+                && !empty($body['eventView']) && empty($body['people']) && empty($body['pulseOnly'])) {
+                // A lease still passes role, SID, generation, SFU, expiry and recording checks.
+                // Only skip building the view when its change keys still match.
+                $activity = cl_activity($s, $lesson['id']);
+                $version = [$lesson['id'], cl_epoch($lesson), $body['sid'], $lesson['seen'], $lesson['access'] ?? [],
+                    cl_screen_state($cfg,$lesson), cl_media_mode($lesson), cl_wake_mode($lesson), $result['recording'] ?? null,
+                    cl_board_data_owner($lesson,$now), $activity['view']['seq'] ?? null,
+                    $activity['messages'], $activity['rev'], $activity['ink_ops'] ?? 0];
+                $rev = substr(hash('sha256', json_encode($version, JSON_THROW_ON_ERROR)),0,24);
+                if (empty($body['checkpoint']) && ($body['leaseRev'] ?? null) === $rev) {
+                    return ['phase'=>'live','lesson'=>$lesson['id'],'epoch'=>cl_epoch($lesson),'ready'=>true,
+                        'admitted'=>true,'leaseAck'=>$rev];
+                }
+                $result['leaseRev'] = $rev;
+            }
             if ($allowed) {
                 $result += ['cameraCodec'=>cl_webcam_codec($cfg, $lesson), 'screen'=>cl_screen_state($cfg, $lesson),
                     'mediaMode'=>cl_media_mode($lesson), 'cameraTeacher'=>cl_camera_teacher($lesson),
                     'wakeMode'=>cl_wake_mode($lesson), 'wakeControl'=>cl_wake_control($lesson, $actor)]
                     + cl_status_people($lesson, $body) + cl_quality_status($s, $cfg, $class, $lesson, $actor, $body)
                     + (!empty($context['portal']) && ($body['pulseOnly'] ?? false) === true
-                        ? ['pulseOnly'=>true] : cl_activity_sync($s, $lesson, $actor, $body, $now));
+                        ? ['pulseOnly'=>true] : cl_activity_sync($s, $lesson, $actor, $body, $now, $activity ?? null));
                 if (cl_screen_enabled($cfg, $lesson)) {
                     if (cl_is_staff($actor) || cl_pupil_screen_enabled($cfg)) $result['screenEnabled'] = true;
                     if (cl_is_staff($actor) && cl_pupil_screen_enabled($cfg)) $result['pupilScreenEnabled'] = true;
@@ -159,6 +176,11 @@ cl_json_reply(static function (): array {
             return $decision === null ? [] : ['recording'=>$decision];
         }
         $lesson = cl_check_live($cfg, $lesson, $actor, $body, $now);
+        // Use the authoritative room only, never a room name provided by a client.
+        if (!empty($context['portal']) && is_file('/etc/baci/full-install') && in_array($action,
+            ['chat','screen-access','set-access','set-wake','set-quality','guest-access','start-recording','record-source','board-clear','board-page','upload'], true)) {
+            $notifyRoom = $lesson['room'];
+        }
         if ($action === 'board-sync') {
             // Drawing latency is independent of the slower presence/attendance poll.
             return ['board'=>cl_board_read($s, $lesson, $actor, $body, $_SERVER['REQUEST_TIME_FLOAT'] ?? null, $now)];
@@ -194,4 +216,17 @@ cl_json_reply(static function (): array {
         if ($action === 'board-clear') return cl_board_action($s, $lesson, $body, $action);
         throw new ClassroomError(400, 'عملیات شناخته نشد.');
     });
+    // Publish after commit and outside the class lock. Delivery is advisory; a lost
+    // hint must never turn a successful mutation into an error or a second write.
+    if ($notifyRoom !== null) {
+        try {
+            $ch = curl_init('http://127.0.0.1:7880/twirp/livekit.RoomService/SendData');
+            $token = cl_jwt($cfg, ['roomAdmin'=>true,'room'=>$notifyRoom], 15);
+            curl_setopt_array($ch, [CURLOPT_PROXY=>'', CURLOPT_RETURNTRANSFER=>true, CURLOPT_TIMEOUT_MS=>180,
+                CURLOPT_HTTPHEADER=>['Content-Type: application/json','Authorization: Bearer '.$token],
+                CURLOPT_POSTFIELDS=>json_encode(['room'=>$notifyRoom,'kind'=>0,'data'=>'AQ==','topic'=>'baci.invalidate.1'], JSON_THROW_ON_ERROR)]);
+            if (curl_exec($ch) !== false && curl_getinfo($ch,CURLINFO_RESPONSE_CODE) === 200) $reply['notified'] = true;
+        } catch (Throwable $ignored) { /* Client hint and reconciliation remain available. */ }
+    }
+    return $reply;
 });

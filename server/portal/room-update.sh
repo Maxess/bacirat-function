@@ -17,6 +17,12 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior524=(
+  [$src/activity.php]=25aaaa08f29e4541cecf47b1bbcd97a3ae04f14350a7a4915ef5d8543465a6c6
+  [$src/assets/classroom.js]=0f760e55947923503152e262e45243cf081e0420b1ecccef38c889fd5076f676
+  [server/portal/public/index.php]=9a6e8c07dbadc493ef6a75ecd5d8de39ad08b553e9f7dbef87c704bd82ee1d04
+  [$src/api.php]=c7b4b11d8f1a50e4e68aa6e1818831a19098389f7b5f58f85344c938e80795fd
+)
 declare -A prior523=(
   [$src/assets/classroom.js]=61203820ab734b57b99ff157e988e01ce979eac4dda91b2f4a13b3c5a7fc6754
   [server/portal/public/index.php]=49f9d0f1b54b91b2b52c6dc6f751167fbea4bd52c16ae4a651c22cc1f0686994
@@ -116,7 +122,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${prior523[$file]:-}" || $hash == "${prior522[$file]:-}" || $hash == "${prior521[$file]:-}" || $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior524[$file]:-}" || $hash == "${prior523[$file]:-}" || $hash == "${prior522[$file]:-}" || $hash == "${prior521[$file]:-}" || $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -134,13 +140,15 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-524"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-525"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"
 done
 bash server/portal/prepare-assets.sh /opt/baci-portal
 systemctl start school-classroom-sfu.service school-classroom-admission.service school-classroom-https.service php8.3-fpm
+install -m 0644 server/portal/measure.py /opt/baci-portal/server/portal/measure.py
+bash server/portal/economy.sh
 systemctl reload php8.3-fpm
 if [[ -f /opt/school-classroom-recorder/releases/0.4.23/recording.py ]]; then
   runuser -u www-data -- php -r '
