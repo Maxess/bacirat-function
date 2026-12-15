@@ -95,8 +95,10 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
         <p>ساخت فیلم از <?= cl_html(cl_persian_digits((string)cl_rec_delay($cfg))) ?> دقیقه پس از پایان واقعی همان زنگ مجاز است. اگر کلاس دیگری باز باشد، ساخت و شروع ارسال منتظر می‌مانند.</p>
         <?php if ($notice): ?><p role="status"><?= cl_html($notice) ?></p><?php endif; ?>
         <?php if (!empty($configuration['portal'])): ?>
-        <details><summary>ثبت گروه جدید برای ارسال ضبط کلاس</summary>
-        <p>ربات را به گروه اضافه کنید. توکن فقط برای اولین گروه هر پیام‌رسان لازم است و در سرور به‌صورت رمز‌شده ذخیره می‌شود. ارسال گزارش حضور از مسیر قبلی انجام می‌شود.</p>
+        <?php $sync=$s->get('portal','group-sync'); ?>
+        <p><?= $sync ? 'آخرین دریافت ربات‌ها از مدرسه: '.cl_day($sync['at'])->format('Y-m-d H:i').' · تعداد ربات‌ها: '.(int)$sync['providers'] : 'برای دریافت خودکار گروه‌ها، اجازهٔ همگام‌سازی ربات‌ها را در افزونهٔ مدرسه فعال و پورتال را همگام کنید.' ?></p>
+        <details><summary>ثبت دستی گروه (اختیاری)</summary>
+        <p>ربات را به گروه اضافه کنید. برای ربات همگام‌شده نیازی به درج توکن نیست و در سرور به‌صورت رمز‌شده ذخیره می‌شود. ارسال گزارش حضور از مسیر قبلی انجام می‌شود.</p>
         <form method="post" action="<?= cl_html(cl_href(['view'=>'recordings'])) ?>">
         <input type="hidden" name="csrf" value="<?= cl_html($configuration['csrf']) ?>">
         <label>پیام‌رسان <select name="provider"><?php foreach(CL_REC_PROVIDERS as $provider=>$label): ?><option value="<?=$provider?>"><?=$label?></option><?php endforeach ?></select></label>

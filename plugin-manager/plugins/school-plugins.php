@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-    const MPM_VERSION = '0.1.60';
+    const MPM_VERSION = '0.1.61';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -65,6 +65,7 @@ const MPM_CATALOG = [
         '0.4.41' => '4f7b4662aac13f0247d558d9034da72b8a565eaba93766c8ade949b8e2f18bda',
         '0.4.42' => 'ce15cd964521244a3bf174bf6193f0af45392cbd4f779dc501b58e04889e8396',
         '0.4.43' => '598157b0d677b762ddb39077c4f05668cf1ade182b8890db83d85151560d3cc8',
+        '0.5.3' => 'd372062c7f077c382d9ca87b00bb9fb5dbd514ca226b00aec05938e421b14171',
         '0.5.2' => '72de5b05b1362f11a49eeb9c1703bc064e31ab30952aa5f43ac6d8f8a6a465c9',
         '0.5.1' => '9997955439cb4fc13033b5de931b88ae5da5d3a1372aacf3b1b95d11dcfbc61d',
         '0.5.0' => 'a94501b9c60e594651a8059a40b94f1ce1c490c40f1fd2687fa919cdbdf853ef',
@@ -1532,6 +1533,7 @@ function mpm_bridge_values(PDO $db, array $values, array $post, string $origin):
 {
     $portal = mpm_portal_origin($post['portal_origin'] ?? null, $origin);
     $values['portal_origin']=$portal;
+    $values['bridge_groups']=($post['bridge_groups'] ?? '')==='yes';
     $values['bridge_sync']=($post['bridge_sync'] ?? '')==='yes';
     foreach (MPM_BRIDGE_BOTS as $provider=>$label) {
         $values['notify_school_'.$provider]=($post['bot'][$provider] ?? '')==='yes';
@@ -1576,6 +1578,7 @@ function mpm_bridge_form(PDO $db,array $row,array $values,string $base,string $a
     echo '<form method="post" action="'.$action.'">';
     mpm_hidden($csrf,'bridge-save',$slug);
     echo '<fieldset><legend>ارتباط و اعلان‌ها</legend><label>نشانی پرتال کلاس (نام دامنه با یا بدون https://) <input required type="text" dir="ltr" name="portal_origin" placeholder="class.example.ir" value="'.mpm_html($values['portal_origin'] ?? '').'"></label>'
+        .'<p><label><input type="checkbox" name="bridge_groups" value="yes" '.(!empty($values['bridge_groups'])?'checked':'').'> اجازهٔ همگام‌سازی رمزگذاری‌شدهٔ توکن ربات‌ها و گروه‌های مدرسه با سرور کلاس</label></p>'
         .'<p><label><input type="checkbox" name="bridge_sync" value="yes" '.(!empty($values['bridge_sync'])?'checked':'').'> اجازهٔ دریافت اطلاعات مدرسه و هش ورود با دستور مدیر سرور</label></p>'
         .'<p>ورود مطابق ساختار باصی: کد ملی برای دانش‌آموز و دبیر، نام کاربری برای مدیر. فقط هش رمز معتبر منتقل می‌شود.</p>'
         .'<p>ارسال گزارش حضور با ربات‌های فعال همین مدرسه:</p>';

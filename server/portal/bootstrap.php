@@ -15,7 +15,7 @@ if (PHP_SAPI==='cli' && ($argv[1] ?? '')==='install') { installPortal($db); exit
 $s = new ClassroomStore($db,LOCAL_STORE);
 $snapshot = $s->get('portal','snapshot');
 require_once __DIR__.'/groups.php';
-$config = array_replace(['repeat_bells'=>true,'camera_share'=>true,'room_video_quality'=>true],$portal['config'],$s->get('portal','settings') ?? [],['bell_hours'=>$snapshot['bells'] ?? []]);
+$config = array_replace(['screen_share'=>true,'screen_audio'=>true,'repeat_bells'=>true,'camera_share'=>true,'room_video_quality'=>true],$portal['config'],$s->get('portal','settings') ?? [],['bell_hours'=>$snapshot['bells'] ?? []]);
 if (!empty($config['weekly_bells'])) $config['manual_bells']=true;
 if (!empty($config['manual_bells'])) $config['bell_hours']=[];
 $GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['portal'=>true,'pdo'=>$db,'store'=>LOCAL_STORE,'base'=>'/?app=room','site_base'=>'/?back=',
@@ -24,7 +24,8 @@ $GLOBALS['MTAG_PLUGIN_CONTEXT'] = ['portal'=>true,'pdo'=>$db,'store'=>LOCAL_STOR
 function syncPortal(array $portal,ClassroomStore $s,?int $admin): void
 {
     require_once __DIR__.'/transport.php';
-    $data = exchangeSchool($portal,'snapshot');
+    $data = exchangeSchool($portal,'snapshot',['groupSync'=>1]);
     if ($s->rows('active',1)) throw new RuntimeException('Active classes');
-    importSchool($s,$data,$admin);
+    importSchool($s,$data,$admin,isset($data['groupBox'])
+        ? static fn()=>portalImportGroups($s,$data['groupBox'],$portal['key'],$portal['config']['api_secret']) : null);
 }

@@ -625,15 +625,36 @@
         }
     }
 
+    // A user toggle stops the hardware, not the RTP sender. Reuse the negotiated
+    // publication on the next click; permission loss still tears it down.
+    async function parkCamera(link) {
+        const track = link.cameraTrack;
+        if (!portalRoom() || !track?.replaceTrack || !track.mute || !track.unmute) return stopCamera(link);
+        link.parkedCamera = {track,profile:link.cameraProfile};
+        link.cameraTrack = link.cameraProfile = null;
+        link.cameraCapture?.stop();
+        link.cameraCapture = null;
+        try { await track.mute(); }
+        catch (_) { if (link.parkedCamera?.track === track) stopCamera(link); }
+    }
     function stopCamera(link) {
         link.cameraAttempt++;
-        const {cameraTrack:track, cameraCapture:capture} = link;
+        const track = link.cameraTrack || link.parkedCamera?.track, capture = link.cameraCapture;
+        link.parkedCamera = null;
         link.cameraTrack = link.cameraCapture = link.cameraProfile = null;
         capture?.stop();
         if (!track) return;
         // End capture immediately, even if signaling is unavailable or permission was revoked mid-publish.
         track.stop();
         return link.room.localParticipant.unpublishTrack(track, true).catch(() => {});
+    }
+    function mayShareSound(person) {
+        return mayScreen(person) && person.permissions.canPublishSources.includes(4)
+            && person.identity === state.screen?.identity && person.sid === state.screen.sid;
+    }
+    function receiveAudio(person,pub) {
+        if (pub.source === micSource) return maySpeak(person);
+        return !!lk.Track.Source.ScreenShareAudio && pub.source === lk.Track.Source.ScreenShareAudio && mayShareSound(person);
     }
     function canReceiveVideo(person, pub) {
         if (!hasAccess() || audioOnly || state.mediaMode === 'audio' || document.hidden || pub.kind !== lk.Track.Kind.Video || pub.isMuted) return false;
@@ -649,8 +670,8 @@
         const live = hasAccess();
         for (const person of active.room.remoteParticipants.values()) {
             for (const pub of person.trackPublications.values()) {
-                const wanted = (live && pub.kind === lk.Track.Kind.Audio && pub.source === micSource && maySpeak(person)
-                    && pub === person.getTrackPublication(micSource)) || canReceiveVideo(person, pub);
+                const wanted = (live && pub.kind === lk.Track.Kind.Audio && receiveAudio(person,pub)
+                    && pub === person.getTrackPublication(pub.source)) || canReceiveVideo(person, pub);
                 if (pub.isDesired !== wanted) pub.setSubscribed(wanted);
             }
         }
@@ -736,6 +757,14 @@
     }
     function stopScreen(link) {
         link.screenAttempt++;
+        link.pendingScreenSound?.stop();
+        link.pendingScreenSound = null;
+        const sound = link.screenSound;
+        link.screenSound = null;
+        if (sound) {
+            sound.stop();
+            link.room.localParticipant.unpublishTrack(sound,true).catch(() => {});
+        }
         const track = link.screenTrack;
         link.screenTrack = link.screenProfile = null;
         if (!track) return;
@@ -1313,7 +1342,7 @@
             });
             room.on(lk.RoomEvent.TrackSubscribed, (track, pub, person) => {
                 if (active !== link) return;
-                if (track.kind === lk.Track.Kind.Audio && track.source === micSource && maySpeak(person) && pub.isDesired) {
+                if (track.kind === lk.Track.Kind.Audio && receiveAudio(person,pub) && pub.isDesired) {
                     const node = track.attach(); node.muted = !hasAccess(); el('audio-tracks').append(node);
                 } else if (track.source === cameraSource) renderCameras();
                 else if (track.source === screenSource) renderScreen();
@@ -1337,21 +1366,21 @@
                 if (active !== link || link.reconnecting) return;
                 link.reconnecting = true;
                 flow++; // A status begun before signal loss cannot readmit this SID.
-                // Revoke the pulse immediately, but let the SDK repair a transient
-                // signal loss without competing with a second teacher connection.
-                if (staff && (!portalRoom() || !link.confirmed)) {
+                // Pause access while LiveKit repairs the same SID. A portal signal
+                // interruption is not an explicit leave, even during readmission.
+                if (staff && !portalRoom()) {
                     if (!connecting) retryEntry(disconnectedFailure());
                     release(link, true); // Stop the staff lease at the first signal-loss event, not just after ICE timeout.
                 } else {
                     const last = scope(link);
                     link.confirmed = false;
                     suspendActivity();
-                    if (last.sid) api('leave', last, {keepalive:true}).catch(() => {});
+                    if (!portalRoom() && last.sid) api('leave', last, {keepalive:true}).catch(() => {});
                     link.reconnectTimer = setTimeout(() => {
                         if (active !== link || !link.reconnecting) return;
                         retryEntry(disconnectedFailure());
                         release(link); refresh();
-                    },15000);
+                    },portalRoom() ? 45000 : 15000);
                     render();
                 }
                 refresh();
@@ -1361,6 +1390,7 @@
             room.on(lk.RoomEvent.Reconnected, () => {
                 if (active !== link) return;
                 clearTimeout(link.reconnectTimer);
+                flow++; // Ignore any status launched without a SID during recovery.
                 link.reconnecting = false;
                 link.confirmBy = since()+confirmationTimeout;
                 statusRetryAt = 0;
@@ -1556,7 +1586,7 @@
             statusRetryAt = performance.now() + Math.min(20000, 600 * 2 ** Math.min(6, statusFailures-1)) * (1+Math.random()*.45);
             if (offline()) siteIssue.text = 'مرورگر قطع شبکه را گزارش می‌کند و پاسخ پرتال نرسید.';
             suspendActivity();
-            if (active && !awaitingConfirmation() && statusFailures >= 3) release(active);
+            if (active && !active.reconnecting && !awaitingConfirmation() && statusFailures >= 3) release(active);
             if (opening && since() >= opening.until) {
                 stopEntry(entryIssue || confirmationFailure()); release(active,true);
             }
@@ -1735,7 +1765,7 @@
         render();
         let raw, capture, keep = false;
         try {
-            if (link.cameraTrack) { await stopCamera(link); return; }
+            if (link.cameraTrack) { await parkCamera(link); return; }
             link.cameraProfile = profile;
             // The source can be larger than the encoded square to accommodate ordinary camera modes.
             const {width,height,frameRate} = cameraVideo;
@@ -1756,7 +1786,8 @@
             if (!valid()) return;
             const ended = () => {
                 if (link.cameraCapture !== capture) return;
-                stopCamera(link);
+                if (link.cameraTrack && !link.cameraBusy) parkCamera(link);
+                else stopCamera(link);
                 if (active === link) render();
             };
             capture = cameraCapture(raw, cameraVideo, ended);
@@ -1773,9 +1804,20 @@
             if (!valid() || outgoing?.readyState !== 'live') return;
             if (outgoing !== raw) outgoing.addEventListener('ended', ended, {once:true});
             outgoing.contentHint = 'motion';
-            const track = new lk.LocalVideoTrack(outgoing);
+            const parked = link.parkedCamera;
+            const reuse = parked && parked.profile === profile && local.getTrackPublication(cameraSource)?.track === parked.track;
+            link.parkedCamera = null;
+            if (parked && !reuse) {
+                parked.track.stop();
+                await local.unpublishTrack(parked.track,true).catch(() => {});
+                if (!valid()) return;
+            }
+            const track = reuse ? parked.track : new lk.LocalVideoTrack(outgoing);
             link.cameraTrack = track;
-            await local.publishTrack(track, {source:cameraSource, videoCodec:codec, simulcast:false, backupCodec:false,
+            if (reuse) {
+                await track.replaceTrack(outgoing,true);
+                if (valid()) await track.unmute();
+            } else await local.publishTrack(track, {source:cameraSource, videoCodec:codec, simulcast:false, backupCodec:false,
                 videoEncoding:{maxBitrate:cameraVideo.bitrate,maxFramerate:frameRate},degradationPreference:'maintain-resolution'});
             keep = valid();
             if (!keep && link.cameraTrack !== track) {
@@ -1829,7 +1871,7 @@
         const local = scope(link), person = link.room.localParticipant;
         link.screenBusy = true;
         render();
-        let raw, attempt;
+        let raw, sound, attempt;
         try {
             if (!itsScreen(link)) {
                 if (!staff) return; // A pupil can use a confirmed invitation, never grant one.
@@ -1837,7 +1879,7 @@
                 if (link !== active || !hasAccess() || scope().sid !== local.sid) return;
                 flow++;
                 state = {...state,screen:result.screen};
-                note('آماده است؛ دوباره دکمهٔ اشتراک را بزن و یک پنجره یا زبانه انتخاب کن.');
+                note('دوباره اشتراک را بزن؛ برای پخش صدا، زبانه و گزینهٔ اشتراک صدای آن را انتخاب کن.');
                 return;
             }
             if (link.screenTrack) { await giveBackScreen(link); return; }
@@ -1846,15 +1888,18 @@
             const profile = link.screenProfile = profileKey(shareVideo);
             const current = () => link === active && hasAccess() && scope().sid === local.sid && link.screenAttempt === attempt
                 && state.screenEnabled && itsScreen(link) && mayScreen(person) && profile === profileKey(state.quality?.screen);
-            // A confirmed lease plus an explicit click is required. No saved capture or system sound.
+            // The browser picker requires explicit consent for each shared audio source.
+            const audio = mayShareSound(person) && !!lk.Track.Source.ScreenShareAudio;
             const {width,height,frameRate} = shareVideo;
             const limits = {width:{max:width},height:{max:height},frameRate:{ideal:frameRate,max:frameRate}};
-            const stream = await window.navigator.mediaDevices.getDisplayMedia({video:limits,audio:false,systemAudio:'exclude',
+            const stream = await window.navigator.mediaDevices.getDisplayMedia({video:limits,audio,systemAudio:audio ? 'include' : 'exclude',
                 selfBrowserSurface:'exclude',surfaceSwitching:'exclude'});
             [raw] = stream.getVideoTracks();
-            for (const track of stream.getTracks()) if (track !== raw) track.stop();
+            sound = audio ? stream.getAudioTracks?.()[0] : null;
+            for (const track of stream.getTracks()) if (track !== raw && track !== sound) track.stop();
             if (!raw) throw new PublicError('مرورگر هیچ صفحه‌ای برای ارسال نداده است.');
             if (!current()) { raw.stop(); return; }
+            link.pendingScreenSound = sound;
             raw.addEventListener('ended', () => {
                 if (link.screenTrack?.mediaStreamTrack !== raw) return;
                 giveBackScreen(link).catch(() => {}).finally(render);
@@ -1872,6 +1917,23 @@
             link.screenTrack = track;
             await person.publishTrack(track,{source:screenSource,videoCodec:'vp8',simulcast:false,backupCodec:false,
                 screenShareEncoding:{maxBitrate:shareVideo.bitrate,maxFramerate:frameRate},degradationPreference:'maintain-resolution'});
+            if (current() && sound && mayShareSound(person)) {
+                const voice = new lk.LocalAudioTrack(sound);
+                link.pendingScreenSound = null;
+                link.screenSound = voice;
+                try {
+                    await person.publishTrack(voice,{source:lk.Track.Source.ScreenShareAudio,audioPreset:{maxBitrate:48000},dtx:false});
+                    if (!current() || !mayShareSound(person)) {
+                        voice.stop();
+                        await person.unpublishTrack(voice,true).catch(() => {});
+                        if (link.screenSound === voice) link.screenSound = null;
+                    }
+                } catch (_) {
+                    voice.stop();
+                    if (link.screenSound === voice) link.screenSound = null;
+                    if (current()) note('صفحه بدون صدا ارسال می‌شود.');
+                }
+            } else if (current() && audio) note('صفحه بدون صداست؛ برای صدا یک زبانه با گزینهٔ اشتراک صدا انتخاب کنید.');
             if (!current()) {
                 if (link.screenTrack === track) stopScreen(link);
                 else { track.stop(); await person.unpublishTrack(track,true).catch(() => {}); }
@@ -1884,6 +1946,8 @@
                     ? 'انتخاب صفحه لغو شد یا مرورگر اجازه نداد.' : 'اشتراک صفحه شروع نشد؛ مرورگر و اتصال را بررسی کن. (SCREEN-START)');
             }
         } finally {
+            if (link.pendingScreenSound === sound) link.pendingScreenSound = null;
+            if (sound && link.screenSound?.mediaStreamTrack !== sound) sound.stop();
             if (!link.screenTrack && link.screenAttempt === attempt) link.screenProfile = null;
             link.screenBusy = false;
             if (link === active) { refresh(); render(); }

@@ -18,8 +18,8 @@ HOST = ROOT / 'plugin-manager'
 SRC = ROOT / 'school-addon/upload/online-classroom'
 LEGACY = ARTIFACTS / 'school-classroom-pilot-v0.1.0.zip'
 LEGACY_SHA = 'bebc35a02f57346880373a034ee493b757a8017a12812a133ab957358d9de161'
-VERSION = '0.5.2'
-MANAGER_VERSION = '0.1.60'
+VERSION = '0.5.3'
+MANAGER_VERSION = '0.1.61'
 SITE_MANAGER_BASE_VERSION = '0.1.45'
 SITE_MANAGER_BASE_UPDATE_SHA = '9c3b1edadeaf1b94c689364e840aeae08337fd6672d0e4949b3b1ed3dea41c66'
 SITE_MANAGER_BASE_FULL_SHA = '820488cdcb168bb49a0f404fce28b7b5c9d8028d1e86a77175137b7df753a12e'
@@ -149,6 +149,7 @@ def plugin_entries(pdf_archive):
         'core.php','calendar.php','media.php','school.php','store.php','notifications.php')}
     # Keep the reviewed school core independent of VPS-only loopback routing.
     with ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.44.zip') as previous:
+        files['media.php'] = previous.read('media.php')
         files['core.php'] = previous.read('core.php')
         files['school.php'] = previous.read('school.php')
         files['store.php'] = previous.read('store.php')
@@ -160,7 +161,7 @@ def plugin_entries(pdf_archive):
         'format': 1, 'id': old['id'], 'version': VERSION, 'title': 'کلاس مجازی • ارتباط با سرور',
         'menus': old['menus'], 'report_menus': {}, 'store': True, 'hooks': {},
         'routes': {'page':'index.php','job':'job.php','bridge':'bridge.php'},
-        'preserve_settings_from': [*old['preserve_settings_from'],old['version'],'0.5.0','0.5.1'],
+        'preserve_settings_from': [*old['preserve_settings_from'],old['version'],'0.5.0','0.5.1','0.5.2'],
         'settings': [f for f in old['settings'] if f['key']=='bell_hours'],
         'files': {name: hashlib.sha256(content).hexdigest() for name, content in files.items()},
     }

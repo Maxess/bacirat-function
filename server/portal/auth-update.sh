@@ -10,6 +10,8 @@ for file in data.php public/index.php; do
   if [[ $file == public/index.php ]] && echo "75f3044efc927334a506b659518146d0ffd94e541071d4f23457fc66792bf886  $dst/$file" | sha256sum --status -c -; then continue; fi
   if [[ $file == public/index.php ]] && echo "bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6  $dst/$file" | sha256sum --status -c -; then continue; fi
   if [[ $file == public/index.php ]] && echo "aafd4a35b8959a28e2b1aee908bdfb07a58311ddd3ca61642d8b9dac8698d401  $dst/$file" | sha256sum --status -c -; then continue; fi
+  if [[ $file == data.php ]] && echo "61c57c6d131abe8812145be2f5fe9aa3b59d61a3fe9eb6f2c29bf670c9c1db2c  $dst/$file" | sha256sum --status -c -; then continue; fi
+  if [[ $file == public/index.php ]] && echo "f69d906adb85e0ecd1b0b6f557c208a5e35f94c7f9a6c5748066a2b22e846862  $dst/$file" | sha256sum --status -c -; then continue; fi
   echo "$pin  $dst/$file" | sha256sum --status -c - || { echo "فایل محلی متفاوت است: $file"; exit 1; }
   php -l "$src/$file"
 done
@@ -22,7 +24,7 @@ for file in data.php public/index.php; do
   changed=yes
 done
 if [[ ${changed:-} == yes ]]; then systemctl reload php8.3-fpm; fi
-read -rp 'با افزونه فعال 0.5.2، اطلاعات مدرسه جایگزین و نشست‌ها بسته شوند؟ خارج از کلاس [y/N] ' consent || consent=n
+read -rp 'با افزونه فعال 0.5.2 یا جدیدتر، اطلاعات مدرسه جایگزین و نشست‌ها بسته شوند؟ خارج از کلاس [y/N] ' consent || consent=n
 case ${consent,,} in
   y|yes|بله)
     runuser -u www-data -- php -r '

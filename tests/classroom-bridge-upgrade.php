@@ -38,6 +38,7 @@ try {
     ensureBridge(mpm_install($db,$dir,$packages.'0.5.0.zip'));
     ensureBridge(mpm_install($db,$dir,$packages.'0.5.1.zip'));
     ensureBridge(mpm_install($db,$dir,$packages.'0.5.2.zip'));
+    ensureBridge(mpm_install($db,$dir,$packages.'0.5.3.zip'));
     ensureBridge(mpm_row($db,$slug)['owner']===$row['owner']);
     $_POST=['slug'=>$slug,'csrf'=>'test','action'=>'bridge-save','portal_origin'=>'https://class.example.org'];
     foreach (MPM_BRIDGE_TABLES as $table=>$label) $_POST['mapping'][$table]=['login_name'=>'username','login_hash'=>'password'];
@@ -57,5 +58,5 @@ try {
     ensureBridge(mpm_owned_row($db,$row)['runtime']==='retired-vps');
     ensureBridge(mpm_store_json_row($db,$ledger,'active','99')['exists']);
     mpm_dispatch($db,$site,$slug,'job',PHP_SAPI==='cli'?'cli':'after-response');
-    echo "PASS manager 0.4.44 -> 0.5.0 -> 0.5.1 -> 0.5.2, encrypted settings, existing ledger, activation and job\n";
+    echo "PASS manager 0.4.44 -> 0.5.0 -> 0.5.1 -> 0.5.2 -> 0.5.3, encrypted settings, existing ledger, activation and job\n";
 } finally {mpm_remove_tree($work);}

@@ -17,6 +17,14 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior517=(
+  [$src/media.php]=291cc5214259c1507a6e3ef8c2c252a764dfc82225895cad17ec85d47ef558c5
+  [$src/assets/classroom.js]=6d414ee9ccf79b699ab474ac42e14044374ffa559aa047d97cf62137b5ddbdc9
+  [$src/recordings-view.php]=ddeb386020e93e44a12315422a1011fe06976e6c8ef94af462c3e7f16344c131
+  [server/portal/bootstrap.php]=185a9442655ea2d60d8bc98a83b69e6f5a34a2617b992654836567a0a7805c51
+  [server/portal/public/index.php]=f69d906adb85e0ecd1b0b6f557c208a5e35f94c7f9a6c5748066a2b22e846862
+  [server/portal/data.php]=61c57c6d131abe8812145be2f5fe9aa3b59d61a3fe9eb6f2c29bf670c9c1db2c
+)
 declare -A prior516=(
   [$src/lesson.php]=842b66ba46c51747ffb9b1aedbb0cb409a3b68cc58d59f43c0085127ef50d6bd
   [$src/store.php]=141705138bff73043f7d0c8c9ab4b33ad7bb6d11fbb80ac3837608fc25719d93
@@ -50,6 +58,8 @@ declare -A latest=(
   [server/portal/public/index.php]=aafd4a35b8959a28e2b1aee908bdfb07a58311ddd3ca61642d8b9dac8698d401
 )
 declare -A pins=(
+  [$src/media.php]=${prior517[$src/media.php]}
+  [server/portal/data.php]=${prior517[server/portal/data.php]}
   [$src/store.php]=${prior516[$src/store.php]}
   [$src/school.php]=${latest[$src/school.php]}
   [$src/recording.php]=${latest[$src/recording.php]}
@@ -72,7 +82,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -90,7 +100,7 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-517"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-518"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"

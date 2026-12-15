@@ -45,7 +45,7 @@ function cl_media_permission(array $participant, string $identity): array
     $wire = $participant['permission'] ?? null;
     if (($participant['identity'] ?? null) !== $identity || !is_array($wire)) throw cl_media_bad_reply();
     // LiveKit Twirp defaults to original proto names, e.g. can_publish.
-    // Data and track grants are independent; no metadata, share-audio or agent grants.
+    // Data and track grants are independent; no metadata or agent grants.
     $fields = [
         'canSubscribe' => 'can_subscribe', 'canPublish' => 'can_publish', 'canPublishData' => 'can_publish_data',
         'canUpdateMetadata' => 'can_update_metadata', 'hidden' => 'hidden', 'recorder' => 'recorder',
@@ -195,7 +195,10 @@ function cl_sync_media(array $cfg, array $lesson, array $peers, callable $rpc, b
                 if (($feature !== 'camera' || cl_webcam_codec($cfg, $lesson, $id) !== null) && cl_access_enabled($lesson, $feature, $id)) $sources[] = $source;
             }
             if (($lesson['screen']['identity'] ?? null) === $id && ($lesson['screen']['sid'] ?? null) === $peer['sid']
-                && cl_screen_eligible($cfg, $lesson, $id, $peer['sid'])) $sources[] = 'SCREEN_SHARE';
+                && cl_screen_eligible($cfg, $lesson, $id, $peer['sid'])) {
+                $sources[] = 'SCREEN_SHARE';
+                if (($cfg['screen_audio'] ?? false) === true) $sources[] = 'SCREEN_SHARE_AUDIO';
+            }
         }
         // Canonical order also makes a comparison independent of the SFU's enum order.
         $permission = ['canSubscribe'=>true, 'canPublish'=>count($sources)>0,

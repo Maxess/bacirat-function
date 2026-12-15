@@ -75,6 +75,7 @@ function cl_bridge_exchange(ClassroomStore $s,array $cfg,string $body,string $ma
             }
         }
         if (!$hasRoot) throw new ClassroomError(422,'');
+        if (!empty($cfg['bridge_groups']) && ($req['data']['groupSync']??null)===1) $result['groupBox']=cl_bridge_groups($s->db,$key);
         $result['books']=[];
         foreach (['textbook-map','textbook-grades',...array_map(fn($r)=>'textbook:'.$r['year_name'],$result['academic_years'])] as $bucket) {
             $result['books'][$bucket]=iterator_to_array($s->scan($bucket));
@@ -108,4 +109,28 @@ function cl_bridge_exchange(ClassroomStore $s,array $cfg,string $body,string $ma
     } else throw new ClassroomError(400,'');
     $json=json_encode($result,JSON_THROW_ON_ERROR);
     return ['body'=>$json,'mac'=>bridgeMac($key,$nonce.$json)];
+}
+
+// Only the authenticated, explicitly enabled snapshot may carry bot inventory.
+// Never include raw secrets in the outer JSON or in the bridge ledger.
+function cl_bridge_groups(PDO $db, string $key): string
+{
+    $bots = [];
+    foreach (['bale','rubika','telegram'] as $provider) {
+        $token = cl_query($db,'SELECT key_value FROM settings WHERE key_name=?',[$provider.'_bot_token'])->fetchColumn();
+        if (!is_string($token) || !preg_match('/^[A-Za-z0-9_:\-]{12,180}$/D',$token)) continue;
+        $groups = [];
+        try {
+            $groups = cl_query($db,"SELECT chat_id,title FROM bot_chats WHERE platform=? AND status='member'
+                AND (chat_type IN ('group','supergroup') OR (platform='rubika' AND chat_id LIKE 'g0%'))",[$provider])->fetchAll(PDO::FETCH_ASSOC);
+        } catch (PDOException $e) {
+            if ($e->getCode()!=='42S02' && !str_contains($e->getMessage(),'no such table')) throw $e;
+        }
+        $bots[$provider] = compact('token','groups');
+    }
+    $iv=random_bytes(12);
+    $cipher=openssl_encrypt(json_encode($bots,JSON_THROW_ON_ERROR),'aes-256-gcm',
+        hash_hkdf('sha256',$key,32,'school-bot-sync-v1'),OPENSSL_RAW_DATA,$iv,$tag);
+    if ($cipher===false) throw new RuntimeException();
+    return base64_encode($iv.$tag.$cipher);
 }

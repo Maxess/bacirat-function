@@ -1435,7 +1435,7 @@ test('portal staff briefly losing signal keep one transport but need a fresh pul
     assert.equal(f.elements['live-panel'].hidden,false);
     same.emit('SignalReconnecting');
     assert.equal(f.elements['live-panel'].hidden,true);
-    assert.ok(f.requests.some(r=>r.action==='leave'));
+    assert.ok(!f.requests.some(r=>r.action==='leave'));
     await f.advance(300);
     same.emit('Reconnected');
     await f.advance(1000);
@@ -1450,4 +1450,47 @@ test('a browser failure processing a valid status is not reported as unreachable
     f.srv.phase='live';
     await f.advance(1000);
     assert.match(f.elements['wait-message'].textContent,/ROOM-UI/);
+});
+
+test('portal camera toggles reuse publication and stop hardware without leaving or muting speech',async()=>{
+    const f=fixture(true); f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; await f.advance(1400);
+    const room=f.room, local=room.localParticipant;
+    f.change(local.identity,{canPublish:true,canPublishSources:[1,2]});
+    await f.elements.microphone.click();
+    const first=f.rawVideo(); f.srv.capture=f.stream(first);
+    await f.elements.camera.click();
+    const track=local.getTrackPublication('camera').track;
+    track.mute=async()=>{local.isCameraEnabled=false;};
+    track.replaceTrack=async raw=>{track.mediaStreamTrack=raw;};
+    track.unmute=async()=>{local.isCameraEnabled=true;};
+    await f.elements.camera.click();
+    assert.equal(first.readyState,'ended'); assert.equal(local.isMicrophoneEnabled,true);
+    f.srv.capture=f.stream(f.rawVideo()); await f.elements.camera.click();
+    assert.equal(local.isCameraEnabled,true); assert.equal(f.publications.length,1);
+    await f.elements.microphone.click(); assert.equal(local.isCameraEnabled,true);
+    assert.equal(f.room,room); assert.equal(f.requests.some(r=>r.action==='leave'),false);
+});
+
+test('screen audio follows presenter lease and stops independently of the microphone',async()=>{
+    const f=fixture(true); f.srv.phase='live'; f.srv.screenEnabled=true; f.srv.shareSound=true;
+    await f.advance(1400); f.change('teacher-1',mic); await f.elements.microphone.click();
+    const button=f.elements['screen-toggle']; await button.click(); await button.click();
+    assert.equal(f.captures[0].audio,true);
+    assert.deepEqual(f.publications.map(p=>p.opts.source),['screen_share','screen_share_audio']);
+    await button.click(); assert.equal(f.publications[1].track.mediaStreamTrack.readyState,'ended');
+    assert.equal(f.room.localParticipant.isMicrophoneEnabled,true);
+});
+
+test('screen sound is received only from the authorized presentation SID, even without mic',async()=>{
+    const f=fixture(false); f.srv.phase='live'; await f.time(); await f.time();
+    const p=f.room.remoteParticipants.get('teacher-1');
+    f.change(p.identity,{canPublish:true,canPublishSources:[3,4]});
+    const audio={kind:'audio',source:'screen_share_audio',attach:()=>new Element('audio'),detach(){return []}};
+    const pub=f.remoteTrack(p,audio.source,audio,'audio');
+    assert.equal(pub.isDesired,false);
+    f.srv.screen={identity:p.identity,sid:p.sid}; await f.status();
+    assert.equal(pub.isDesired,true); assert.equal(f.elements['audio-tracks'].children.length,1);
+    f.srv.screen={identity:p.identity,sid:'PA_other'}; await f.status();
+    assert.equal(pub.isDesired,false);
 });

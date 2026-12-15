@@ -76,7 +76,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
     const person = (identity) => ({identity, name:identity, sid:`PA_${identity}`, permissions:options.permissions?.(identity) ?? listener, micCalls:[], isMicrophoneEnabled:false,
         isCameraEnabled:false, publications:new Map(), trackPublications:new Map(), getTrackPublication(source) { return this.publications.get(source); },
         async publishTrack(track, opts) {
-            assert.ok(['camera','screen_share'].includes(opts.source)); assert.equal(opts.videoCodec,opts.source==='camera'?srv.cameraCodec:'vp8');
+            assert.ok(['camera','screen_share','screen_share_audio'].includes(opts.source)); if (opts.source!=='screen_share_audio') assert.equal(opts.videoCodec,opts.source==='camera'?srv.cameraCodec:'vp8');
             if (srv.beforePublish) await srv.beforePublish();
             publications.push({track,opts}); track.source=opts.source;
             this.publications.set(opts.source,{track,isMuted:false}); if (opts.source==='camera') this.isCameraEnabled=true;
@@ -143,9 +143,9 @@ function fixture(staff, autoSlot = 0, options = {}) {
         }
         return node;
     }
-    const lk={Room,LocalVideoTrack:class { constructor(raw) { const track=fixtureVideo(); track.mediaStreamTrack=raw;
+    const lk={Room,LocalAudioTrack:class { constructor(raw) { this.mediaStreamTrack=raw; } stop(){this.stopped=true;this.mediaStreamTrack.stop();} },LocalVideoTrack:class { constructor(raw) { const track=fixtureVideo(); track.mediaStreamTrack=raw;
         track.stop=()=>{ track.stopped=true; raw.stop(); }; return track; } },
-        ConnectionState:{Connected:'connected'},Track:{Kind:{Audio:'audio',Video:'video'},Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'screen_share'}},
+        ConnectionState:{Connected:'connected'},Track:{Kind:{Audio:'audio',Video:'video'},Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'screen_share',ScreenShareAudio:'screen_share_audio'}},
         DataPacket_Kind:{LOSSY:1,RELIABLE:0},DisconnectReason:{1:'CLIENT_INITIATED',2:'DUPLICATE_IDENTITY',4:'PARTICIPANT_REMOVED'},
         ConnectionErrorReason:{NotAllowed:0,ServerUnreachable:1,InternalError:2,Cancelled:3,LeaveRequest:4,Timeout:5},
         isBrowserSupported:()=>srv.browserSupported!==false,RoomEvent:new Proxy({}, {get:(_,key)=>key})};
@@ -177,7 +177,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
             },async getDisplayMedia(opts) {
                 captures.push(opts); if (srv.screenPrompt) return srv.screenPrompt;
                 const raw=rawVideo({width:opts.video.width.max,height:opts.video.height.max,frameRate:opts.video.frameRate.max});
-                return {getVideoTracks:()=>[raw],getTracks:()=>[raw]};
+                const audio=opts.audio?[rawAudio()]:[]; return {getVideoTracks:()=>[raw],getAudioTracks:()=>audio,getTracks:()=>[raw,...audio]};
             }}},
             ClassroomAttention:choose=>{wakeChoice=choose;return {setLive(...args){wakeStates.push(args);},snapshot(){},expand(){}};},
             ClassroomBoard:(_,config)=>{boardConfig=config;return {position:()=>({board:lastBoard?.rev ?? 0,ink:lastBoard?.cursor ?? 0}),takeView:()=>({}),takeAim:()=>{
@@ -252,8 +252,8 @@ function fixture(staff, autoSlot = 0, options = {}) {
             } else if(input.action==='screen-access') {
                 const p=input.identity ? lastRoom.remoteParticipants.get(input.identity) : lastRoom.localParticipant;
                 if (input.identity) assert.equal(input.targetSid,p.sid);
-                const src=p.permissions.canPublishSources.filter(x=>x!==3);
-                if (input.enabled) { srv.screen={identity:p.identity,sid:p.sid}; src.push(3); }
+                const src=p.permissions.canPublishSources.filter(x=>x!==3 && x!==4);
+                if (input.enabled) { srv.screen={identity:p.identity,sid:p.sid}; src.push(3); if(srv.shareSound) src.push(4); }
                 else srv.screen=null;
                 change(p.identity,{canPublish:!!src.length,canPublishSources:src});
                 reply.screen=srv.screen;

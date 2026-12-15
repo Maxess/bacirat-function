@@ -111,3 +111,31 @@ foreach ([$admin,$teacher] as $staff) {
 $again=cl_open_lesson($s,$ctx,$repeatCfg,$class,$teacher,['slot'=>$choice],$now+90,$rpc);
 checkPortal($again['id']!==$lesson['id'] && $again['repeat_of']===$lesson['id'] && $s->get('lesson',$lesson['id'])['phase']==='finished');
 echo "PASS portal repeat preserves original session\n";
+require_once __DIR__.'/../school-addon/bridge/exchange.php';
+$db->exec("CREATE TABLE bot_chats (platform TEXT,chat_id TEXT,title TEXT,status TEXT,chat_type TEXT)");
+$db->exec("INSERT INTO settings VALUES ('telegram_bot_token','test-token-telegram')");
+$db->exec("INSERT INTO bot_chats VALUES ('telegram','-321','هفتم','member','supergroup'),('telegram','-123','قدیم','left','group'),('telegram','123','خصوصی','member','private')");
+$key=bin2hex(random_bytes(32));
+$box=cl_bridge_groups($db,$key);
+portalImportGroups($s,$box,$key,$secret);
+checkPortal(portalBotRead($s,'telegram',$secret)===portalBot('telegram','test-token-telegram'));
+checkPortal(!str_contains(json_encode($s->get('portal-bots','telegram')),'test-token-telegram'));
+checkPortal(array_column(cl_rec_inventory($db,'telegram'),'chat_id')===['-321']);
+try {portalImportGroups($s,$box,'wrong-key',$secret);checkPortal(false);} catch (UnexpectedValueException $e) {}
+$db->exec("DELETE FROM settings WHERE key_name='telegram_bot_token'");
+portalImportGroups($s,cl_bridge_groups($db,$key),$key,$secret);
+checkPortal(!portalBotRead($s,'telegram',$secret) && portalBotRead($s,'bale',$secret)!==null);
+echo "PASS encrypted group transfer, filtering, revocation and manual fallback\n";
+$lesson['camera_codec']='vp8';
+$lesson['seen']=$lesson['staff']=['teacher-1'=>'PA_abc'];
+$lesson['screen']=['identity'=>'teacher-1','sid'=>'PA_abc'];
+$peers=['teacher-1'=>['identity'=>'teacher-1','sid'=>'PA_abc','tracks'=>[]]];
+$grant=static function ($method,$room,$data) use (&$sources) {
+    $sources=$data['permission']['canPublishSources'];
+    return ['sid'=>'PA_abc','identity'=>'teacher-1','permission'=>$data['permission'],'tracks'=>[]];
+};
+$shareCfg=$cfg+['screen_share'=>true,'screen_audio'=>true];
+checkPortal(cl_sync_media($shareCfg,$lesson,$peers,$grant) && in_array('SCREEN_SHARE_AUDIO',$sources,true));
+unset($lesson['screen']);
+checkPortal(cl_sync_media($shareCfg,$lesson,$peers,$grant) && !in_array('SCREEN_SHARE_AUDIO',$sources,true));
+echo "PASS screen sound permission bounded to presentation\n";

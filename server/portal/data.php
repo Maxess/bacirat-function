@@ -79,10 +79,10 @@ function installPortal(PDO $db): void
     $db->exec('CREATE TABLE IF NOT EXISTS '.LOCAL_STORE.' (bucket VARCHAR(191),item VARCHAR(255),payload LONGTEXT NOT NULL,PRIMARY KEY(bucket,item)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin');
 }
 
-function importSchool(ClassroomStore $store, array $data, ?int $admin): void
+function importSchool(ClassroomStore $store, array $data, ?int $admin, ?callable $afterImport=null): void
 {
     $db = $store->db;
-    $store->tx(static function () use ($db,$store,$data,$admin) {
+    $store->tx(static function () use ($db,$store,$data,$admin,$afterImport) {
         if (!is_array($data['bells'] ?? null) || !$data['classes'] || !$data['admins']) throw new UnexpectedValueException();
         foreach (SCHOOL_FIELDS as $table=>$list) {
             if (!is_array($data[$table] ?? null)) throw new UnexpectedValueException();
@@ -112,6 +112,7 @@ function importSchool(ClassroomStore $store, array $data, ?int $admin): void
         $year = cl_current_year($db);
         $root = $admin ?? (int)$db->query("SELECT id FROM admins WHERE role='super_admin' AND status=1")->fetchColumn();
         if (!$root || !cl_is_super_admin($db,cl_school_account($db,'admin',$root,$year))) throw new UnexpectedValueException();
+        if ($afterImport) $afterImport();
         $store->put('portal','snapshot',['bells'=>$data['bells'],'time'=>time(),'version'=>bin2hex(random_bytes(16))]);
     });
 }
