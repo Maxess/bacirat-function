@@ -60,6 +60,7 @@ export class ClassroomMedia {
                 const live=await this.open(source,track,member,onTrack);
                 if (generation!==want.generation) return live.detach();
                 want.live=live;
+                if(want.paused)live.video(false);
                 const check=()=>{
                     if (generation!==want.generation) return;
                     const state=live.pc.connectionState;
@@ -74,6 +75,13 @@ export class ClassroomMedia {
             }
         };
         const stop=()=>{this.intents.delete(want);want.reset();track?.removeEventListener('ended',stop);};
+        if(source==='av')stop.video=enabled=>{
+            if(!!want.paused===!enabled)return;
+            want.paused=!enabled;
+            // A resumed sender retains its sequence space. The intentional gap
+            // must not trigger congestion control and pause it again.
+            want.resetVideoStats=true;want.live?.video(enabled);
+        };
         want.stop=stop;
         track?.addEventListener('ended',stop,{once:true});
         want.start();
@@ -102,7 +110,11 @@ export class ClassroomMedia {
                             measured=true;bad ||= row.fractionLost>0.07;
                         }
                         if(row.type==='inbound-rtp'&&row.packetsReceived!=null&&row.packetsLost!=null){
-                            const last=previous.get(pc);previous.set(pc,row);
+                            let streams=previous.get(pc);
+                            if(!streams){streams=new Map();previous.set(pc,streams);}
+                            if(row.kind==='video'&&w.paused)return;
+                            const last=streams.get(row.ssrc);streams.set(row.ssrc,row);
+                            if(row.kind==='video'&&w.resetVideoStats){w.resetVideoStats=false;return;}
                             if(!last||last.ssrc!==row.ssrc) return;
                             const lost=row.packetsLost-last.packetsLost;
                             const total=row.packetsReceived-last.packetsReceived+lost;
@@ -158,9 +170,9 @@ export class ClassroomMedia {
         return this.open(source, null, member, onTrack);
     }
     async open(source, track, member, onTrack) {
-        const Rights = {mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32}[source];
-        const kind = Rights === 1 || Rights === 16 ? 'audio' : 'video';
-        if (!Rights || (track ? track.kind !== kind : !member?.SID)) throw Error('invalid media source');
+        const Rights = {av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32}[source];
+        const kind = Rights === 3 || Rights === 1 || Rights === 16 ? 'audio' : 'video';
+        if (!Rights || (source==='av'&&track) || (track ? track.kind !== kind : !member?.SID)) throw Error('invalid media source');
         const ID = crypto.randomUUID();
         const pc = new RTCPeerConnection(this.config);
         const entry = {pc};
@@ -174,11 +186,13 @@ export class ClassroomMedia {
         this.links.set(ID,entry);
         const timeout = setTimeout(detach,15000);
         try {
-            const tr = pc.addTransceiver(track || kind, {direction:track?'sendonly':'recvonly'});
-            const codecs = RTCRtpReceiver.getCapabilities(kind).codecs.filter(c =>
-                c.mimeType.toLowerCase() === (kind==='audio'?'audio/opus':'video/vp8'));
-            if (!codecs.length) throw Error('codec unavailable');
-            tr.setCodecPreferences(codecs);
+            for(const mediaKind of source==='av'?['audio','video']:[kind]){
+                const tr = pc.addTransceiver(track || mediaKind, {direction:track?'sendonly':'recvonly'});
+                const codecs = RTCRtpReceiver.getCapabilities(mediaKind).codecs.filter(c =>
+                    c.mimeType.toLowerCase() === (mediaKind==='audio'?'audio/opus':'video/vp8'));
+                if (!codecs.length) throw Error('codec unavailable');
+                tr.setCodecPreferences(codecs);
+            }
             if (onTrack) pc.ontrack = e => onTrack(e.track);
             pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') detach(); };
             await pc.setLocalDescription(await pc.createOffer());
@@ -194,7 +208,9 @@ export class ClassroomMedia {
             });
             await pc.setRemoteDescription({type:'answer',sdp});
             if (track) await this.limit(pc,source);
-            return {pc,detach};
+            return {pc,detach,video:Enabled=>{
+                if(this.links.has(ID)&&this.socket.readyState===1)this.socket.send(JSON.stringify({Op:'bundle-video',ID,Enabled}));
+            }};
         } catch (error) { detach(); throw error; }
         finally { clearTimeout(timeout); }
     }
@@ -220,7 +236,8 @@ export class PionRoom {
         this.hidden=new Set();
         this.clearReceivers=()=>{
             for (const entry of this.receivers.values()) {
-                entry.stop();this.onTrack(entry.member,entry.name,null);
+                entry.stop();
+                for(const name of entry.name==='av'?['mic','camera']:[entry.name])this.onTrack(entry.member,name,null);
             }
             this.receivers.clear();
         };
@@ -237,6 +254,7 @@ export class PionRoom {
                     clearTimeout(this.recovery.deadline);
                     this.recovery.tries=0;
                 }
+                this.bundleAV=packet.bundleAV===true;
                 this.seq=s.Seq;
                 this.people=new Map(s.People.map(m=>[m.User,m]));
                 this.clearReceivers();
@@ -326,10 +344,31 @@ export class PionRoom {
         if (user===this.identity || !this.media) return;
         const m=this.people.get(user),mask=m?.Sources||0;
         const low=(this.small.has(user)||this.media.weak)&&!!(mask&32);
+        const avKey=JSON.stringify([user,'av']);
+        let av=this.receivers.get(avKey);
+        const show=!this.audioOnly&&!this.hidden.has(user)&&!low&&!this.media.weak;
+        if(av&&((mask&3)!==3||av.sid!==m.SID)){
+            av.stop();this.receivers.delete(avKey);
+            this.onTrack(av.member,'mic',null);this.onTrack(av.member,'camera',null);av=null;
+        }
+        // Never tear down an existing microphone just to consolidate transports.
+        if(!av&&this.bundleAV&&show&&(mask&3)===3&&!this.receivers.has(JSON.stringify([user,'mic']))){
+            const entry={sid:m.SID,member:m,name:'av',show};
+            this.receivers.set(avKey,entry);av=entry;
+            entry.stop=this.media.maintain('av',null,m,t=>{
+                if(this.receivers.get(avKey)!==entry)return;
+                if(t.kind==='audio')this.onTrack(m,'mic',t);
+                else {entry.video=t;if(entry.show)this.onTrack(m,'camera',t);}
+            });
+        }
+        if(av&&av.show!==show){
+            av.show=show;av.stop.video(show);
+            if(av.video)this.onTrack(m,'camera',show?av.video:null);
+        }
         for(const [name,bit] of [['mic',1],['screenAudio',16],['screen',4],['camera',2],['cameraLow',32]]) {
             const key=JSON.stringify([user,name]);
             const old=this.receivers.get(key);
-            const enabled=!!(mask&bit) && (bit===1||bit===16||(!this.audioOnly&&!this.hidden.has(user)&&
+            const enabled=!(av&&(bit===1||bit===2))&&!!(mask&bit) && (bit===1||bit===16||(!this.audioOnly&&!this.hidden.has(user)&&
                 (bit===4||(bit===32?low:!low))));
             if (old && (!enabled||old.sid!==m.SID)) {
                 old.stop();this.receivers.delete(key);this.onTrack(m||{User:user},name,null);

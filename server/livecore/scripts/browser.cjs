@@ -59,9 +59,12 @@ async function run(){
  async function playable(){await pupil.waitForFunction(()=>tracks.camera?.videoWidth===320&&tracks.camera.currentTime>0&&tracks.mic?.currentTime>0,{timeout:12000});}
  try{await playable();console.log('PASS browser Opus + VP8 playback');
  if(process.env.LOSS_TEST){
+    await pupil.evaluate(()=>room.ws.close());
+    await pupil.waitForFunction(()=>[...room.receivers.values()].some(r=>r.name==='av'),{timeout:3000});
+    await playable();
     await pupil.evaluate(()=>{window.originalMic=tracks.mic;window.startAudio=tracks.mic.currentTime;});
     await pupil.waitForFunction(()=>room.media.weak,{timeout:15000});
-    await pupil.waitForFunction(()=>![...room.media.links.values()].some(l=>l.pc.getReceivers()[0]?.track.kind==='video'),{timeout:3000});
+    await pupil.waitForFunction(()=>!tracks.camera,{timeout:3000});
     await pupil.waitForFunction(()=>!room.media.weak,{timeout:30000});await playable();
     const elapsed=await pupil.evaluate(()=>tracks.mic===originalMic?tracks.mic.currentTime-startAudio:0);
     if(elapsed<15)throw Error('audio stalled or replaced');
@@ -72,7 +75,16 @@ async function run(){
  console.log('PASS thumbnail received low resolution only');
  await pupil.evaluate(()=>room.view('teacher',false));await pupil.waitForFunction(()=>!tracks.camera&&!tracks.cameraLow&&!!tracks.mic,{timeout:3000});
  await pupil.evaluate(()=>room.view('teacher',true));await playable();console.log('PASS hide and resume video');
- await pupil.evaluate(()=>room.ws.close());await pupil.waitForFunction(()=>Object.keys(tracks).length===0,{timeout:3000});await pupil.waitForFunction(()=>room.ws.readyState===1&&room.receivers.size===2,{timeout:4000});await playable();console.log('PASS automatic receiver reconnect');
+ await pupil.evaluate(()=>room.ws.close());await pupil.waitForFunction(()=>Object.keys(tracks).length===0,{timeout:3000});await pupil.waitForFunction(()=>room.ws.readyState===1&&room.receivers.size>=1,{timeout:4000});await playable();console.log('PASS automatic receiver reconnect');
+ await pupil.evaluate(()=>{
+    if(![...room.receivers.values()].some(r=>r.name==='av'))throw Error('no AV bundle');
+    window.savedMic=tracks.mic;room.setAudioOnly(true);
+ });
+ await pupil.waitForFunction(()=>!tracks.camera&&tracks.mic===savedMic);
+ await sleep(500);
+ await pupil.evaluate(()=>room.setAudioOnly(false));await playable();
+ if(!await pupil.evaluate(()=>tracks.mic===savedMic))throw Error('bundle replaced microphone');
+ console.log('PASS bundled camera pause/resume without replacing audio');
  await teacher.evaluate(()=>{
  const video=document.querySelector('canvas').captureStream(10).getVideoTracks()[0];
  const osc=audio.createOscillator(),out=audio.createMediaStreamDestination();osc.frequency.value=660;osc.connect(out);osc.start();

@@ -61,14 +61,14 @@ module.exports=async function fanout(page,issue,service,count,seconds){
         const current=await read();
         current.forEach((p,j)=>{
             const prev=last[j];
-            if(p.ids.length!==(process.env.GALENE_PROTOCOL?1:2)||p.ids.join()!==prev.ids.join()||p.playback<=prev.playback||p.audio<=prev.audio||p.frames<=prev.frames)throw Error(`stalled or replaced subscriber ${j} at ${i}s: ${JSON.stringify([prev,p])}`);
+            if((![1,2].includes(p.ids.length))||p.ids.join()!==prev.ids.join()||p.playback<=prev.playback||p.audio<=prev.audio||p.frames<=prev.frames)throw Error(`stalled or replaced subscriber ${j} at ${i}s: ${JSON.stringify([prev,p])}`);
         });
         last=current;
     }
     const elapsed=(performance.now()-start)/1000;
     const diff=key=>last.map((p,i)=>p[key]-before[i][key]);
     const sum=key=>diff(key).reduce((a,b)=>a+b,0);
-    console.log({pupils:count,seconds:elapsed,additionalTicketRequests:admissions,peakKiB,peakFD,
+    console.log({pupils:count,receiverPCs:last.reduce((n,p)=>n+p.ids.length,0),seconds:elapsed,additionalTicketRequests:admissions,peakKiB,peakFD,
         coreCPUPercent:100*(sample()-cpu)/elapsed,minFPS:Math.min(...diff('frames'))/elapsed,
         minAudioPlayback:Math.min(...diff('playback')),aggregatePayloadMbps:8*sum('bytes')/elapsed/1e6,lost:sum('lost')});
     await page.evaluate(()=>pupils.forEach(({room})=>room.close()));

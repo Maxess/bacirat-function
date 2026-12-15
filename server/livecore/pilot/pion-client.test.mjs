@@ -41,3 +41,15 @@ test('audio only applies to late publishers and preserves individual visibility'
  room.view('teacher',true,true);assert.ok(live.has('cameraLow')&&!live.has('camera'));
  room.setAudioOnly(true);assert.deepEqual([...live],['mic','screenAudio']);
 });
+
+test('bundle pauses video only, restores camera and falls back on revocation',()=>{
+ const room=new PionRoom('student',()=>{}), calls=[];
+ room.bundleAV=true;
+ room.media={maintain(name){calls.push(name);const stop=()=>calls.push('stop '+name);stop.video=on=>calls.push(on);return stop;}};
+ const m={User:'teacher',SID:'a',Sources:3};room.people.set(m.User,m);room.sync(m.User);
+ room.setAudioOnly(true);room.setAudioOnly(false);
+ assert.deepEqual(calls,['av',false,true]);
+ m.Sources=1;room.sync(m.User);
+ assert.deepEqual(calls,['av',false,true,'stop av','mic']);
+ m.Sources=3;room.sync(m.User);assert.equal(calls.at(-1),'camera');
+});

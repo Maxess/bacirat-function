@@ -128,3 +128,56 @@ func TestPionRelay(t *testing.T) {
 		})
 	}
 }
+
+func TestBundleRequiresBothSources(t *testing.T) {
+	r, err := New(Key{"pion:lab", "one"}, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Stop()
+	host, _ := join(t, r, "host", "T", true)
+	pupil, _ := join(t, r, "pupil", "P", false)
+	c := command{Op: "publish", ID: "bad", Rights: Mic | Camera, SDP: "v=0\r\nm=audio 9 RTP/AVP 111\r\n"}
+	if _, e := host.offer(c); e != ErrInvalid {
+		t.Fatal("combined publish", e)
+	}
+	c.Op = "subscribe"
+	c.User = "host"
+	c.SID = "T"
+	c.SDP += "m=video 9 RTP/AVP 96\r\n"
+	if _, e := pupil.offer(c); e != ErrDenied {
+		t.Fatal("absent sources", e)
+	}
+	if err := pupil.bundleVideo("bad", true); err != ErrDenied {
+		t.Fatal("missing subscription", err)
+	}
+}
+
+func TestBundleRevocation(t *testing.T) {
+	for _, revoked := range []Rights{Camera, Mic} {
+		mk := func() *link {
+			pc, e := webrtc.NewPeerConnection(webrtc.Configuration{})
+			if e != nil {
+				t.Fatal(e)
+			}
+			t.Cleanup(func() { pc.Close() })
+			return &link{pc: pc}
+		}
+		mic, cam, pair := mk(), mk(), mk()
+		mic.source = Mic
+		cam.source = Camera
+		pair.upstream = mic
+		pair.camera = cam
+		host := &Session{links: map[string]*link{"m": mic, "c": cam}}
+		pupil := &Session{links: map[string]*link{"av": pair}}
+		st := state{people: map[string]*Session{"host": host, "pupil": pupil}}
+		if revoked == Camera {
+			st.detach(cam)
+		} else {
+			st.detach(mic)
+		}
+		if !pair.stopped.Load() || len(pupil.links) != 0 || len(host.links) != 1 {
+			t.Fatal("stale subscription")
+		}
+	}
+}

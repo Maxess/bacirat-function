@@ -29,6 +29,11 @@ func main() {
 		log.Fatal("invalid origin")
 	}
 	g := livecore.NewGateway(*origin, *dir)
+	if *network == "" {
+		if e := g.ConfigureNetwork(livecore.Network{}); e != nil {
+			log.Fatal(e)
+		}
+	}
 	if *network != "" {
 		info, e := os.Lstat(*network)
 		if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {

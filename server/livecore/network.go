@@ -21,9 +21,9 @@ type Network struct {
 	TURN, Secret   string
 }
 type pionNetwork struct {
-	api *webrtc.API
-	cfg Network
-	mux ice.UDPMux
+	api, down *webrtc.API
+	cfg       Network
+	mux       ice.UDPMux
 }
 
 func (g *Gateway) ConfigureNetwork(n Network) error {
@@ -67,7 +67,14 @@ func (g *Gateway) ConfigureNetwork(n Network) error {
 		se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 		se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	}
-	g.network = &pionNetwork{webrtc.NewAPI(webrtc.WithSettingEngine(se)), n, mux}
+	down, err := downstreamAPI(se)
+	if err != nil {
+		if mux != nil {
+			mux.Close()
+		}
+		return err
+	}
+	g.network = &pionNetwork{webrtc.NewAPI(webrtc.WithSettingEngine(se)), down, n, mux}
 	return nil
 }
 func (n Network) ice(until time.Time) []webrtc.ICEServer {

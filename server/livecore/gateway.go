@@ -172,6 +172,8 @@ func (g *Gateway) execute(s *Session, c command) error {
 		}, c.Text)
 	}
 	switch c.Op {
+	case "bundle-video":
+		return s.bundleVideo(c.ID, c.Enabled)
 	case "post":
 		return s.Post(c.Text)
 	case "page":
@@ -248,6 +250,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answers := make(chan map[string]string, 4)
 	welcome := map[string]any{"Snapshot": snap}
 	if pionRoom {
+		welcome["bundleAV"] = true
 		s.network = g.network
 		s.capture = g.Capture
 		if g.network != nil {

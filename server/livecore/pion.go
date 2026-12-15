@@ -12,13 +12,16 @@ import (
 // Links belong to the room actor. Packet readers use only the atomic gate;
 // neither ICE nor RTP blocks the classroom command loop.
 type link struct {
-	connected bool
-	pc        *webrtc.PeerConnection
-	track     *webrtc.TrackLocalStaticRTP
-	upstream  *link
-	source    Rights
-	stopped   atomic.Bool
-	ssrc      atomic.Uint32
+	connected   bool
+	pc          *webrtc.PeerConnection
+	track       *webrtc.TrackLocalStaticRTP
+	upstream    *link
+	camera      *link // second dependency for a bundled mic + camera subscription
+	videoSender *webrtc.RTPSender
+	source      Rights
+	stopped     atomic.Bool
+	ssrc        atomic.Uint32
+	lastPLI     atomic.Int64
 }
 
 const (
@@ -45,7 +48,7 @@ func (st *state) detach(l *link) {
 	l.stop()
 	for _, p := range st.people {
 		for id, v := range p.links {
-			if v == l || v.upstream == l {
+			if v == l || v.upstream == l || v.camera == l {
 				v.stop()
 				delete(p.links, id)
 				if v.connected {
@@ -65,16 +68,33 @@ func (s *Session) unpublish(id string) error {
 }
 func (l *link) keyframe() {
 	if id := l.ssrc.Load(); id != 0 && !l.audio() && !l.stopped.Load() {
+		// Coalesce join storms and simultaneous subscriber PLI feedback.
+		now := time.Now().UnixMilli()
+		last := l.lastPLI.Load()
+		if now-last < 150 || !l.lastPLI.CompareAndSwap(last, now) {
+			return
+		}
 		_ = l.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: id}})
 	}
 }
 func (s *Session) offer(c command) (string, error) {
-	if !strings.HasPrefix(s.room.key.Lesson, "pion:") || !valid(c.ID) || len(c.SDP) > 32768 || strings.Count("\n"+c.SDP, "\nm=") != 1 {
+	bundle := c.Op == "subscribe" && c.Rights == Mic|Camera
+	if c.Rights == Mic|Camera && !bundle {
+		return "", ErrInvalid
+	}
+	lines := 1
+	if bundle {
+		lines = 2
+		if !strings.Contains(c.SDP, "\nm=video ") {
+			return "", ErrInvalid
+		}
+	}
+	if !strings.HasPrefix(s.room.key.Lesson, "pion:") || !valid(c.ID) || len(c.SDP) > 32768 || strings.Count("\n"+c.SDP, "\nm=") != lines {
 		return "", ErrInvalid
 	}
 	var codec webrtc.RTPCodecCapability
 	switch c.Rights {
-	case Mic, ScreenSound:
+	case Mic, ScreenSound, Mic | Camera:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}
 	case Camera, Screen, CameraLow:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}
@@ -82,7 +102,7 @@ func (s *Session) offer(c command) (string, error) {
 		return "", ErrInvalid
 	}
 	kind := "video"
-	if c.Rights == Mic || c.Rights == ScreenSound {
+	if bundle || c.Rights == Mic || c.Rights == ScreenSound {
 		kind = "audio"
 	}
 	if !strings.Contains(c.SDP, "\nm="+kind+" ") {
@@ -95,6 +115,9 @@ func (s *Session) offer(c command) (string, error) {
 	makePC := webrtc.NewPeerConnection
 	if s.network != nil {
 		makePC = s.network.api.NewPeerConnection
+		if !pub {
+			makePC = s.network.down.NewPeerConnection
+		}
 	}
 	pc, err := makePC(webrtc.Configuration{})
 	if err != nil {
@@ -127,12 +150,15 @@ func (s *Session) offer(c command) (string, error) {
 				return ErrDenied
 			}
 			for _, v := range p.links {
-				if v.upstream == nil && v.source == c.Rights {
+				if bundle && v.upstream == nil && v.source == Camera {
+					l.camera = v
+				}
+				if v.upstream == nil && (v.source == c.Rights || bundle && v.source == Mic) {
 					l.upstream = v
 					l.track = v.track
 				}
 			}
-			if l.upstream == nil {
+			if l.upstream == nil || bundle && l.camera == nil {
 				return ErrDenied
 			}
 		}
@@ -177,6 +203,9 @@ func (s *Session) offer(c command) (string, error) {
 		}
 		if v == webrtc.PeerConnectionStateConnected && !pub {
 			l.upstream.keyframe()
+			if l.camera != nil {
+				l.camera.keyframe()
+			}
 		}
 	})
 	if pub {
@@ -200,6 +229,11 @@ func (s *Session) offer(c command) (string, error) {
 					default:
 					}
 				}
+				// Header extensions (including transport sequence numbers) belong
+				// to the publisher's transport, not to the downstream session.
+				pkt.Extension = false
+				pkt.ExtensionProfile = 0
+				pkt.Extensions = nil
 				_ = l.track.WriteRTP(pkt)
 			}
 		})
@@ -208,19 +242,14 @@ func (s *Session) offer(c command) (string, error) {
 		if e != nil {
 			return "", e
 		}
-		go func() {
-			for {
-				packets, _, err := sender.ReadRTCP()
-				if err != nil {
-					return
-				}
-				for _, pkt := range packets {
-					if _, ok := pkt.(*rtcp.PictureLossIndication); ok {
-						l.upstream.keyframe()
-					}
-				}
+		go handleFeedback(sender, l.upstream)
+		if bundle {
+			l.videoSender, e = pc.AddTrack(l.camera.track)
+			if e != nil {
+				return "", e
 			}
-		}()
+			go handleFeedback(l.videoSender, l.camera)
+		}
 	}
 	if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: c.SDP}); err != nil {
 		return "", err
@@ -243,4 +272,54 @@ func (s *Session) offer(c command) (string, error) {
 	}
 	success = true
 	return pc.LocalDescription().SDP, nil
+}
+
+func handleFeedback(sender *webrtc.RTPSender, source *link) {
+	// The NACK interceptor has already decoded compound RTCP. Reuse its
+	// packet list and keep one read buffer per sender instead of per report.
+	buf := make([]byte, 1500)
+	for {
+		n, attrs, err := sender.Read(buf)
+		if err != nil {
+			return
+		}
+		if source.audio() {
+			continue
+		}
+		packets, err := attrs.GetRTCPPackets(buf[:n])
+		if err != nil {
+			return
+		}
+		for _, pkt := range packets {
+			if _, ok := pkt.(*rtcp.PictureLossIndication); ok {
+				source.keyframe()
+			}
+		}
+	}
+}
+
+// Serialized by the socket reader after negotiation. Never call Pion under
+// the room actor lock; the immutable dependency cannot switch to a new SID.
+func (s *Session) bundleVideo(id string, on bool) error {
+	var l *link
+	if err := s.apply(func(st *state) error {
+		l = s.links[id]
+		if l == nil || l.camera == nil {
+			return ErrDenied
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if l.videoSender == nil || l.stopped.Load() || l.camera.stopped.Load() {
+		return ErrDenied
+	}
+	if !on {
+		return l.videoSender.ReplaceTrack(nil)
+	}
+	if err := l.videoSender.ReplaceTrack(l.camera.track); err != nil {
+		return err
+	}
+	l.camera.keyframe()
+	return nil
 }
