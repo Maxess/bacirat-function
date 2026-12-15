@@ -8,12 +8,12 @@ function pilotClass(int $class): bool
 }
 function pilotControl(string $command, string $room, array $claims): ?array
 {
-    if (!in_array($command,['ticket','leave','retire'],true)) return null;
+    if (!in_array($command,['ticket','leave','retire','credit'],true)) return null;
     $ch=curl_init('http://localhost/'.$command);
     curl_setopt_array($ch,[CURLOPT_UNIX_SOCKET_PATH=>'/run/baci-live/control.sock',CURLOPT_PROXY=>'',
-        CURLOPT_TIMEOUT_MS=>500,CURLOPT_RETURNTRANSFER=>true,CURLOPT_FOLLOWLOCATION=>false,
+        CURLOPT_TIMEOUT_MS=>($command==='credit' ? 80 : 500),CURLOPT_RETURNTRANSFER=>true,CURLOPT_FOLLOWLOCATION=>false,
         CURLOPT_HTTPHEADER=>['Content-Type: application/json'],
-        CURLOPT_POSTFIELDS=>json_encode(['Lesson'=>'chat:'.$room,'Epoch'=>substr($room,-24)]+$claims,JSON_THROW_ON_ERROR)]);
+        CURLOPT_POSTFIELDS=>json_encode($command==='credit' ? $claims : ['Lesson'=>'chat:'.$room,'Epoch'=>substr($room,-24)]+$claims,JSON_THROW_ON_ERROR)]);
     $raw=curl_exec($ch);
     if (!is_string($raw) || curl_getinfo($ch,CURLINFO_RESPONSE_CODE)!==200) return null;
     $body=json_decode($raw,true);
@@ -36,4 +36,26 @@ function pilotMediaEvent(array $cfg,array $event): void
         $who=$event['participant']['identity'] ?? null; $sid=$event['participant']['sid'] ?? null;
         if (cl_media_identity($who) && cl_sid($sid)) pilotControl('leave',$room,['User'=>$who,'SID'=>$sid]);
     }
+}
+// Transitional adapter: no new timer. The existing verified media sample is
+// reduced under the class lock, then persisted with its cursor in one lesson.
+function pilotCredit(array $lesson,array $seen,array $staff,int $at,bool $wasOut): ?array
+{
+    if (cl_is_friday_test($lesson) || !is_string($lesson['room'] ?? null)) return null;
+    $frame=static fn(int $time,array $members,array $teachers)=>[
+        'At'=>$time,'Staff'=>(object)$teachers,'Pupils'=>(object)array_intersect_key($members,$lesson['roster'])];
+    $reply=pilotControl('credit',$lesson['room'],[
+        'Epoch'=>cl_epoch($lesson),'Start'=>$lesson['transport_at'],'Deadline'=>$lesson['deadline'],
+        'Before'=>$frame($lesson['sample'],$lesson['seen'],
+            !$wasOut && $lesson['phase']==='live' ? $lesson['staff'] : []),
+        'After'=>$frame($at,$seen,$staff)]);
+    if (($reply['At'] ?? null)!==$at || !is_int($reply['Active'] ?? null)
+        || $reply['Active']<0 || $reply['Active']>min(CL_SAMPLE_TTL,$at-$lesson['sample'])
+        || !is_array($reply['Seconds'] ?? null) || !is_array($reply['FirstSeen'] ?? null)) return null;
+    foreach ($reply['Seconds'] as $id=>$seconds) {
+        if (!isset($lesson['roster'][$id],$seen[$id]) || $seconds!==$reply['Active']
+            || ($lesson['seen'][$id] ?? null)!==$seen[$id]) return null;
+    }
+    foreach ($reply['FirstSeen'] as $id=>$first) if (!isset($lesson['roster'][$id],$seen[$id]) || $first!==$at) return null;
+    return $reply;
 }

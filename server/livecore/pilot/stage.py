@@ -24,6 +24,23 @@ patch(room/'api.php',"        if ($action === 'board-sync') {", """        if ($
             throw new ClassroomError(409,'برای گفت‌وگو صفحه را دوباره باز کنید.');
         }
         if ($action === 'board-sync') {""")
+lesson=room/'lesson.php'
+patch(lesson,'function cl_observe(array $lesson, array $observed, array $staff, int $at, int $now): array',
+      'function cl_observe(array $lesson, array $observed, array $staff, int $at, int $now, bool $useCore=false): array')
+patch(lesson,'cl_observe($lesson, $observed, $staff, $now, $now);',
+      "cl_observe($lesson, $observed, $staff, $now, $now, function_exists('pilotClass') && pilotClass($class['id']) && !$test);")
+patch(lesson,"    $supervised = array_intersect_assoc(","    $wasOut = isset($lesson['outage_since']);\n    $supervised = array_intersect_assoc(")
+patch(lesson,"    if ($lesson['phase'] === 'live' && $elapsed <= CL_SAMPLE_TTL", """    $credit = $useCore ? pilotCredit($lesson,$seen,$presentStaff,$at,$wasOut) : null;
+    if ($credit !== null) {
+        $lesson['active_seconds'] += $credit['Active'];
+        foreach ($credit['Seconds'] as $who=>$seconds) {
+            $lesson['seconds'][$who] = ($lesson['seconds'][$who] ?? 0) + $seconds;
+        }
+    } elseif ((!$useCore || !$wasOut) && $lesson['phase'] === 'live' && $elapsed <= CL_SAMPLE_TTL""")
+patch(lesson,"    if (!cl_is_friday_test($lesson)) {\n        foreach (array_intersect_key($seen, $lesson['roster'])", """    if ($credit !== null) {
+        foreach ($credit['FirstSeen'] as $who=>$first) $lesson['first_seen'][$who] ??= $first;
+    } elseif (!cl_is_friday_test($lesson)) {
+        foreach (array_intersect_key($seen, $lesson['roster'])""")
 patch(room/'events.php','    try { cl_event_apply(','''    if (function_exists('pilotMediaEvent')) pilotMediaEvent($cfg,$event);
     try { cl_event_apply(''')
 patch(room/'room-view.php','<section id="classroom"','''<section data-pilot="<?= !empty(cl_context()['portal']) && pilotClass($class['id']) ? 'yes' : 'no' ?>" id="classroom"''')

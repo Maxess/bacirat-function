@@ -97,6 +97,10 @@ func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
 func (g *Gateway) Stop() { g.core.Stop() }
 func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == "POST" && r.URL.Path == "/credit" {
+		creditHandler(w, r)
+		return
+	}
 	if r.Method != "POST" || (r.URL.Path != "/ticket" && r.URL.Path != "/retire" && r.URL.Path != "/leave") {
 		http.NotFound(w, r)
 		return
