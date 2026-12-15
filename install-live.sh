@@ -9,13 +9,14 @@ bin=/usr/local/libexec/baci-live
 envfile=/etc/baci/live-pilot.env
 marker=/etc/baci/live-staged
 sock=/run/baci-live/control.sock
-latest=8f12a88f7fc3c644d28718f0e9399a6487443d6a8f4c999531003597d35ca680
-previous=14cec5ef23b452b33d850246b8e774c238bde8c739702257fbbcf4bdaf51cad3
-previous_rev=9e8b80eff9e31809f37368589b1ace669fd7b0f7
-sha=8f12a88f7fc3c644d28718f0e9399a6487443d6a8f4c999531003597d35ca680
-rev=8150f626b52ddb315de7016317b494acdb5fda10
+legacy=14cec5ef23b452b33d850246b8e774c238bde8c739702257fbbcf4bdaf51cad3
+previous=8f12a88f7fc3c644d28718f0e9399a6487443d6a8f4c999531003597d35ca680
+previous_rev=8150f626b52ddb315de7016317b494acdb5fda10
+sha=ceb19a6109aca0d24da9252ebc283dd58b82a81ee6d02f4531f1951b94c20713
+latest=$sha
+rev=e788c0346bd226e04899bfd63695b6454658f3ce
 if [[ ${1:-} == --rollback ]]; then
-  [[ -f $marker ]] || exit 2
+  [[ $# == 1 && -f $marker && $(cat "$marker") == "$latest" ]] || exit 2
   sha=$previous; rev=$previous_rev; shift
 fi
 archive=livecore-pilot-linux-amd64.tar.gz
@@ -47,7 +48,7 @@ echo $config["site_origin"];')
 [[ $origin =~ ^https://[A-Za-z0-9.-]+$ && $origin == https://$(awk 'NR==1{print $1}' /etc/baci/portal.caddy) ]] || { echo 'LIVE: ORIGIN'; exit 1; }
 if [[ -f $marker ]]; then
   installed=$(cat "$marker")
-  [[ $installed == "$latest" || $installed == "$previous" ]] || exit 1
+  [[ $installed == "$latest" || $installed == "$previous" || $installed == "$legacy" ]] || exit 1
   if [[ ${1:-} == --remove ]]; then
     systemctl disable --now baci-live.service
     rm -f "$unit" "$bin" "$envfile" "$marker"
