@@ -307,7 +307,11 @@ func (st *state) emit(e Event) {
 }
 func (st *state) end() {
 	st.ended = true
+	if st.now.After(st.r.deadline) {
+		st.now = st.r.deadline
+	}
 	st.emit(Event{Kind: Ended})
+	st.publishReport()
 	for _, s := range st.people {
 		st.remove(s, ErrClosed)
 	}

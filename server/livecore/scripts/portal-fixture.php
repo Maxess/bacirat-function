@@ -1,7 +1,7 @@
 <?php
 // Render actual lab template with synthetic local account/context helpers.
 $staff = $role === 'teacher';
-$actor=['identity'=>$role,'role'=>$role];
+$actor=['identity'=>$staff?$role:'student-1','role'=>$role];
 $class=['id'=>1];$cfg=[];$pionLab=['schedule'=>true];$choices=[['id'=>11,'label'=>'ریاضی']];$panel=[];
 $bellDate='2026-01-01';$schoolName=$classLabel=$pageTitle='کلاس آزمایشی';
 function cl_html($s){return htmlspecialchars($s);}

@@ -14,9 +14,13 @@ module.exports=async function test(browser,origin,ticket,fixture){
             const reply=(contentType,body)=>req.respond({contentType,body});
             if(route==='/ticket'){
                 const body=JSON.parse(req.postData());requests.push(body.action);
+                if(body.action==='pion-close'){
+                    assert.equal(role,'teacher');assert.equal(body.epoch,'test');
+                    return reply('application/json',JSON.stringify({ok:true,...await ticket(role,'retire')}));
+                }
                 if(body.action==='pion-open'&&role==='teacher'&&body.slot==='11')started=true;
                 if(!started)return reply('application/json',JSON.stringify({ok:true,waiting:true}));
-                return reply('application/json',JSON.stringify({ok:true,epoch:'test',period:'زنگ ۱',subject:'ریاضی',...await ticket(role)}));
+                return reply('application/json',JSON.stringify({ok:true,epoch:'test',period:'زنگ ۱',subject:'ریاضی',...await ticket(role==='student'?'student-1':role)}));
             }
             if(route==='/pion-room.js')return reply('application/javascript',read('assets/pion-room.js'));
             if(route==='/classroom.css')return reply('text/css',read('assets/classroom.css'));
@@ -46,6 +50,13 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.evaluate(()=>document.querySelector('#audio-only').click());
         await b.waitForFunction(()=>!document.querySelector('#camera-strip video')&&!!document.querySelector('#audio-tracks audio'));
         assert.deepEqual(requests,['pion-ticket','pion-open','pion-ticket']);assert.deepEqual(errors,[]);
+        await new Promise(ok=>setTimeout(ok,1200));
+        a.once('dialog',d=>d.accept());
+        await a.evaluate(()=>document.querySelector('.board-toolbar button:last-child').click());
+        await b.waitForFunction(()=>document.querySelector('#notice').textContent.includes('پایان'),{timeout:5000});
+        const summary=await ticket('teacher','report');
+        assert.ok(summary.Active>=1&&summary.Seconds['student-1']>=1&&summary.First['student-1']>0);
+        console.log('PASS portal close and Go attendance summary');
         console.log('PASS portal template: chat, page, grant, microphone, camera, audio only; bell start + two admissions, no status polling');
     }finally{errors.forEach(e=>console.error(e));}
 };

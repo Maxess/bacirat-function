@@ -94,7 +94,7 @@ canvas.onpointercancel=()=>{points=[];paint();};
 function event({Snapshot:s,Event:e}){
     if(s){
         ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
-        info('کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
+        info(scheduled?'کلاس آزمایشی • گزارش محلی بر اساس اتصال رسانه':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
         pages.clear();for(const p of s.Pages||[])pages.set(p.Page.Number,p.Board||[]);
         page=s.Page.Number;pages.set(page,s.Board||[]);points=[];paint();
         el('chat-log').replaceChildren();el('chat-empty').hidden=true;

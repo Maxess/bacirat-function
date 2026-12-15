@@ -8,7 +8,7 @@ function pilotClass(int $class): bool
 }
 function pilotControl(string $command, string $room, array $claims,bool $pion=false): ?array
 {
-    if (!in_array($command,['ticket','leave','retire','credit'],true)) return null;
+    if (!in_array($command,['ticket','leave','retire','credit','report'],true)) return null;
     $ch=curl_init('http://localhost/'.$command);
     curl_setopt_array($ch,[CURLOPT_UNIX_SOCKET_PATH=>'/run/baci-live/control.sock',CURLOPT_PROXY=>'',
         CURLOPT_TIMEOUT_MS=>($command==='credit' ? 80 : 500),CURLOPT_RETURNTRANSFER=>true,CURLOPT_FOLLOWLOCATION=>false,
@@ -101,7 +101,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
         throw new ClassroomError(403,'امکان ورود به این اتاق وجود ندارد.');
     }
     $current=$s->get('pion_active',$id);
-    if ($current && $current['end']<=$now) $current=null;
+    if ($current && $current['end']<=$now) {pionQueue($s,$current);$current=null;}
     if ($current && $current['year']!==$class['year']) throw new ClassroomError(403,'سال تحصیلی تغییر کرده است.');
     $requested=$body['epoch'] ?? null;
     if ($requested!==null && (!$current || $requested!==$current['epoch'])) {
@@ -115,16 +115,8 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
             throw new ClassroomError(503,'پایان زنگ تأیید نشد؛ دوباره تلاش کنید.');
         }
         $current['ended']=$now;
-        $s->db->beginTransaction();
-        try {
-            $s->put('pion_bell',$current['key'],$current);
-            $s->delete('pion_active',$id);
-            $s->db->commit();
-        } catch (Throwable $e) {
-            if ($s->db->inTransaction()) $s->db->rollBack();
-            throw $e;
-        }
-        return ['closed'=>true];
+        pionQueue($s,$current);
+        return ['closed'=>true,'reportReady'=>pionImport($s,$current,$control)];
     }
     $new=false;
     if ($action==='pion-open') {
@@ -146,6 +138,8 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
             }
             $current=['epoch'=>bin2hex(random_bytes(12)),'year'=>$class['year'],'host'=>$actor['identity'],
                 'slot'=>$slotId,'teacher'=>$slot['teacher'],'subject'=>$slot['subject'],'period'=>$slot['period'],
+                'class_name'=>$class['name'],'date'=>$date,'teacher_name'=>$slot['teacher_name'],
+                'attendance_min_minutes'=>cl_attendance_minimum($cfg),'roster'=>cl_roster($s->db,$class),
                 'class'=>$class['id'],'start'=>$now,'end'=>$end,'key'=>$key];
             $new=true;
         }
@@ -169,4 +163,69 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
         }
     }
     return ['ticket'=>$reply['ticket'],'epoch'=>$current['epoch'],'subject'=>$current['subject'],'period'=>$current['period']];
+}
+
+// Durable handoff. A failed import cannot reserve the classroom or overwrite
+// an existing report. Do not enqueue notifications for lab attendance.
+function pionQueue(ClassroomStore $s,array $bell): void
+{
+    $s->tx(static function()use($s,$bell){
+        $s->put('pion_bell',$bell['key'],$bell);
+        $s->put('pion_pending',$bell['key'],$bell);
+        $s->delete('pion_active',(string)$bell['class']);
+    });
+}
+function pionImport(ClassroomStore $s,array $bell,callable $control): bool
+{
+    $id=$bell['key'];
+    $room='bell-'.$bell['class'].'-'.$bell['epoch'];
+    $report=$control('report',$room,[],true);
+    if (($report['Room']['Lesson']??null)!=='pion:'.$room || ($report['Room']['Epoch']??null)!==$bell['epoch']) return false;
+    foreach (['Started','Ended','Active'] as $field) if (!is_int($report[$field]??null)) return false;
+    $start=$report['Started'];$end=$report['Ended'];$active=$report['Active'];
+    if ($end<$bell['start'] || $end>$bell['end'] || $active<0 || ($start===0 && $active!==0)
+        || ($start!==0 && ($start<$bell['start'] || $start>$end || $active>$end-$start))) return false;
+    if (!is_array($report['Seconds']??null) || !is_array($report['First']??null)) return false;
+    $seconds=[];$first=[];
+    foreach ($report['First'] as $who=>$at) {
+        if (!isset($bell['roster'][$who])) continue;
+        if (!$start || !is_int($at) || $at<$start || $at>$end) return false;
+        $first[$who]=$at;
+    }
+    foreach ($report['Seconds'] as $who=>$n) {
+        if (!isset($bell['roster'][$who])) continue;
+        if (!isset($first[$who]) || !is_int($n) || $n<0 || $n>$active) return false;
+        $seconds[$who]=$n;
+    }
+    return $s->tx(static function()use($s,$bell,$id,$start,$end,$active,$first,$seconds){
+        if (($s->get('pion_pending',$id)['epoch']??null)!==$bell['epoch']) return false;
+        if ($s->get('lesson',$id)) return false;
+        if ($start) {
+            $row=['id'=>$id,'class_id'=>$bell['class'],'created'=>$bell['start'],'phase'=>'finished',
+                'started'=>$start,'ended'=>$end,'active_seconds'=>$active,'first_seen'=>$first,'seconds'=>$seconds,
+                'pion_epoch'=>$bell['epoch']]+array_intersect_key($bell,array_flip(['slot','teacher','teacher_name','date',
+                    'class_name','year','subject','period','roster','attendance_min_minutes']));
+            $entry=array_intersect_key($row,array_flip(['id','class_id','class_name','year','date','period','subject',
+                'teacher_name','active_seconds','started','ended']));
+            $key=sprintf('%012d:%s',$row['created'],$id);
+            $s->put('lesson',$id,$row);
+            $s->put('reports',$key,$entry);
+            $s->put('reports:teacher-'.$row['teacher'],$key,$entry);
+        }
+        $s->delete('pion_pending',$id);
+        return true;
+    });
+}
+function pionSweep(ClassroomStore $s,array $cfg): void
+{
+    foreach ($s->rows('pion_active',64) as $bell) {
+        if ($bell['end']>time()) continue;
+        cl_class_lock($s,$cfg,$bell['class'],static function()use($s,$bell){
+            $current=$s->get('pion_active',(string)$bell['class']);
+            if (($current['epoch']??null)===$bell['epoch']) pionQueue($s,$current);
+        });
+    }
+    foreach ($s->rows('pion_pending',16) as $bell) {
+        cl_class_lock($s,$cfg,$bell['class'],static fn()=>pionImport($s,$bell,'pilotControl'));
+    }
 }

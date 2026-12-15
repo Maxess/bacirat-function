@@ -5,9 +5,10 @@ const puppeteer=require('puppeteer-core'), chromium=require('@sparticuz/chromium
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pion-browser-')),socketPath=path.join(dir,'control');
 const sleep=require('node:timers/promises').setTimeout;
 const Deadline=Math.floor(Date.now()/1000)+180;
-function ticket(User){return new Promise((resolve,reject)=>{
- const req=http.request({socketPath,path:'/ticket',method:'POST'},res=>{let text='';res.on('data',b=>text+=b);res.on('end',()=>resolve(JSON.parse(text)))});
- req.on('error',reject);req.end(JSON.stringify({Lesson:'pion:browser',Epoch:'test',User,SID:'PA_'+User,Staff:User==='teacher',Deadline}));
+const Lesson=process.env.PORTAL_FIXTURE?'pion:bell-browser':'pion:browser';
+function ticket(User,action='ticket'){return new Promise((resolve,reject)=>{
+ const req=http.request({socketPath,path:'/'+action,method:'POST'},res=>{let text='';res.on('data',b=>text+=b);res.on('end',()=>{if(res.statusCode===204)return resolve({closed:true});if(res.statusCode!==200)return reject(Error('control '+res.statusCode));resolve(JSON.parse(text))})});
+ req.on('error',reject);req.end(JSON.stringify({Lesson,Epoch:'test',User,SID:'PA_'+User,Staff:User==='teacher',Deadline}));
 })}
 let browser,service,server;
 async function run(){
@@ -23,7 +24,7 @@ async function run(){
  await new Promise(ok=>server.listen(0,'127.0.0.1',ok));const origin='https://127.0.0.1:'+server.address().port;
  const store=path.join(dir,'capture');fs.mkdirSync(store,{mode:0o700});
  const cfg=path.join(dir,'settings.json');fs.writeFileSync(cfg,JSON.stringify({Network:{SharedUDP:Number(process.env.SHARED_UDP||0)},Capture:{Room:{Lesson:'pion:browser',Epoch:'test'},Directory:store}}),{mode:0o600});
- service=spawn(process.argv[2],['-pion-config',cfg,'-port','18968','-socket',socketPath,'-origin',origin],{stdio:'inherit'});
+ service=spawn(process.argv[2],[...(process.env.PORTAL_FIXTURE?['-journal',dir]:[]),'-pion-config',cfg,'-port','18968','-socket',socketPath,'-origin',origin],{stdio:'inherit'});
  browser=await puppeteer.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--ignore-certificate-errors','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling'],headless:true});
  if(process.env.PORTAL_FIXTURE)return require('./portal-browser.cjs')(browser,origin,ticket,process.env.PORTAL_FIXTURE);
  async function page(user){const p=await browser.newPage();p.on('pageerror',e=>console.error(e));p.on('console',m=>console.log(user,m.text()));await p.exposeFunction("issue",()=>ticket(user));await p.goto(origin);

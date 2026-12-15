@@ -108,7 +108,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 		creditHandler(w, r)
 		return
 	}
-	if r.Method != "POST" || (r.URL.Path != "/ticket" && r.URL.Path != "/retire" && r.URL.Path != "/leave") {
+	if r.Method != "POST" || (r.URL.Path != "/ticket" && r.URL.Path != "/retire" && r.URL.Path != "/leave" && r.URL.Path != "/report") {
 		http.NotFound(w, r)
 		return
 	}
@@ -117,6 +117,16 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 	d.DisallowUnknownFields()
 	if d.Decode(&req) != nil || d.Decode(&struct{}{}) != io.EOF {
 		http.Error(w, "invalid", 400)
+		return
+	}
+	if r.URL.Path == "/report" {
+		report, err := g.report(Key{req.Lesson, req.Epoch})
+		if err != nil {
+			http.Error(w, "not finalized", 409)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(report)
 		return
 	}
 	if r.URL.Path != "/ticket" {

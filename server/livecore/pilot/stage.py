@@ -16,6 +16,7 @@ def patch(path, old, new):
         raise SystemExit(f'unrecognized source: {path}')
     changes[path] = text.replace(old,new)
 
+patch(portal/'cli.php',"    require $room.'/job.php';", "    try { pionSweep($s,$config); } catch (Throwable $error) { error_log('Pion: report pending'); }\n    require $room.'/job.php';")
 patch(portal/'bootstrap.php', "require __DIR__.'/data.php';", "require __DIR__.'/data.php';\nrequire_once __DIR__.'/live-adapter.php';")
 patch(room/'api.php',"        if ($action === 'board-sync') {", """        if ($action === 'live-ticket' && !empty($context['portal']) && pilotClass($class['id'])) {
             return pilotTicket($lesson,$actor,$body['sid']);

@@ -2,12 +2,12 @@ package livecore
 
 import (
 	"bufio"
-	"crypto/sha256"
+
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+
 	"strings"
 	"syscall"
 	"time"
@@ -37,8 +37,7 @@ func (st *state) load(dir string) error {
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return fmt.Errorf("journal directory must be private")
 	}
-	k, _ := json.Marshal(st.r.key)
-	path := filepath.Join(dir, fmt.Sprintf("%x.jsonl", sha256.Sum256(k)))
+	path := journalPath(dir, st.r.key)
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
@@ -102,18 +101,23 @@ func (st *state) appendChat(m Message) {
 // Only intervals bracketed by a live connection and a supervisor count. This
 // projection is for diagnostics, not an attendance certificate from the SFU.
 type Attendance struct {
-	Elapsed map[string]time.Duration
-	active  map[string]bool
-	last    time.Time
-	staff   int
+	first    map[string]int64
+	started  int64
+	duration time.Duration
+	Elapsed  map[string]time.Duration
+	active   map[string]bool
+	last     time.Time
+	staff    int
 }
 
 func (a *Attendance) Observe(e Event) {
 	if a.active == nil {
 		a.active = map[string]bool{}
 		a.Elapsed = map[string]time.Duration{}
+		a.first = map[string]int64{}
 	}
 	if e.Kind != Restarted && a.staff > 0 && e.At.After(a.last) {
+		a.duration += e.At.Sub(a.last)
 		for id, staff := range a.active {
 			if !staff {
 				a.Elapsed[id] += e.At.Sub(a.last)
@@ -125,7 +129,19 @@ func (a *Attendance) Observe(e Event) {
 	case Joined:
 		a.active[e.Member.User] = e.Member.Staff
 		if e.Member.Staff {
+			if a.staff == 0 {
+				if a.started == 0 {
+					a.started = e.At.Unix()
+				}
+				for id := range a.active {
+					if strings.HasPrefix(id, "student-") && a.first[id] == 0 {
+						a.first[id] = e.At.Unix()
+					}
+				}
+			}
 			a.staff++
+		} else if a.staff > 0 && strings.HasPrefix(e.Member.User, "student-") && a.first[e.Member.User] == 0 {
+			a.first[e.Member.User] = e.At.Unix()
 		}
 	case Left:
 		if a.active[e.Member.User] {
