@@ -1709,3 +1709,37 @@ test('portal uses the thumbnail layer, upgrades only the enlarged camera and nev
     f.elements['camera-preview'].close();
     assert.deepEqual(layers,[0,2,0]);assert.equal(f.subscriptions.length,before);
 });
+
+test('offscreen remote tiles pause at the SFU; preview and scroll resume without touching audio',async()=>{
+    let notify;const observed=new Set();
+    const f=fixture(false,0,{observer:class {
+        constructor(fn){notify=fn;}
+        observe(node){observed.add(node);}
+        unobserve(node){observed.delete(node);}
+    }});
+    f.elements.classroom.dataset.api='/?app=room&route=api';f.srv.phase='live';await f.advance(3000);
+    const host=f.room.remoteParticipants.get('teacher-1');f.change(host.identity,{canPublish:true,canPublishSources:[1,2]});
+    const cam=f.remoteTrack(host,'camera',f.fixtureVideo()), switches=[];
+    const voice=f.remoteTrack(host,'microphone',{kind:'audio',source:'microphone',attach:()=>new Element('audio'),detach:()=>[]},'audio');
+    voice.setEnabled=()=>assert.fail('never pause audio');cam.setEnabled=value=>switches.push(value);
+    const button=f.elements['camera-strip'].children[0].children[0],target=button.children[0];
+    assert.ok(observed.has(target));
+    notify([{target,isIntersecting:false}]);await f.status();
+    assert.deepEqual(switches,[false]);await button.click();f.elements['camera-preview'].close();
+    notify([{target,isIntersecting:true}]);assert.deepEqual(switches,[false,true,false,true]);
+    assert.ok(voice.isDesired);f.change(host.identity,listener);assert.equal(observed.size,0);
+});
+
+test('poor link keeps presentation ahead of camera and restores camera after recovery',async()=>{
+    const f=fixture(false);f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live';await f.advance(3000);
+    const host=f.room.remoteParticipants.get('teacher-1'),local=f.room.localParticipant;
+    f.change(host.identity,{canPublish:true,canPublishSources:[1,2,3]});
+    const cam=f.remoteTrack(host,'camera',f.fixtureVideo()),changes=[];
+    const screen=f.remoteTrack(host,'screen_share',f.fixtureVideo('screen_share'));
+    f.srv.screen={identity:host.identity,sid:host.sid};await f.status();
+    cam.setEnabled=v=>changes.push(v);screen.setEnabled=()=>assert.fail('visible screen has priority');
+    const quality=q=>{local.connectionQuality=q;f.room.emit('ConnectionQualityChanged',q,local);};
+    quality('poor');quality('good');assert.deepEqual(changes,[false]);await f.advance(23000);
+    assert.deepEqual(changes,[false,true]);assert.ok(screen.isDesired);
+});

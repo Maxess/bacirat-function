@@ -219,20 +219,21 @@ function cl_service_grant(string $method, string $room): array
 
 function cl_rpc(array $cfg, string $room, string $method, array $payload): array
 {
-    $grant = cl_service_grant($method, $room);
-    $ch = curl_init($cfg['api_url'] . '/twirp/livekit.RoomService/' . $method);
-    // Full installs serve both HTTPS hosts on the same Caddy instance. Preserve SNI and TLS verification.
-    if (!empty(cl_manager_context()['portal']) && is_file('/etc/baci/full-install')) {
-        $host = parse_url($cfg['api_url'], PHP_URL_HOST);
-        curl_setopt_array($ch, [CURLOPT_PROXY=>'', CURLOPT_RESOLVE=>[$host.':443:127.0.0.1']]);
-    }
+    // Full single-host installations use the same private listener as Caddy.
+    // Never derive the loopback target from a request, redirect or environment proxy.
+    $internal = !empty(cl_manager_context()['portal']) && is_file('/etc/baci/full-install');
+    $hint = $internal && $method === 'SendData';
+    $grant = $hint ? ['roomAdmin'=>true,'room'=>$room] : cl_service_grant($method, $room);
+    $base = $internal ? 'http://127.0.0.1:7880' : $cfg['api_url'];
+    $ch = curl_init($base . '/twirp/livekit.RoomService/' . $method);
+    if ($internal) curl_setopt($ch, CURLOPT_PROXY, '');
     $moderating = $method === 'UpdateParticipant' && isset($payload['permission']);
     curl_setopt_array($ch, [
         CURLOPT_POST => true,
         CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Authorization: Bearer ' . cl_jwt($cfg, $grant, 45)],
         CURLOPT_POSTFIELDS => json_encode($payload, JSON_THROW_ON_ERROR),
         CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
-        CURLOPT_CONNECTTIMEOUT_MS => $moderating ? 700 : 3000, CURLOPT_TIMEOUT_MS => $moderating ? 1150 : 6000,
+        CURLOPT_CONNECTTIMEOUT_MS => $moderating ? 700 : 3000, CURLOPT_TIMEOUT_MS => $hint ? 180 : ($moderating ? 1150 : 6000),
     ]);
     $response = curl_exec($ch);
     $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);

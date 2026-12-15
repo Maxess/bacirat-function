@@ -163,7 +163,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
         lastRoom.emit('ParticipantPermissionsChanged',old,p);
     }
     vm.runInNewContext(classroomScript, {
-        window:{isSecureContext:true,LivekitClient:lk,MediaStream,AudioContext:options.mix?AudioContext:undefined,addEventListener(k,f){windowEvents[k]=f;},confirm:()=>true,
+        window:{IntersectionObserver:options.observer,isSecureContext:true,LivekitClient:lk,MediaStream,AudioContext:options.mix?AudioContext:undefined,addEventListener(k,f){windowEvents[k]=f;},confirm:()=>true,
             navigator:{connection:options.network,get onLine(){return !srv.offline;},mediaDevices:options.mediaDevices===false?undefined:{async getUserMedia(opts) {
                 if (opts.video && typeof opts.video==='object') {
                     cameraAttempts++; cameraCaptures.push(opts);

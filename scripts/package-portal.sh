@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-archive=artifacts/baci-portal-0.5.26-rc1.tar.gz
+archive=artifacts/baci-portal-0.5.27-rc1.tar.gz
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 lib=$stage/server/migration

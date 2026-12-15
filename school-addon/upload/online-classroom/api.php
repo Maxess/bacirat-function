@@ -42,14 +42,27 @@ cl_json_reply(static function (): array {
         return $result;
     };
     // Idle status is advisory only. Open/ticket still recheck access and state under lock.
-    if ($action === 'status' && !empty($context['portal']) && !$s->get('active',(string)$class['id'])
+    $sampleAt = time();
+    $portalStatus = $action === 'status' && !empty($context['portal']);
+    $index = $portalStatus ? $s->get('active',(string)$class['id']) : null;
+    if ($portalStatus && !$index
         && cl_access_class($s->db,$class,$actor,cl_friday_window($cfg,time()) !== null)) {
         return $idle(true);
     }
     // One media sample may be fetched before the class lock: the critical section every status
     // poll shares then never waits on SFU latency. Only status consumes the snapshot; board-sync
     // would just stall the sampling cadence and ticket keeps the inline fallback.
-    $presence = $action === 'status' ? cl_prime_presence($s, $class, $rpc, time(), $cfg) : null;
+    // Avoid a second lock and loading every pupil pulse just to reject an early
+    // sample. This hint never grants access: reconcile still checks current state
+    // under the lock, including a changed generation or an elapsed deadline.
+    $prime = $action === 'status';
+    if ($portalStatus && isset($index['id'])) {
+        $id = $index['id'];
+        $hint = $s->scheduledLessons([$id])[$id] ?? null;
+        if (($hint['phase'] ?? null) === 'live' && $sampleAt - ($hint['last_attempt'] ?? 0) < CL_SAMPLE_INTERVAL) $prime = false;
+        unset($hint);
+    }
+    $presence = $prime ? cl_prime_presence($s, $class, $rpc, time(), $cfg) : null;
     $notifyRoom = null;
     $reply = cl_class_lock($s, $cfg, $class['id'], static function () use (&$notifyRoom, $s, $context, $cfg, $class, $actor, $body, $action, $rpc, $isUpload, $presence, $idle) {
         $now = time();
@@ -226,12 +239,8 @@ cl_json_reply(static function (): array {
     // hint must never turn a successful mutation into an error or a second write.
     if ($notifyRoom !== null) {
         try {
-            $ch = curl_init('http://127.0.0.1:7880/twirp/livekit.RoomService/SendData');
-            $token = cl_jwt($cfg, ['roomAdmin'=>true,'room'=>$notifyRoom], 15);
-            curl_setopt_array($ch, [CURLOPT_PROXY=>'', CURLOPT_RETURNTRANSFER=>true, CURLOPT_TIMEOUT_MS=>180,
-                CURLOPT_HTTPHEADER=>['Content-Type: application/json','Authorization: Bearer '.$token],
-                CURLOPT_POSTFIELDS=>json_encode(['room'=>$notifyRoom,'kind'=>0,'data'=>'AQ==','topic'=>'baci.invalidate.1'], JSON_THROW_ON_ERROR)]);
-            if (curl_exec($ch) !== false && curl_getinfo($ch,CURLINFO_RESPONSE_CODE) === 200) $reply['notified'] = true;
+            $rpc('SendData', $notifyRoom, ['room'=>$notifyRoom,'kind'=>0,'data'=>'AQ==','topic'=>'baci.invalidate.1']);
+            $reply['notified'] = true;
         } catch (Throwable $ignored) { /* Client hint and reconciliation remain available. */ }
     }
     return $reply;

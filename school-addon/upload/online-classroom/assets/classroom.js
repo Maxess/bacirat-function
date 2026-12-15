@@ -713,6 +713,20 @@
             || active?.room.localParticipant.connectionQuality !== 'excellent') return {simulcast:false};
         return {simulcast:true, videoSimulcastLayers:[new lk.VideoPreset(120,120,25000,8)]};
     }
+    // One observer for the room. Pause forwarding at the SFU, not just playback;
+    // retaining the DOM tile lets scrolling resume the same receiver.
+    const offscreen = new WeakSet();
+    const pausedVideo = new WeakSet();
+    const viewport = window.IntersectionObserver && new window.IntersectionObserver(entries=>{
+        let changed = false;
+        for (const entry of entries) {
+            if (offscreen.has(entry.target) === !entry.isIntersecting) continue;
+            if (entry.isIntersecting) offscreen.delete(entry.target);
+            else offscreen.add(entry.target);
+            changed = true;
+        }
+        if (changed && hasAccess()) updateSubscriptions();
+    });
     const requestedLayer = new WeakMap();
     function updateSubscriptions() {
         if (!active || !connected()) return;
@@ -723,6 +737,17 @@
                 const wanted = (live && pub.kind === lk.Track.Kind.Audio && receiveAudio(person,pub)
                     && pub === person.getTrackPublication(pub.source)) || canReceiveVideo(person, pub);
                 if (pub.isDesired !== wanted) pub.setSubscribed(wanted);
+                if (portalRoom() && wanted && pub.kind === lk.Track.Kind.Video && pub.setEnabled) {
+                    const camera = pub.source === cameraSource;
+                    const node = camera ? cameraTiles.get(person.identity)?.video : screenVideo;
+                    const enlarged = previewTile && previewTile.track === pub.track;
+                    const pause = !enlarged && (offscreen.has(node) || !!previewTile
+                        || (camera && !!active.constrained && !!shownScreen));
+                    if (pause !== pausedVideo.has(pub)) {
+                        pub.setEnabled(!pause);
+                        if (pause) pausedVideo.add(pub); else pausedVideo.delete(pub);
+                    }
+                }
                 if (portalRoom() && wanted && pub.source === cameraSource && pub.setVideoQuality && lk.VideoQuality) {
                     // The strip is at most 6.5rem wide. Request the 120px layer
                     // unless this camera is enlarged; never change the recorder or screen.
@@ -778,6 +803,7 @@
                 if (cameraPreview.open) cameraPreview.close();
                 detachCameraPreview();
             }
+            viewport?.unobserve(tile.video);
             tile.track.detach(tile.video); tile.figure.remove(); cameraTiles.delete(id);
         }
         for (const [id,{track,name,publication}] of cameraPeople) {
@@ -793,6 +819,7 @@
                 track.attach(video);
                 button.append(video); figure.append(button, caption); strip.append(figure);
                 tile = {track,video,caption,figure,button}; cameraTiles.set(id,tile);
+                if (portalRoom() && id !== active.room.localParticipant.identity) viewport?.observe(video);
                 button.addEventListener('click', () => showCameraPreview(tile));
                 if (staff) {
                     const control = document.createElement('button');
@@ -928,6 +955,11 @@
             shownScreen?.detach(screenVideo);
             display?.attach(screenVideo);
             shownScreen = display;
+            if (portalRoom() && screenVideo) {
+                viewport?.unobserve(screenVideo);
+                offscreen.delete(screenVideo);
+                if (display && !mine) viewport?.observe(screenVideo);
+            }
         }
         el('screen-panel').hidden = !display;
         if (display) put(el('screen-label'), `اشتراک صفحهٔ ${personName(person)}`);
@@ -1753,7 +1785,7 @@
             const slowLink = portalRoom() && (requestedAt < slowUntil || network?.saveData || ['slow-2g','2g','3g'].includes(network?.effectiveType));
             const pulseOnly = portalRoom() && !!local.sid && (statusFailures > 0 || !active.confirmed);
             const wantTicket = portalRoom() && !!lk?.Room && !active && !retiring && !connecting && !dormant && wanted && since() >= retryAt;
-            const renew = portalRoom() && !staff && !forced && !people && !busy && !slowLink && !pulseOnly
+            const renew = portalRoom() && !staff && !forced && !people && !busy && !pulseOnly
                 && hasAccess() && calmPolls >= 3 && !boardBusy && !state.chatMore && !position.checkpoint
                 && state.leaseRev && requestedAt - active.viewAt < 22000;
             // Negotiate compact defaults with the portal first. Keep the board
