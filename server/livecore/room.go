@@ -61,15 +61,17 @@ type Stroke struct {
 }
 type Message struct{ User, Text string }
 type Snapshot struct {
-	View     View
-	Teaching bool `json:",omitempty"`
-	Page     Page
-	Pages    []PageInk
-	Room     Key
-	Seq      uint64
-	People   []Member
-	Chat     []Message
-	Board    []Stroke
+	Presence   map[string]Presence `json:",omitempty"`
+	Supervised bool                `json:",omitempty"`
+	View       View
+	Teaching   bool `json:",omitempty"`
+	Page       Page
+	Pages      []PageInk
+	Room       Key
+	Seq        uint64
+	People     []Member
+	Chat       []Message
+	Board      []Stroke
 }
 type PageInk struct {
 	Page  Page
@@ -96,16 +98,17 @@ const (
 )
 
 type Event struct {
-	View    *View `json:",omitempty"`
-	Enabled bool  `json:",omitempty"`
-	Ink     uint8 `json:",omitempty"`
-	Page    *Page `json:",omitempty"`
-	Seq     uint64
-	Kind    Kind
-	Member  Member
-	Text    string
-	Points  []Point
-	At      time.Time
+	Presence *Presence `json:",omitempty"`
+	View     *View     `json:",omitempty"`
+	Enabled  bool      `json:",omitempty"`
+	Ink      uint8     `json:",omitempty"`
+	Page     *Page     `json:",omitempty"`
+	Seq      uint64
+	Kind     Kind
+	Member   Member
+	Text     string
+	Points   []Point
+	At       time.Time
 }
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
@@ -259,7 +262,7 @@ func (st *state) flushMedia() {
 			online := st.teaching && p.watching
 			var sources Rights
 			for _, l := range p.links {
-				if l.connected {
+				if l.connected && l.source != ArchiveBoard {
 					online = true
 					if l.upstream == nil {
 						sources |= l.source
@@ -305,7 +308,12 @@ func (st *state) emit(e Event) {
 		e.Seq = st.seq
 		e.At = st.now
 		st.observe(e)
+		if e.Kind == MediaUp || e.Kind == MediaDown || e.Kind == Left {
+			v := st.attendance.presence(e.Member.User, st.now)
+			e.Presence = &v
+		}
 		diskEvent := e
+		diskEvent.Presence = nil
 		diskEvent.Member.Name = ""
 		if st.log != nil && st.log.writer.Encode(diskEvent) != nil {
 			st.writeFailed = true
@@ -390,7 +398,12 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 			st.next = s.until
 		}
 		snap = Snapshot{View: st.view, Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap.Supervised = st.attendance.staff > 0
+		snap.Presence = map[string]Presence{}
 		for _, p := range st.people {
+			if !p.member.Staff {
+				snap.Presence[p.member.User] = st.attendance.presence(p.member.User, st.now)
+			}
 			snap.People = append(snap.People, p.member)
 		}
 		for page, lines := range st.pages {

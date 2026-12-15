@@ -4,7 +4,24 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import struct
 import tempfile
+
+
+def video_seconds(path):
+    # IVF stores the presentation time in each frame, not in the frame count.
+    size = path.stat().st_size
+    with path.open('rb') as f:
+        header = f.read(32)
+        den, num = struct.unpack_from('<II', header, 16)
+        last = None
+        while f.tell() < size:
+            length, last = struct.unpack('<IQ', f.read(12))
+            if f.seek(length, 1) > size:
+                raise ValueError('Truncated frame')
+        if last is None or not den or not num or last*num > 10800*den:
+            raise ValueError('Invalid video clock')
+        return last*num/den + 0.1
 
 
 def render(directory, output):
@@ -12,7 +29,7 @@ def render(directory, output):
         raise ValueError('Capture incomplete or target already exists')
     segments = []
     for f in sorted(directory.iterdir()):
-        m = re.fullmatch(r'(\d{13})-(1|2|4|16)-\d+\.(ogg|ivf)', f.name)
+        m = re.fullmatch(r'(\d{13})-(1|2|4|16|64)-\d+\.(ogg|ivf)', f.name)
         if m and not f.is_symlink() and f.is_file():
             segments.append((int(m[1]), int(m[2]), f))
     if not segments or len(segments)>48:
@@ -38,21 +55,23 @@ def render(directory, output):
             filters.append(f'[{i}:a]asetpts=PTS-STARTPTS,aresample=48000,adelay={delay}|{delay}[a{i}]')
             audio.append(f'[a{i}]')
         else:
-            width,height=(960,540) if source==4 else (240,136)
+            duration=max(duration,delay/1000+video_seconds(filename))
+            width,height=(960,540) if source in (4,64) else (240,136)
             filters.append(f'[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1,setpts=PTS-STARTPTS+{delay}/1000/TB[v{i}]')
             video.append((source,i))
-    if not audio:
-        raise ValueError('No audio clock for this export')
-    filters.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95[a]')
+    if audio:
+        filters.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95,apad=whole_len={int(duration*48000)}[a]')
+    else:
+        filters.append(f'anullsrc=r=48000:cl=stereo,atrim=duration={duration}[a]')
     filters.append(f'color=c=0x152032:s=960x540:r=15:d={duration}[base0]')
-    for j,(source,i) in enumerate(sorted(video,reverse=True)):
-        pos='(W-w)/2:(H-h)/2' if source==4 else 'W-w-12:H-h-12'
+    for j,(source,i) in enumerate(sorted(video,key=lambda pair:(-pair[0],pair[1]))):
+        pos='(W-w)/2:(H-h)/2' if source in (4,64) else 'W-w-12:H-h-12'
         filters.append(f'[base{j}][v{i}]overlay={pos}:eof_action=pass:repeatlast=0[base{j+1}]')
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         result=Path(tmp)/'film.mp4'
         command += ['-filter_complex',';'.join(filters),'-map',f'[base{len(video)}]','-map','[a]',
                     '-shortest','-t','10800','-c:v','libx264','-pix_fmt','yuv420p','-preset','veryfast',
-                    '-threads','1','-crf','25','-c:a','aac','-b:a','64k','-movflags','+faststart',str(result)]
+                    '-threads','1','-crf','25','-maxrate','700k','-bufsize','1400k','-g','75','-c:a','aac','-b:a','64k','-movflags','+faststart',str(result)]
         subprocess.run(command, check=True)
         os.link(result,output)
 

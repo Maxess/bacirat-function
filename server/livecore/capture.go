@@ -49,7 +49,7 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 		if l.audio() {
 			w, err = oggwriter.NewWith(f, 48000, 2)
 		} else {
-			w, err = ivfwriter.NewWith(f)
+			w, err = ivfwriter.NewWith(f, ivfwriter.WithFrameRate(1, 90000), ivfwriter.WithDirectPTS())
 		}
 		if err != nil {
 			log.Print("capture init failed")

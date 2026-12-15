@@ -162,3 +162,22 @@ func TestMovieScope(t *testing.T) {
 		t.Fatal("epoch mismatch")
 	}
 }
+
+func TestLiveSupervisedMinutes(t *testing.T) {
+	var a Attendance
+	at := time.Now()
+	user := "student-2"
+	a.Observe(Event{At: at, Kind: Joined, Member: Member{User: user}})
+	a.Observe(Event{At: at.Add(time.Minute), Kind: Joined, Member: Member{User: "host", Staff: true}})
+	if p := a.presence(user, at.Add(2*time.Minute)); !p.Online || p.Millis != 60000 {
+		t.Fatal(p)
+	}
+	a.Observe(Event{At: at.Add(2 * time.Minute), Kind: Left, Member: Member{User: "host", Staff: true}})
+	if p := a.presence(user, at.Add(3*time.Minute)); p.Millis != 60000 {
+		t.Fatal(p)
+	}
+	a.Observe(Event{At: at.Add(4 * time.Minute), Kind: Left, Member: Member{User: user}})
+	if p := a.presence(user, at.Add(5*time.Minute)); p.Online || p.Millis != 60000 {
+		t.Fatal(p)
+	}
+}

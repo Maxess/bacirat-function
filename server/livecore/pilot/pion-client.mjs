@@ -157,7 +157,7 @@ export class ClassroomMedia {
         if (!params.encodings?.length) return;
         const audio=['mic','screenAudio'].includes(source);
         const encoding=params.encodings[0];
-        encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:25000,
+        encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:25000,archive:220000,
             camera:this.weak?50000:350000,screen:this.weak?70000:500000})[source];
         if (!audio) encoding.maxFramerate=source==='cameraLow'||this.weak?8:15;
         if (source==='cameraLow') encoding.scaleResolutionDownBy=3;
@@ -170,7 +170,7 @@ export class ClassroomMedia {
         return this.open(source, null, member, onTrack);
     }
     async open(source, track, member, onTrack) {
-        const Rights = {av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32}[source];
+        const Rights = {av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32, archive:64}[source];
         const kind = Rights === 3 || Rights === 1 || Rights === 16 ? 'audio' : 'video';
         if (!Rights || (source==='av'&&track) || (track ? track.kind !== kind : !member?.SID)) throw Error('invalid media source');
         const ID = crypto.randomUUID();

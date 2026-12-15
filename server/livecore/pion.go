@@ -25,8 +25,9 @@ type link struct {
 }
 
 const (
-	ScreenSound Rights = 16
-	CameraLow   Rights = 32
+	ScreenSound  Rights = 16
+	CameraLow    Rights = 32
+	ArchiveBoard Rights = 64 // recording-only; never subscribed or counted as attendance
 )
 
 func (l *link) audio() bool { return l.source == Mic || l.source == ScreenSound }
@@ -34,6 +35,8 @@ func (l *link) required() Rights {
 	switch l.source {
 	case ScreenSound:
 		return Screen
+	case ArchiveBoard:
+		return Write
 	case CameraLow:
 		return Camera
 	}
@@ -96,7 +99,7 @@ func (s *Session) offer(c command) (string, error) {
 	switch c.Rights {
 	case Mic, ScreenSound, Mic | Camera:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}
-	case Camera, Screen, CameraLow:
+	case Camera, Screen, CameraLow, ArchiveBoard:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}
 	default:
 		return "", ErrInvalid
@@ -132,6 +135,9 @@ func (s *Session) offer(c command) (string, error) {
 		}
 	}
 	err = s.apply(func(st *state) error {
+		if c.Rights == ArchiveBoard && (!pub || !s.member.Staff || s.capture == nil) {
+			return ErrDenied
+		}
 		if len(s.links) >= 12 || s.links[c.ID] != nil {
 			return ErrFull
 		}
@@ -234,7 +240,9 @@ func (s *Session) offer(c command) (string, error) {
 				pkt.Extension = false
 				pkt.ExtensionProfile = 0
 				pkt.Extensions = nil
-				_ = l.track.WriteRTP(pkt)
+				if l.source != ArchiveBoard {
+					_ = l.track.WriteRTP(pkt)
+				}
 			}
 		})
 	} else {

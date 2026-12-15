@@ -33,10 +33,10 @@ def dispatch(control=portal, worker=media):
             continue
         try:
             status = worker(epoch)
-            if status.get('result') == 'ready':
+            while status.get('result') in ('ready','more'):
                 permit = control('permit', epoch=epoch)
                 if not permit or permit.get('epoch') != epoch:
-                    continue
+                    break
                 status = worker(epoch, permit)
             if status.get('result') in ('accepted', 'uncertain', 'retry', 'rejected', 'size'):
                 control('result', epoch=epoch, result=status['result'], receipt=status.get('receipt',''))
@@ -44,7 +44,7 @@ def dispatch(control=portal, worker=media):
             print('Movie deferred; inspect private queue', file=sys.stderr)
 
 
-def process(epoch, permit):
+def process(epoch, permit=None):
     # Only the unprivileged service user accesses the private capture directory.
     import fcntl
     import time
@@ -61,27 +61,55 @@ def process(epoch, permit):
         if (job/'attempt').exists():
             return dict(result='uncertain')
         film = job/'film.mp4'
+        parts = job/'parts'
+        if not film.exists():
+            if permit or shutil.disk_usage(job).free < 1024**3:
+                raise ValueError('storage reserve or missing film')
+            render(job, film)
+        if film.is_symlink() or not film.stat().st_size:
+            return dict(result='size')
+        videos = [film]
+        if film.stat().st_size > PART_LIMIT:
+            if not parts.exists():
+                if permit or shutil.disk_usage(job).free < film.stat().st_size + 1024**3:
+                    return dict(result='waiting')
+                import tempfile
+                with tempfile.TemporaryDirectory(dir=job) as temp:
+                    # Capped bitrate and five-second GOP: copy at keyframes without reencoding.
+                    subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(film),'-map','0','-c','copy',
+                                    '-f','segment','-segment_time','360','-reset_timestamps','1',
+                                    str(Path(temp)/'%04d.mp4')], check=True)
+                    Path(temp).rename(parts)
+            videos = sorted(parts.glob('*.mp4'))
+            if not videos or any(p.is_symlink() or not 0 < p.stat().st_size <= PART_LIMIT for p in videos):
+                return dict(result='size')
         if not permit:
-            if not film.exists():
-                if shutil.disk_usage(job).free < 1024**3:
-                    raise ValueError('storage reserve')
-                render(job, film)
             return dict(result='ready')
         if permit['epoch'] != epoch or permit['until'] <= time.time():
             return dict(result='waiting')
-        if film.is_symlink() or not 0 < film.stat().st_size <= PART_LIMIT:
-            return dict(result='size')
+        # One freshly verified permit per part. A crash after the attempt marker
+        # but before a durable receipt must never cause a duplicate group post.
+        i = 0
+        while i < len(videos)-1 and (job/f'sent-{i}').exists():
+            i += 1
+        if len(videos)>1:
+            permit=dict(permit,caption=f"{permit['caption']} · {i+1}/{len(videos)}")
         with (job/'attempt').open('x') as marker:
             os.fsync(marker.fileno())
         fd = os.open(job, os.O_DIRECTORY)
         try:
             os.fsync(fd)
-            outcome, receipt = send_video(permit, film)
+            outcome, receipt = send_video(permit, videos[i])
+            more = outcome=='accepted' and receipt and i+1 < len(videos)
             record = dict(result=outcome, receipt=receipt)
             with (job/'receipt.tmp').open('x') as f:
                 json.dump(record, f); f.flush(); os.fsync(f.fileno())
-            (job/'receipt.tmp').replace(result)
+            (job/'receipt.tmp').replace(job/f'sent-{i}' if more else result)
             os.fsync(fd)
+            if more:
+                (job/'attempt').unlink()
+                os.fsync(fd)
+                return dict(result='more')
             return record
         finally:
             os.close(fd)

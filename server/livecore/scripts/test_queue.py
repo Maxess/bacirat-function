@@ -26,6 +26,30 @@ class Queue(unittest.TestCase):
             self.assertEqual(calls,[b'film'])
             self.assertEqual(saved,[dict(epoch=epoch,result='accepted',receipt='42')]*2)
 
+    def test_parts_require_fresh_permits(self):
+        epoch='e'*24
+        calls=[]
+        permits=[]
+        def control(action, **args):
+            if action=='list':return [epoch]
+            if action=='permit':
+                permits.append(epoch)
+                return dict(epoch=epoch,until=4000000000,caption='Test')
+        def send(permit,path):
+            calls.append((permit['caption'],path.read_bytes()))
+            return 'accepted','ok'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(queue,'WORK',Path(tmp)), patch.object(delivery,'send_video',send), patch.object(delivery,'PART_LIMIT',3):
+            job=Path(tmp)/epoch
+            job.mkdir(mode=0o700)
+            (job/'film.mp4').write_bytes(b'abcdef')
+            (job/'parts').mkdir()
+            (job/'parts/0000.mp4').write_bytes(b'abc')
+            (job/'parts/0001.mp4').write_bytes(b'def')
+            queue.dispatch(control,queue.process)
+            queue.dispatch(control,queue.process)
+            self.assertEqual(calls,[('Test · 1/2',b'abc'),('Test · 2/2',b'def')])
+            self.assertEqual(permits,[epoch,epoch])
+
     def test_denied(self):
         calls=[]
         def control(action,**kw):return ['a'*24] if action=='list' else []

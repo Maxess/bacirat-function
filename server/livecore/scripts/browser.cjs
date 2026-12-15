@@ -50,7 +50,17 @@ async function run(){
     service=spawn(path.resolve(process.argv[2]),['-insecure','-turn','','-http','127.0.0.1:'+port],{cwd:dir,stdio:'inherit'});
  }else service=spawn(process.argv[2],[...(process.env.PORTAL_FIXTURE?['-journal',dir]:[]),'-pion-config',cfg,'-port',String(port),'-socket',socketPath,'-origin',origin],{stdio:'inherit'});
  browser=await puppeteer.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--ignore-certificate-errors','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling'],headless:true});
- if(process.env.PORTAL_FIXTURE)return require('./portal-browser.cjs')(browser,origin,ticket,process.env.PORTAL_FIXTURE);
+ if(process.env.PORTAL_FIXTURE){
+    await require('./portal-browser.cjs')(browser,origin,ticket,process.env.PORTAL_FIXTURE);
+    if(process.env.MOVIE_TEST){
+        await sleep(500);
+        const files=fs.readdirSync(store);
+        if(!files.some(f=>f.includes('-64-')&&f.endsWith('.ivf')))throw Error('missing server board capture: '+files.join(','));
+        execFileSync('python3',[path.join(__dirname,'render.py'),store,path.join(dir,'class.mp4')],{timeout:30000});
+        console.log('PASS deferred class MP4',files.length,'segments');
+    }
+    return;
+ }
  async function page(user,lesson){const p=await browser.newPage();p.on('pageerror',e=>console.error(e));p.on('console',m=>console.log(user,m.text()));await p.exposeFunction("issue",()=>ticket(user,'ticket',lesson));await p.goto(origin);
  await p.evaluate(async user=>{
  const {PionRoom}=await import('/media.mjs');window.tracks={};window.received=[];

@@ -12,15 +12,22 @@ module.exports=async function test(browser,origin,ticket,fixture){
         p.on('request',async req=>{
             const route=new URL(req.url()).pathname;
             const reply=(contentType,body)=>req.respond({contentType,body});
+            if(route==='/pdf'&&process.env.PDF_CASE){
+                const file=new URL(req.url()).searchParams.get('name');
+                if(!['runtime/pdf.min.mjs','runtime/pdf.worker.min.mjs'].includes(file))return req.abort();
+                return reply('text/javascript',fs.readFileSync(path.join(process.env.PDF_CASE,file)));
+            }
             if(route==='/ticket'){
-                const body=JSON.parse(req.postData());requests.push(body.action);
+                const body=JSON.parse(req.postData());
+                if(body.action==='pion-document'&&process.env.PDF_CASE)return reply('application/pdf',fs.readFileSync(path.join(process.env.PDF_CASE,'sample.pdf')));
+                requests.push(body.action);
                 if(body.action==='pion-close'){
                     assert.equal(role,'teacher');assert.equal(body.epoch,'test');
                     return reply('application/json',JSON.stringify({ok:true,...await ticket(role,'retire')}));
                 }
                 if(body.action==='pion-open'&&role==='teacher'&&body.slot==='11')started=true;
                 if(!started)return reply('application/json',JSON.stringify({ok:true,waiting:true}));
-                return reply('application/json',JSON.stringify({ok:true,epoch:'test',period:'زنگ ۱',subject:'ریاضی',...await ticket(role==='student'?'student-1':role)}));
+                return reply('application/json',JSON.stringify({ok:true,recording:!!process.env.MOVIE_TEST,epoch:'test',period:'زنگ ۱',subject:'ریاضی',...await ticket(role==='student'?'student-1':role)}));
             }
             if(route==='/pion-room.js')return reply('application/javascript',read('assets/pion-room.js'));
             if(route==='/classroom.css')return reply('text/css',read('assets/classroom.css'));
@@ -54,15 +61,37 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>document.querySelector("#board-stage").style.transform==="scale(1.25)",{timeout:3000});
         assert.ok(await a.$eval("#people",n=>n.textContent.includes("مینا امینی")&&!!n.querySelector("button svg")));
         await a.click("#board-zoom");
+        assert.equal(await b.$$("#screen-panel video").then(x=>x.length),0);
+        assert.ok(await a.$("#people [data-minutes]"));
+        await a.evaluate(()=>document.querySelector('#screen-toggle').click());
+        await b.waitForFunction(()=>document.querySelector('#screen-panel video')?.videoWidth>0,{timeout:8000});
+        assert.equal(await b.$$eval('#screen-panel video',nodes=>nodes.length),1);
+        await a.evaluate(()=>document.querySelector('#screen-toggle').click());
+        await b.waitForSelector('#screen-panel[hidden]',{timeout:5000});
+        await a.evaluate(async()=>{
+            const c=document.createElement('canvas');c.width=c.height=48;
+            const g=c.getContext('2d');g.fillStyle='red';g.fillRect(0,0,48,48);
+            const file=new File([await new Promise(ok=>c.toBlob(ok))],'sample.png',{type:'image/png'});
+            const click=HTMLInputElement.prototype.click;
+            HTMLInputElement.prototype.click=function(){const dt=new DataTransfer();dt.items.add(file);this.files=dt.files;this.dispatchEvent(new Event('change'));};
+            document.querySelector('#present-file').click();HTMLInputElement.prototype.click=click;
+        });
+        await b.waitForFunction(()=>{const p=document.querySelector('#board-paper').getContext('2d').getImageData(640,400,1,1).data;return p[0]>180&&p[1]<80;},{timeout:8000});
+        await a.evaluate(()=>document.querySelector('#present-file').click());
+        console.log('PASS remote file presentation');
+        if(process.env.PDF_CASE){
+            await a.evaluate(()=>document.querySelector('[title="کتاب درس"]').click());
+            await b.waitForFunction(()=>document.querySelector('#board-stage.has-document')&&document.querySelector('.board-toolbar').textContent.includes('کتاب'),{timeout:6000});
+            await a.evaluate(()=>document.querySelector('[title="بستن کتاب"]').click());
+            await b.waitForSelector('#board-stage:not(.has-document)',{timeout:4000});
+            console.log('PASS PDF.js textbook');
+        }
         await a.click('#toggle-access');
         await a.waitForSelector('#all-mic-give',{visible:true,timeout:3000});
         await a.click('#all-mic-give');
         await b.waitForFunction(()=>!document.querySelector('#microphone').disabled);
         await a.evaluate(()=>document.querySelector('#microphone').click());
         await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
-        a.once('dialog',d=>d.accept());
-        await a.evaluate(()=>document.querySelector('#record-start').click());
-        await a.waitForFunction(()=>document.querySelector('#record-start').textContent.includes('توقف'),{timeout:3000});
         await a.evaluate(()=>document.querySelector('#camera').click());
         await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});
         await b.evaluate(()=>document.querySelector('#audio-only').click());
@@ -73,7 +102,6 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.evaluate(()=>document.querySelector('#close').click());
         await b.waitForFunction(()=>document.querySelector('#notice').textContent.includes('پایان'),{timeout:5000});
         for(const p of [a,b]){await p.waitForSelector("#class-ended[open] a",{visible:true});await p.keyboard.press("Escape");assert.ok(await p.$("#class-ended[open] svg"));}
-        await a.waitForSelector('#class-ended a[download]',{timeout:5000});
         const summary=await ticket('teacher','report');
         assert.ok(summary.Active>=1&&summary.Seconds['student-1']>=1&&summary.First['student-1']>0);
         console.log('PASS portal close and Go attendance summary');

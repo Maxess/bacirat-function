@@ -198,3 +198,21 @@ func (a *Attendance) settle(id string) {
 		delete(a.since, id)
 	}
 }
+
+// Durations at the snapshot boundary; clients advance only the supervised clock.
+type Presence struct {
+	Millis int64
+	Online bool
+}
+
+func (a *Attendance) presence(id string, now time.Time) Presence {
+	d := a.Elapsed[id]
+	since, ok := a.since[id]
+	if ok {
+		d += a.duration - since
+		if a.staff > 0 && now.After(a.last) {
+			d += now.Sub(a.last)
+		}
+	}
+	return Presence{d.Milliseconds(), ok}
+}

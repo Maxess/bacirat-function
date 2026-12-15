@@ -9,7 +9,7 @@ function cl_context(){return ['portal'=>true,'csrf'=>'test'];}
 function cl_asset($name){return '/'.$name;}
 function cl_href($p){return '/ticket';}
 function cl_site_href($p){return '/';}
-function cl_pdf_href($p=''){return '/';}
+function cl_pdf_href($p=''){return '/pdf?name='.$p;}
 function cl_quality_enabled($cfg){return false;}
 function pilotClass($id){return true;}
 function cl_persian_digits($s){return $s;}
