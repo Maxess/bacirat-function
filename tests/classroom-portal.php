@@ -143,3 +143,18 @@ checkPortal(cl_sync_media($shareCfg,$lesson,$peers,$grant) && in_array('SCREEN_S
 unset($lesson['screen']);
 checkPortal(cl_sync_media($shareCfg,$lesson,$peers,$grant) && !in_array('SCREEN_SHARE_AUDIO',$sources,true));
 echo "PASS screen sound permission bounded to presentation\n";
+require_once __DIR__.'/../server/livecore/pilot/adapter.php';
+$s->delete('active');
+$data['students'][0]['login_hash']=$hash;
+$data['classes'][]=['id'=>3,'name'=>'هشتم','academic_year'=>'1405-1406'];
+$data['students'][0]['class_name']='هشتم';
+$s->put('pion_active','1',['epoch'=>'busy']);
+try {pionSchoolImport($s,$data,null,null,$version);checkPortal(false);} catch(RuntimeException $e){checkPortal($e->getMessage()==='School sync deferred');}
+$s->delete('pion_active');
+pionSchoolImport($s,$data,null,null,$version);
+$next=$s->get('portal','snapshot')['version'];
+$actor=cl_school_user($db,['student_id'=>2],$year);
+checkPortal($next!==$version && cl_access_class($db,cl_classes($db,$year)[3],$actor) && !cl_access_class($db,cl_classes($db,$year)[1],$actor));
+pionSchoolImport($s,$data+['groupBox'=>'nonce'],null,static fn()=>$s->put('test','groups',['synced'=>true]),$next);
+checkPortal($next===$s->get('portal','snapshot')['version'] && $s->get('test','groups')['synced']);
+echo "PASS Pion school sync, active guard, student transfer and unchanged session\n";

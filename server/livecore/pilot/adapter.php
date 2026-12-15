@@ -4,7 +4,8 @@ declare(strict_types=1);
 // the normal portal checks in api.php. The socket is not an HTTP route in Caddy.
 function pilotClass(int $class): bool
 {
-    return $class > 0 && in_array((string)$class,explode(',',trim((string)@file_get_contents('/etc/baci/live-pilot-class'))),true);
+    $selected=trim((string)@file_get_contents('/etc/baci/live-pilot-class'));
+    return $class>0 && ($selected==='all'||in_array((string)$class,explode(',',$selected),true));
 }
 function pilotControl(string $command, string $room, array $claims,bool $pion=false): ?array
 {
@@ -67,6 +68,7 @@ function pionLab(int $class): ?array
     if (!pilotClass($class)) return null;
     $lab=json_decode((string)@file_get_contents('/etc/baci/pion-lab.json'),true);
     if (is_array($lab) && ($lab['schedule']??false)===true && isset($lab['classes'])) {
+        if ($lab['classes']==='all') return ['class'=>$class]+$lab;
         if (!is_array($lab['classes']) || !in_array($class,$lab['classes'],true)) throw new ClassroomError(503,'کلاس در فهرست هسته نیست.');
         $lab['class']=$class;
     }
@@ -320,4 +322,28 @@ function pionBook(ClassroomStore $s,array $class,array $actor,array $body): neve
     if (is_link($path) || !is_file($path) || filesize($path)>CL_BOOK_LIMIT) throw new ClassroomError(404,'نسخهٔ محلی در دسترس نیست.');
     header('Content-Type: application/pdf');header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');
     readfile($path);exit;
+}
+
+// School is the source of truth. Never wait for the remote bridge under the
+// admissions lock. Reject stale downloads and imports while a class is open.
+function pionSchoolImport(ClassroomStore $s,array $data,?int $admin,?callable $groups,?string $version): void
+{
+    cl_room_lock($s->db,'pion-school-import',static function()use($s,$data,$admin,$groups,$version){
+        $current=$s->get('portal','snapshot');
+        if (($current['version']??null)!==$version || $s->rows('active',1) || $s->rows('pion_active',1) || $s->rows('pion_pending',1)) {
+            throw new RuntimeException('School sync deferred');
+        }
+        // The encrypted group envelope has a fresh nonce even when unchanged.
+        $school=$data;unset($school['groupBox']);
+        $digest=hash('sha256',json_encode($school,JSON_THROW_ON_ERROR));
+        $stamp=$s->get('pion_meta','school');
+        $save=static function()use($s,$groups,$digest){
+            if ($groups) $groups();
+            $s->put('pion_meta','school',['digest'=>$digest,'at'=>time(),'groups'=>$groups!==null]);
+        };
+        if ($current && $admin===null && ($stamp['digest']??null)===$digest) {
+            $s->tx($save);return;
+        }
+        importSchool($s,$data,$admin,$save);
+    });
 }

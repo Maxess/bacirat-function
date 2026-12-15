@@ -118,4 +118,32 @@ patch(room/'api.php',"        if (($lab['schedule'] ?? false)===true)","""      
         if ($action==='pion-document' && !empty($lab['schedule'])) pionBook($s,$class,$actor,$body);
         if (($lab['schedule'] ?? false)===true)""")
 patch(portal/"prepare-assets.sh", "for file in classroom.css", "for file in pion-room.js classroom.css")
+patch(portal/'bootstrap.php', '''    $data = exchangeSchool($portal,'snapshot',['groupSync'=>1]);
+    if ($s->rows('active',1)) throw new RuntimeException('Active classes');
+    importSchool($s,$data,$admin,isset($data['groupBox'])
+        ? static fn()=>portalImportGroups($s,$data['groupBox'],$portal['key'],$portal['config']['api_secret']) : null);''', '''    $version=$s->get('portal','snapshot')['version']??null;
+    if ($s->rows('active',1)||$s->rows('pion_active',1)||$s->rows('pion_pending',1)) throw new RuntimeException('Active classes');
+    $data = exchangeSchool($portal,'snapshot',['groupSync'=>1]);
+    pionSchoolImport($s,$data,$admin,isset($data['groupBox'])
+        ? static fn()=>portalImportGroups($s,$data['groupBox'],$portal['key'],$portal['config']['api_secret']) : null,$version);''')
+patch(portal/'cli.php',"if ($argv[1]==='tick') {", """if ($argv[1]==='school-sync') {
+    if ($s->rows('active',1)||$s->rows('pion_active',1)||$s->rows('pion_pending',1)) {echo "SCHOOL: DEFERRED\\n";exit;}
+    try {
+        syncPortal($portal,$s,null);
+        $year=cl_current_year($db);
+        printf("SCHOOL: OK classes=%d students=%d teachers=%d groups=%s\\n",count(cl_classes($db,$year)),
+            $db->query('SELECT COUNT(*) FROM students')->fetchColumn(),$db->query('SELECT COUNT(*) FROM teachers')->fetchColumn(),
+            !empty($s->get('pion_meta','school')['groups'])?'synced':'not-provided');
+    } catch(Throwable $e){fwrite(STDERR,"SCHOOL: FAILED OR DEFERRED; local snapshot retained on import failure\\n");exit(1);}
+    exit;
+}
+if ($argv[1]==='tick') {""")
+patch(room/'api.php',"        if (($lab['schedule'] ?? false)===true) return cl_class_lock($s,$cfg,$class['id'],static fn()=>pionScheduled($s,$cfg,$class,$actor,$body,time(),'pilotControl'));", """        if (($lab['schedule'] ?? false)===true) {
+            $enter=static fn()=>cl_class_lock($s,$cfg,$class['id'],static fn()=>pionScheduled($s,$cfg,$class,$actor,$body,time(),'pilotControl'));
+            if (!in_array($action,['pion-open','pion-ticket'],true)) return $enter();
+            return cl_room_lock($s->db,'pion-school-import',static function()use($s,$session,$enter){
+                if (($session['version']??null)!==($s->get('portal','snapshot')['version']??null)) throw new ClassroomError(401,'اطلاعات مدرسه تغییر کرد؛ دوباره وارد شوید.');
+                return $enter();
+            });
+        }""")
 for path,text in changes.items():path.write_text(text)
