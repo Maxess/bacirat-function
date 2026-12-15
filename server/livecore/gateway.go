@@ -130,6 +130,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	ID, SDP             string
 	Op, User, SID, Text string
 	Rights              Rights
 	Points              []Point
@@ -208,6 +209,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.Leave()
+	pionRoom := strings.HasPrefix(s.room.key.Lesson, "pion:")
+	if pionRoom {
+		ws.SetReadLimit(49152)
+	}
+	answers := make(chan map[string]string, 4)
 	if send(ws, struct{ Snapshot Snapshot }{snap}) != nil {
 		return
 	}
@@ -239,6 +245,24 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			default:
 			}
+			if pionRoom && (c.Op == "publish" || c.Op == "subscribe" || c.Op == "detach") {
+				var err error
+				reply := map[string]string{"ID": c.ID}
+				if c.Op == "detach" {
+					err = s.unpublish(c.ID)
+				} else {
+					reply["SDP"], err = s.offer(c)
+				}
+				if err != nil {
+					reply["error"] = "media denied"
+				}
+				select {
+				case answers <- reply:
+				case <-stop:
+					return
+				}
+				continue
+			}
 			if err := g.execute(s, c); err != nil {
 				if errors.Is(err, ErrClosed) {
 					return
@@ -259,6 +283,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-ping.C:
 			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
+				return
+			}
+		case reply := <-answers:
+			if send(ws, reply) != nil {
 				return
 			}
 		case msg := <-reject:

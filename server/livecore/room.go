@@ -87,6 +87,7 @@ type Event struct {
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
+	links  map[string]*link
 	room   *Room
 	events chan Event
 	member Member
@@ -204,6 +205,9 @@ func (r *Room) do(fn func(*state) error) error {
 	return <-reply
 }
 func (st *state) remove(s *Session, why error) {
+	for _, l := range s.links {
+		st.detach(l)
+	}
 	delete(st.people, s.member.User)
 	s.reason = why
 	close(s.events)
@@ -317,6 +321,11 @@ func (s *Session) Leave() error {
 }
 func (st *state) setRights(p *Session, r Rights) {
 	if p.member.Rights != r {
+		for _, l := range p.links {
+			if l.upstream == nil && l.source&r == 0 {
+				st.detach(l)
+			}
+		}
 		p.member.Rights = r
 		st.emit(Event{Kind: Granted, Member: p.member})
 	}

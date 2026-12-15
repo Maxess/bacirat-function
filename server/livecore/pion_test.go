@@ -1,0 +1,130 @@
+package livecore
+
+import (
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+	"testing"
+	"time"
+)
+
+func negotiate(t *testing.T, s *Session, pc *webrtc.PeerConnection, c command) error {
+	t.Helper()
+	o, e := pc.CreateOffer(nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	done := webrtc.GatheringCompletePromise(pc)
+	if e = pc.SetLocalDescription(o); e != nil {
+		t.Fatal(e)
+	}
+	<-done
+	c.SDP = pc.LocalDescription().SDP
+	answer, e := s.offer(c)
+	if e != nil {
+		return e
+	}
+	return pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer})
+}
+func TestPionRelay(t *testing.T) {
+	for _, source := range []Rights{Mic, Camera, Screen} {
+		t.Run(map[Rights]string{Mic: "opus", Camera: "camera", Screen: "screen"}[source], func(t *testing.T) {
+			r, e := New(Key{"pion:lab", "one"}, time.Now().Add(time.Minute))
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer r.Stop()
+			teacher, _ := join(t, r, "teacher", "T", true)
+			pupil, _ := join(t, r, "student", "P", false)
+			newPC := func() *webrtc.PeerConnection {
+				pc, e := webrtc.NewPeerConnection(webrtc.Configuration{})
+				if e != nil {
+					t.Fatal(e)
+				}
+				t.Cleanup(func() { pc.Close() })
+				return pc
+			}
+			up, down := newPC(), newPC()
+			mime := webrtc.MimeTypeOpus
+			kind := webrtc.RTPCodecTypeAudio
+			data := []byte{0xf8, 0xff, 0xfe}
+			if source != Mic {
+				mime = webrtc.MimeTypeVP8
+				kind = webrtc.RTPCodecTypeVideo
+				data = []byte{0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+			}
+			track, e := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: mime}, "test", "lab")
+			if e != nil {
+				t.Fatal(e)
+			}
+			if _, e = up.AddTrack(track); e != nil {
+				t.Fatal(e)
+			}
+			publish := command{Op: "publish", ID: "up", Rights: source}
+			if e = negotiate(t, pupil, up, publish); e != ErrDenied {
+				t.Fatalf("ungranted %v", e)
+			}
+			if e = teacher.Grant("student", "P", source); e != nil {
+				t.Fatal(e)
+			}
+			publish.SDP = up.LocalDescription().SDP
+			answer, e := pupil.offer(publish)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = up.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer}); e != nil {
+				t.Fatal(e)
+			}
+			got := make(chan bool, 128)
+			down.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+				for {
+					p, _, e := remote.ReadRTP()
+					if e != nil {
+						return
+					}
+					got <- len(p.Payload) > 0 && remote.Kind() == kind
+				}
+			})
+			if _, e = down.AddTransceiverFromKind(kind, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); e != nil {
+				t.Fatal(e)
+			}
+			if e = negotiate(t, teacher, down, command{Op: "subscribe", ID: "down", User: "student", SID: "P", Rights: source}); e != nil {
+				t.Fatal(e)
+			}
+			tick := time.NewTicker(20 * time.Millisecond)
+			defer tick.Stop()
+			limit := time.After(6 * time.Second)
+			write := func() { _ = track.WriteSample(media.Sample{Data: data, Duration: 20 * time.Millisecond}) }
+		loop:
+			for {
+				select {
+				case <-tick.C:
+					write()
+				case ok := <-got:
+					if !ok {
+						t.Fatal("payload")
+					}
+					break loop
+				case <-limit:
+					t.Fatal("no RTP", up.ConnectionState(), down.ConnectionState())
+				}
+			}
+			if e = teacher.Grant("student", "P", 0); e != nil {
+				t.Fatal(e)
+			}
+			time.Sleep(80 * time.Millisecond)
+			for len(got) > 0 {
+				<-got
+			}
+			for i := 0; i < 6; i++ {
+				write()
+				<-tick.C
+			}
+			if len(got) != 0 {
+				t.Fatal("media after revoke")
+			}
+			if e = pupil.Post("still here"); e != nil {
+				t.Fatal(e)
+			}
+		})
+	}
+}

@@ -14,6 +14,10 @@ python3 server/livecore/pilot/stage.py "$work/lab"
 node --check "$work/lab/school-addon/upload/online-classroom/assets/classroom.js"
 (
  cd server/livecore
+ go list -deps -f '{{if .Module}}{{.Module.Path}} {{.Module.Dir}}{{end}}' ./cmd/livecore | sort -u | while read -r module dir; do
+   [[ -n "$module" && "$module" != baci/livecore ]] || continue
+   install -Dm644 "$dir/LICENSE" "$work/licenses/$module/LICENSE"
+ done
  go test -race ./...
  go vet ./...
  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/baci-live" ./cmd/livecore
@@ -24,5 +28,5 @@ cp server/livecore/pilot/{baci-live.service,LAB-fa.md} "$work/"
 cp server/livecore/scripts/soak.cjs "$work/"
 cp "$(cd server/livecore && go list -m -f '{{.Dir}}' github.com/gorilla/websocket)/LICENSE" "$work/GORILLA-LICENSE"
 cp server/livecore/pilot/GO-LICENSE "$work/GO-LICENSE"
-tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 -czf "$out" overlay baci-live baci-live.service LAB-fa.md soak.cjs GORILLA-LICENSE GO-LICENSE
+tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 -czf "$out" overlay baci-live baci-live.service LAB-fa.md soak.cjs GORILLA-LICENSE GO-LICENSE licenses
 sha256sum "$out"
