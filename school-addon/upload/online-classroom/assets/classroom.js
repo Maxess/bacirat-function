@@ -212,7 +212,16 @@
         lastNoticeAt = now;
         if (text) toastTimer = setTimeout(() => { notice.hidden = true; put(notice, ''); }, 4000);
     }
-    function connected() { return !!active && !active.reconnecting && active.room.state === lk?.ConnectionState.Connected; }
+    // LiveKit changes room.state BEFORE emitting SignalReconnecting. The media
+    // peer can still be healthy: keep pulsing the already admitted SID only.
+    function signalOnly(link) {
+        return portalRoom() && link?.confirmed && !link.reconnecting && link.admittedSid
+            && link.admittedSid === link.room.localParticipant.sid
+            && link.room.state === lk.ConnectionState.SignalReconnecting;
+    }
+    function connected() {
+        return !!active && !active.reconnecting && (active.room.state === lk?.ConnectionState.Connected || !!signalOnly(active));
+    }
     function hasAccess() { return !!active && connected() && admitted; }
     function scope(link = active) {
         return link ? {lesson:link.lesson, epoch:link.epoch, sid:link.room.localParticipant.sid || ''} : {};
@@ -1000,8 +1009,14 @@
             put(recordStatus, text);
         }
         if (recordClose?.open && closeIntent?.lesson !== state.lesson) recordClose.close();
-        el('live-panel').hidden = !live;
-        waiting.hidden = live;
+        // Keep the room frame during a real ICE restart, never the grants. The
+        // suspended board/chat are reset and controls stay inert until readmission.
+        const recovering = !live && portalRoom() && !!active?.admittedSid && wanted && !permanent
+            && active.lesson === state.lesson && active.epoch === state.epoch && phase === 'live'
+            && (active.reconnecting || active.room.state === lk.ConnectionState.Reconnecting || !active.confirmed);
+        el('live-panel').hidden = !live && !recovering;
+        el('live-panel').inert = !live;
+        waiting.hidden = live || recovering;
         const entryInProgress = connecting || !!active || !!retiring || !!opening || phase === 'starting' || (phase === 'live' && !dormant);
         const waitMessage = issueLabels[issue?.code]
             || (phase === 'paused' && state.ready !== false && !siteIssue ? 'دبیر کلاس را در حالت انتظار قرار داده است'
@@ -1012,7 +1027,8 @@
         let detail = waitMessage;
         if (portalRoom() && !live) {
             const stage = connecting || active ? entryStage : '';
-            if (active?.reconnecting) detail = 'در حال بازیابی ارتباط رسانه…';
+            if (recovering) detail = 'اتصال صدا و تصویر در حال بازیابی است؛ در کلاس بمانید.';
+            else if (active?.reconnecting) detail = 'در حال بازیابی ارتباط رسانه…';
             else if (issue) {
                 const code = issue.code.replace(/^SCHOOL-/, 'PORTAL-');
                 const message = (issueLabels[issue.code] || issue.text).replace(/(?:سایت |هاست )?مدرسه/g,'پرتال');
@@ -1037,7 +1053,7 @@
         }
         root.dataset.live = live ? 'yes' : 'no';
         attention.setLive(live, state.wakeMode, state.wakeControl === true, busy);
-        const status = live ? 'در حال برگزاری' : detail;
+        const status = live ? (signalOnly(active) ? 'کلاس فعال · بازیابی ارتباط کنترل' : 'در حال برگزاری') : detail;
         put(el('status'), status);
         el('status-dot').title = status;
         const start = state.startTime || '';
@@ -1048,7 +1064,7 @@
             const slot = el('slot');
             const currentSlot = state.slot || 0;
             slot.disabled = !!currentSlot || busy || !!opening;
-            el('staff-start').hidden = live;
+            el('staff-start').hidden = live || recovering;
             el('open').disabled = busy || !!active || connecting || !!opening || state.ready === null || permanent || phase === 'closing'
                 || !!retiring || !state.ready || phase === 'reserved' || (!currentSlot && !slot.value) || (phase === 'paused' && !state.resumable);
             const test = (currentSlot || slot.value) === fridaySlot;
@@ -1390,10 +1406,19 @@
                 }
                 refresh();
             };
-            room.on(lk.RoomEvent.SignalReconnecting, retrying);
+            room.on(lk.RoomEvent.SignalReconnecting, () => {
+                if (active !== link) return;
+                if (!signalOnly(link)) return retrying();
+                // Do not clear the board, unpublish tracks, or invalidate the pulse.
+                // A real media failure emits Reconnecting separately.
+                render(); refresh();
+            });
             room.on(lk.RoomEvent.Reconnecting, retrying);
             room.on(lk.RoomEvent.Reconnected, () => {
                 if (active !== link) return;
+                if (!link.reconnecting && link.admittedSid === room.localParticipant.sid) {
+                    render(); refresh(); return;
+                }
                 clearTimeout(link.reconnectTimer);
                 flow++; // Ignore any status launched without a SID during recovery.
                 link.reconnecting = false;
@@ -1525,6 +1550,7 @@
             if (state.lesson || state.phase === 'reserved' || regularChoices.some(choice => choice.id === fridaySlot || choice.manual)
                 || (!state.schedule?.timed && regularChoices.length > 1)) autoStart = false;
             if (result.ready && permittedPhase && active && local.sid && scope().sid === local.sid && connected() && result.admitted === true) {
+                active.admittedSid = local.sid;
                 active.confirmed = true;
                 active.unconfirmedSince = null;
                 opening = null; resetEntry();

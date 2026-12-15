@@ -145,7 +145,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
     }
     const lk={Room,LocalAudioTrack:class { constructor(raw) { this.mediaStreamTrack=raw; } stop(){this.stopped=true;this.mediaStreamTrack.stop();} },LocalVideoTrack:class { constructor(raw) { const track=fixtureVideo(); track.mediaStreamTrack=raw;
         track.stop=()=>{ track.stopped=true; raw.stop(); }; return track; } },
-        ConnectionState:{Connected:'connected'},Track:{Kind:{Audio:'audio',Video:'video'},Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'screen_share',ScreenShareAudio:'screen_share_audio'}},
+        ConnectionState:{Connected:'connected',SignalReconnecting:'signalReconnecting',Reconnecting:'reconnecting'},Track:{Kind:{Audio:'audio',Video:'video'},Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'screen_share',ScreenShareAudio:'screen_share_audio'}},
         DataPacket_Kind:{LOSSY:1,RELIABLE:0},DisconnectReason:{1:'CLIENT_INITIATED',2:'DUPLICATE_IDENTITY',4:'PARTICIPANT_REMOVED'},
         ConnectionErrorReason:{NotAllowed:0,ServerUnreachable:1,InternalError:2,Cancelled:3,LeaveRequest:4,Timeout:5},
         isBrowserSupported:()=>srv.browserSupported!==false,RoomEvent:new Proxy({}, {get:(_,key)=>key})};

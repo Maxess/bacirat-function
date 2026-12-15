@@ -1433,13 +1433,16 @@ test('portal staff briefly losing signal keep one transport but need a fresh pul
     await f.advance(1400);
     const same=f.room;
     assert.equal(f.elements['live-panel'].hidden,false);
-    same.emit('SignalReconnecting');
-    assert.equal(f.elements['live-panel'].hidden,true);
+    same.state='reconnecting'; same.emit('ConnectionStateChanged'); same.emit('Reconnecting');
+    assert.equal(f.elements['live-panel'].hidden,false);
+    assert.equal(f.elements['live-panel'].inert,true);
+    assert.equal(f.elements.waiting.hidden,true);
     assert.ok(!f.requests.some(r=>r.action==='leave'));
     await f.advance(300);
-    same.emit('Reconnected');
+    same.state='connected'; same.emit('Reconnected');
     await f.advance(1000);
     assert.equal(f.room,same);
+    assert.equal(f.elements['live-panel'].inert,false);
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
     assert.equal(f.elements['live-panel'].hidden,false);
 });
@@ -1506,4 +1509,24 @@ test('portal retains admitted transport across a burst of failed heartbeats',asy
     f.srv.fault=null; await f.advance(20000);
     assert.equal(f.room,room); assert.equal(f.elements['live-panel'].hidden,false);
     assert.equal(f.requests.filter(r=>r.action==='ticket').length,1);
+});
+
+for (const staff of [true,false]) test(`portal signal-only interruption preserves media, board and SID for ${staff?'staff':'student'}`,async()=>{
+    const f=fixture(staff); f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; await f.advance(2500);
+    const room=f.room, person=room.localParticipant;
+    f.change(person.identity,{canPublish:true,canPublishSources:[1,2]});
+    await f.elements.microphone.click(); await f.elements.camera.click();
+    const track=person.getTrackPublication('camera').track;
+    const start=f.requests.length, resets=f.boards.filter(x=>x==='reset').length;
+    room.state='signalReconnecting'; room.emit('ConnectionStateChanged');
+    assert.equal(f.elements['live-panel'].hidden,false);
+    room.emit('SignalReconnecting'); await f.advance(16000);
+    assert.equal(f.elements['live-panel'].hidden,false);
+    assert.equal(person.isMicrophoneEnabled,true); assert.equal(person.getTrackPublication('camera').track,track);
+    assert.equal(f.boards.filter(x=>x==='reset').length,resets);
+    assert.ok(f.requests.slice(start).some(x=>x.action==='status' && x.sid===person.sid));
+    room.state='connected'; room.emit('ConnectionStateChanged'); room.emit('Reconnected'); await f.advance(1500);
+    assert.equal(f.room,room); assert.equal(f.requests.filter(x=>x.action==='ticket').length,1);
+    assert.ok(!f.requests.some(x=>x.action==='leave'));
 });
