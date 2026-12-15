@@ -1572,3 +1572,51 @@ test('portal can join directly from the authorized status and does not request t
     assert.ok(f.requests.some(x=>x.wantTicket)); assert.ok(!f.requests.some(x=>x.sid && x.wantTicket));
     assert.equal(f.elements['live-panel'].hidden,false);
 });
+
+test('portal presenter resumes live sources after ICE loss, mixing tab and voice once for recorder',async()=>{
+    const mix=new Set(), f=fixture(true,0,{mix});
+    f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; f.srv.screenEnabled=true; f.srv.shareSound=true;
+    await f.advance(2000);
+    const room=f.room, person=room.localParticipant;
+    f.change(person.identity,{canPublish:true,canPublishSources:[1,2]});
+    await f.elements.microphone.click(); await f.elements.camera.click();
+    const screen=f.elements['screen-toggle']; await screen.click(); await screen.click();
+    assert.equal(mix.size,2); assert.equal(f.publications.filter(x=>x.opts.source==='microphone').length,1);
+    assert.ok(!f.publications.some(x=>x.opts.source==='screen_share_audio'));
+    room.state='reconnecting'; room.emit('ConnectionStateChanged'); room.emit('Reconnecting');
+    await f.advance(2000); assert.equal(mix.size,0);
+    room.state='connected'; room.emit('Reconnected'); await f.advance(5000);
+    assert.equal(mix.size,2); assert.equal(f.cameraAttempts,1); assert.equal(f.captures.length,1);
+    assert.equal(f.elements.camera['aria-pressed'],'true'); assert.equal(screen['aria-pressed'],'true');
+    await f.elements.microphone.click(); assert.equal(mix.size,1);
+    await screen.click(); assert.equal(mix.size,0);
+});
+
+test('portal recovers a screen-only presentation under a fresh SID without opening microphone or picker',async()=>{
+    const mix=new Set(), f=fixture(true,0,{mix});
+    f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; f.srv.screenEnabled=true; f.srv.shareSound=true;
+    await f.advance(2000); const room=f.room;
+    f.change('teacher-1',mic);
+    const button=f.elements['screen-toggle']; await button.click(); await button.click();
+    assert.equal(mix.size,1); assert.equal(f.elements.microphone['aria-pressed'],'false');
+    room.state='reconnecting'; room.emit('Reconnecting'); await f.advance(500);
+    room.localParticipant.sid='PA_rejoined'; f.srv.screen=null; f.change('teacher-1',mic);
+    room.state='connected'; room.emit('Reconnected'); await f.advance(6000);
+    assert.equal(f.srv.screen?.sid,'PA_rejoined'); assert.equal(f.captures.length,1);
+    assert.equal(button['aria-pressed'],'true'); assert.equal(mix.size,1);
+    assert.equal(f.elements.microphone['aria-pressed'],'false');
+});
+
+test('portal never restores media into a different lesson',async()=>{
+    const mix=new Set(), f=fixture(true,0,{mix});
+    f.elements.classroom.dataset.api='/?app=room&route=api'; f.srv.phase='live';
+    await f.advance(2000); const room=f.room;
+    f.change('teacher-1',{canPublish:true,canPublishSources:[1,2]});
+    await f.elements.microphone.click(); await f.elements.camera.click();
+    room.state='reconnecting'; room.emit('Reconnecting');
+    f.srv.lesson='new-bell'; f.srv.epoch='next'; await f.advance(5000);
+    f.change('teacher-1',{canPublish:true,canPublishSources:[1,2]}); await f.advance(5000);
+    assert.equal(mix.size,0); assert.equal(f.publications.filter(p=>p.opts.source==='camera').length,1);
+});

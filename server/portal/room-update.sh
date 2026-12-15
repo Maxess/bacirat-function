@@ -17,6 +17,10 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior522=(
+  [$src/assets/classroom.js]=f6983cf911d37f4807579e9fae71bc7ddbec691677326cea93f2b5450fb3b07d
+  [server/portal/public/index.php]=23d1ed1b37200c5898092b817c0a6541aceb7975227381136476984df9b3616b
+)
 declare -A prior521=(
   [$src/assets/classroom.js]=89ac2956c8c0cb09870f813389d49250d130b4ad4429e394631dc14bd42bee41
   [server/portal/public/index.php]=e913e41b560bb58493649f0d90f26777ca0b24bc39bed5600f76933f3d251610
@@ -107,7 +111,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${prior521[$file]:-}" || $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior522[$file]:-}" || $hash == "${prior521[$file]:-}" || $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -125,7 +129,7 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-522"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-523"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"

@@ -76,7 +76,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
     const person = (identity) => ({identity, name:identity, sid:`PA_${identity}`, permissions:options.permissions?.(identity) ?? listener, micCalls:[], isMicrophoneEnabled:false,
         isCameraEnabled:false, publications:new Map(), trackPublications:new Map(), getTrackPublication(source) { return this.publications.get(source); },
         async publishTrack(track, opts) {
-            assert.ok(['camera','screen_share','screen_share_audio'].includes(opts.source)); if (opts.source!=='screen_share_audio') assert.equal(opts.videoCodec,opts.source==='camera'?srv.cameraCodec:'vp8');
+            assert.ok(['microphone','camera','screen_share','screen_share_audio'].includes(opts.source)); if (['camera','screen_share'].includes(opts.source)) assert.equal(opts.videoCodec,opts.source==='camera'?srv.cameraCodec:'vp8');
             if (srv.beforePublish) await srv.beforePublish();
             publications.push({track,opts}); track.source=opts.source;
             this.publications.set(opts.source,{track,isMuted:false}); if (opts.source==='camera') this.isCameraEnabled=true;
@@ -109,10 +109,10 @@ function fixture(staff, autoSlot = 0, options = {}) {
     }
     const fixtureVideo = (source='camera') => ({kind:'video',source,stopped:false, mediaStreamTrack:{addEventListener(){}},
         attach(node) { node.track=this; }, detach(node) { if (node.track===this) node.track=null; }, stop() { this.stopped=true; }});
-    const rawVideo = (settings={width:256,height:144,frameRate:8}) => ({readyState:'live',handlers:{},
+    const rawVideo = (settings={width:256,height:144,frameRate:8}) => ({kind:'video',clone:()=>rawVideo(settings),readyState:'live',handlers:{},
         addEventListener(k,f){this.handlers[k]=f;}, stop(){this.readyState='ended';}, getSettings(){return settings;},
         async applyConstraints(constraints){this.limitsApplied=true; this.constraints=constraints;}});
-    const rawAudio = () => ({readyState:'live',stop(){this.readyState='ended';}});
+    const rawAudio = () => ({kind:'audio',clone:()=>rawAudio(),addEventListener(){},readyState:'live',stop(){this.readyState='ended';}});
     const stream = raw => ({getVideoTracks:()=>[raw],getTracks:()=>[raw]});
     const entryStream = (audio=true,video=true) => {
         const a=audio?Object.assign(rawAudio(),{label:'Fixture microphone'}):null;
@@ -120,7 +120,15 @@ function fixture(staff, autoSlot = 0, options = {}) {
         deviceTracks.push(...[a,v].filter(Boolean));
         return {getAudioTracks:()=>a?[a]:[],getVideoTracks:()=>v?[v]:[],getTracks:()=>[a,v].filter(Boolean)};
     };
-    class MediaStream { constructor(tracks){ this.tracks=tracks; } getVideoTracks(){ return this.tracks; } }
+    class MediaStream { constructor(tracks){ this.tracks=tracks; } getTracks(){return this.tracks;} getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio');} getVideoTracks(){ return this.tracks.filter(t=>t.kind!=='audio'); } }
+    class AudioContext {
+        async resume(){} async close(){}
+        createMediaStreamDestination(){return {stream:new MediaStream([rawAudio()])};}
+        createMediaStreamSource(stream){
+            const input=stream.getAudioTracks()[0];
+            return {connect:()=>options.mix.add(input),disconnect:()=>options.mix.delete(input)};
+        }
+    }
     function createElement(tag) {
         const node=new Element(tag);
         if (tag==='canvas') {
@@ -143,7 +151,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
         }
         return node;
     }
-    const lk={Room,LocalAudioTrack:class { constructor(raw) { this.mediaStreamTrack=raw; } stop(){this.stopped=true;this.mediaStreamTrack.stop();} },LocalVideoTrack:class { constructor(raw) { const track=fixtureVideo(); track.mediaStreamTrack=raw;
+    const lk={Room,LocalAudioTrack:class { async mute(){this.isMuted=true;} async unmute(){this.isMuted=false;} constructor(raw) { this.mediaStreamTrack=raw; } stop(){this.stopped=true;this.mediaStreamTrack.stop();} },LocalVideoTrack:class { constructor(raw) { const track=fixtureVideo(); track.mediaStreamTrack=raw;
         track.stop=()=>{ track.stopped=true; raw.stop(); }; return track; } },
         ConnectionState:{Connected:'connected',SignalReconnecting:'signalReconnecting',Reconnecting:'reconnecting'},Track:{Kind:{Audio:'audio',Video:'video'},Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'screen_share',ScreenShareAudio:'screen_share_audio'}},
         DataPacket_Kind:{LOSSY:1,RELIABLE:0},DisconnectReason:{1:'CLIENT_INITIATED',2:'DUPLICATE_IDENTITY',4:'PARTICIPANT_REMOVED'},
@@ -155,7 +163,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
         lastRoom.emit('ParticipantPermissionsChanged',old,p);
     }
     vm.runInNewContext(classroomScript, {
-        window:{isSecureContext:true,LivekitClient:lk,MediaStream,addEventListener(k,f){windowEvents[k]=f;},confirm:()=>true,
+        window:{isSecureContext:true,LivekitClient:lk,MediaStream,AudioContext:options.mix?AudioContext:undefined,addEventListener(k,f){windowEvents[k]=f;},confirm:()=>true,
             navigator:{connection:options.network,get onLine(){return !srv.offline;},mediaDevices:options.mediaDevices===false?undefined:{async getUserMedia(opts) {
                 if (opts.video && typeof opts.video==='object') {
                     cameraAttempts++; cameraCaptures.push(opts);
@@ -171,7 +179,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
                     fail('combinedDevice');
                     return entryStream(true,true);
                 }
-                if (opts.audio===true && opts.video===false) { fail('microphone'); return entryStream(true,false); }
+                if (opts.audio && opts.video===false) { fail('microphone'); return entryStream(true,false); }
                 if (opts.audio===false && opts.video===true) { fail('camera'); return entryStream(false,true); }
                 throw new Error('unexpected getUserMedia constraints');
             },async getDisplayMedia(opts) {

@@ -775,6 +775,7 @@
     }
     function stopScreen(link) {
         link.screenAttempt++;
+        removeInput(link,'sound');
         link.pendingScreenSound?.stop();
         link.pendingScreenSound = null;
         const sound = link.screenSound;
@@ -866,6 +867,7 @@
         const selected = state.screen;
         const local = active?.room.localParticipant;
         const mine = live && itsScreen(active);
+        if (active?.mix?.inputs.sound && !mayShareSound(local)) removeInput(active,'sound');
         if (active?.screenProfile && (!mine || !state.screenEnabled || !mayScreen(local))) stopScreen(active);
         let person, pub, display = null;
         if (live && selected && !document.hidden) {
@@ -1095,7 +1097,7 @@
         }
         const local = active?.room.localParticipant;
         el('microphone').disabled = !live || busy || !maySpeak(local);
-        const micOn = live && !!local?.isMicrophoneEnabled;
+        const micOn = live && (active.mix ? !!active.mix.inputs.mic : !!local?.isMicrophoneEnabled);
         const micAction = micOn ? 'خاموش‌کردن میکروفون' : 'روشن‌کردن میکروفون';
         el('microphone').setAttribute('aria-pressed', String(micOn));
         el('microphone').setAttribute('aria-label', micAction);
@@ -1130,6 +1132,140 @@
         renderCameras();
     }
 
+    // The deployed recorder consumes the microphone Opus source. Mix only the
+    // presenter's own inputs (never remote playback), once, before publication.
+    const mixerSupported = () => staff && portalRoom() && !!window.AudioContext && !!lk?.LocalAudioTrack;
+    function mixer(link) {
+        if (link.mix) return link.mix;
+        const context = new window.AudioContext();
+        const output = context.createMediaStreamDestination();
+        const bus = {context,output, inputs:{}, track:new lk.LocalAudioTrack(output.stream.getAudioTracks()[0])};
+        link.mix = bus;
+        return bus;
+    }
+    function removeInput(link,key) {
+        const bus=link.mix, input=bus?.inputs[key];
+        if (!input) return;
+        delete bus.inputs[key];
+        input.node.disconnect(); input.raw.stop();
+        if (!Object.keys(bus.inputs).length) bus.track.mute().catch(()=>{});
+    }
+    function disposeMix(link) {
+        const bus=link?.mix;
+        if (!bus) return;
+        for (const key of Object.keys(bus.inputs)) removeInput(link,key);
+        link.mix=null;
+        bus.track.stop();
+        link.room.localParticipant.unpublishTrack(bus.track,true).catch(()=>{});
+        bus.context.close().catch(()=>{});
+    }
+    async function addInput(link,key,raw) {
+        const person=link.room.localParticipant;
+        const allowed=()=>active===link && hasAccess() && maySpeak(person) && (key==='mic' || (link.screenTrack && mayShareSound(person)));
+        if (!raw) return;
+        if (!allowed() || raw.readyState!=='live') { raw.stop(); return; }
+        const bus=mixer(link);
+        try {
+            await bus.context.resume();
+            if (!allowed() || link.mix!==bus) { raw.stop(); return; }
+            const node=bus.context.createMediaStreamSource(new window.MediaStream([raw]));
+            removeInput(link,key);
+            bus.inputs[key]={node,raw};
+            raw.enabled=true;
+            node.connect(bus.output);
+            raw.addEventListener('ended',()=>{
+                if (bus.inputs[key]?.raw===raw) { removeInput(link,key); render(); }
+            },{once:true});
+            if (person.getTrackPublication(micSource)?.track!==bus.track) {
+                bus.publishing ??= person.publishTrack(bus.track,{source:micSource,audioPreset:{maxBitrate:32000},dtx:false})
+                    .finally(()=>{bus.publishing=null;});
+                await bus.publishing;
+            }
+            if (!allowed() || link.mix!==bus) {
+                if (bus.inputs[key]?.raw===raw) removeInput(link,key);
+                if (link.mix!==bus) await person.unpublishTrack(bus.track,true).catch(()=>{});
+                return;
+            }
+            if (bus.track.isMuted && Object.keys(bus.inputs).length) await bus.track.unmute();
+        } catch (error) {
+            if (bus.inputs[key]?.raw===raw) removeInput(link,key);
+            raw.stop(); throw error;
+        }
+    }
+
+    // Ephemeral, disabled clones only. Never ask for a new display capture from a
+    // timer. An explicit exit, a different lesson/generation or browser stop wins.
+    let savedMedia=null;
+    function cancelRestore(...keys) {
+        if (!savedMedia) return;
+        for (const key of keys) {
+            savedMedia.tracks[key]?.stop();
+            delete savedMedia.tracks[key];
+        }
+    }
+    function forgetMedia() {
+        if (!savedMedia) return;
+        clearTimeout(savedMedia.timer);
+        for (const raw of Object.values(savedMedia.tracks)) raw.stop();
+        savedMedia=null;
+    }
+    function rememberMedia(link) {
+        if (!staff || !portalRoom() || !link?.admittedSid || !wanted || stopped || permanent || link!==active) return;
+        const person=link.room.localParticipant;
+        const tracks={camera:link.cameraTrack && link.cameraCapture?.raw, screen:link.screenTrack?.mediaStreamTrack,
+            sound:link.mix?.inputs.sound?.raw || link.screenSound?.mediaStreamTrack, mic:link.mix?.inputs.mic?.raw};
+        for (const [key,raw] of Object.entries(tracks)) {
+            if (!raw?.clone || raw.readyState!=='live' || savedMedia?.tracks[key]) continue;
+            let copy;
+            try { copy=raw.clone(); copy.enabled=false; } catch (_) { continue; }
+            savedMedia ??= {lesson:link.lesson,epoch:link.epoch,identity:person.identity,tracks:{},timer:setTimeout(forgetMedia,60000)};
+            savedMedia.tracks[key]=copy;
+        }
+        if (savedMedia) {
+            removeInput(link,'mic'); removeInput(link,'sound');
+            stopCamera(link); stopScreen(link);
+        }
+    }
+    async function resumeMedia(link) {
+        const saved=savedMedia;
+        if (!saved || !hasAccess() || active!==link || saved.running) return;
+        const local=link.room.localParticipant;
+        if (saved.lesson!==link.lesson || saved.epoch!==link.epoch || saved.identity!==local.identity) { forgetMedia(); return; }
+        const current=()=>savedMedia===saved && active===link && hasAccess() && wanted;
+        const take=key=>{const raw=saved.tracks[key];delete saved.tracks[key];return raw;};
+        saved.running=true;
+        try {
+            if (saved.tracks.mic && mixerSupported() && maySpeak(local) && !link.mix?.inputs.mic) {
+                await addInput(link,'mic',take('mic')).catch(()=>note('صدای میکروفون بازیابی نشد.'));
+            }
+            if (!current()) return;
+            if (saved.tracks.camera && !link.cameraBusy && !link.cameraTrack && state.cameraCodec && state.quality?.camera && mayCamera(local)) {
+                await toggleCamera(take('camera'));
+            }
+            if (!current()) return;
+            if (saved.tracks.screen && saved.tracks.screen.readyState==='ended') {
+                forgetMedia(); note('مرورگر اشتراک را پایان داد؛ صفحه را دوباره انتخاب کنید.'); return;
+            }
+            if (saved.tracks.screen && state.screenEnabled && !link.screenBusy && !link.screenTrack && state.quality?.screen) {
+                if (staff && !state.screen && !saved.requested) {
+                    saved.requested=true;
+                    const result=await api('screen-access',{...scope(link),enabled:true});
+                    if (!current()) return;
+                    state={...state,screen:result.screen};
+                    refresh();
+                }
+                if (state.screen && !itsScreen(link)) { forgetMedia(); return; }
+                if (itsScreen(link) && mayScreen(local) && !busy) {
+                    if (!mayShareSound(local)) cancelRestore("sound");
+                    await toggleScreen({video:take('screen'),audio:take('sound')});
+                }
+            }
+            if (!saved.tracks.screen && saved.tracks.sound) take('sound').stop();
+            if (current() && !Object.keys(saved.tracks).length) forgetMedia();
+        } catch (_) { if (current()) { saved.requested=false; note('در انتظار بازیابی مجوز ارائه…'); } }
+        finally { saved.running=false; if (active===link) render(); }
+    }
+
     function clearActivity() {
         if (admitted || chatCursor || board.position().board) {
             el('chat-log').replaceChildren();
@@ -1149,8 +1285,10 @@
         delete state.quality; delete state.qualityRev;
     }
     function suspendActivity() {
+        rememberMedia(active);
+        if (active?.mix) { removeInput(active,'mic'); removeInput(active,'sound'); }
         const person = active?.room.localParticipant;
-        if (person?.isMicrophoneEnabled) person.setMicrophoneEnabled(false).catch(() => {});
+        if (!active?.mix && person?.isMicrophoneEnabled) person.setMicrophoneEnabled(false).catch(() => {});
         clearActivity();
     }
     function release(link = active, warn = false) {
@@ -1160,7 +1298,7 @@
         clearTimeout(link.headTimer);
         clearTimeout(link.reconnectTimer);
         link.headQueued = null;
-        stopCamera(link); stopScreen(link);
+        stopCamera(link); stopScreen(link); disposeMix(link);
         clearActivity();
         flow++;
         el('audio-tracks').replaceChildren();
@@ -1291,6 +1429,7 @@
         attempts = retryAt = 0; dormant = false; entryIssue = null;
     }
     function stopEntry(issue) {
+        forgetMedia();
         wanted = false; autoStart = false; optedIntoTest = false; opening = null; dormant = false; retryAt = 0;
         if (issue) entryIssue = issue;
     }
@@ -1359,7 +1498,11 @@
             for (const event of [lk.RoomEvent.ParticipantConnected,lk.RoomEvent.ParticipantDisconnected,lk.RoomEvent.LocalTrackPublished,
                 lk.RoomEvent.LocalTrackUnpublished,lk.RoomEvent.TrackPublished,lk.RoomEvent.TrackUnpublished,lk.RoomEvent.TrackMuted,lk.RoomEvent.TrackUnmuted,
                 lk.RoomEvent.AudioPlaybackStatusChanged,lk.RoomEvent.ConnectionStateChanged]) {
-                room.on(event, () => { if (active === link) render(); });
+                room.on(event, () => {
+                    if (active !== link) return;
+                    if (event===lk.RoomEvent.ConnectionStateChanged && room.state===lk.ConnectionState.Reconnecting) rememberMedia(link);
+                    render();
+                });
             }
             if (lk.RoomEvent.DataReceived && lk.DataPacket_Kind?.LOSSY !== undefined) {
                 room.on(lk.RoomEvent.DataReceived, (payload, person, kind, topic) => {
@@ -1388,7 +1531,8 @@
             room.on(lk.RoomEvent.ParticipantPermissionsChanged, (_before, person) => {
                 if (active !== link) return;
                 if (person === room.localParticipant) {
-                    if (!maySpeak(person) && person.isMicrophoneEnabled) person.setMicrophoneEnabled(false).catch(() => {});
+                    if (!maySpeak(person) && link.mix) disposeMix(link);
+                    else if (!maySpeak(person) && person.isMicrophoneEnabled) person.setMicrophoneEnabled(false).catch(() => {});
                     if (!mayCamera(person)) stopCamera(link);
                     if (!mayScreen(person)) stopScreen(link);
                 } else if (person?.permissions?.canPublishData !== true) forgetBoardHead(link,person);
@@ -1446,6 +1590,7 @@
                 else if (['PARTICIPANT_REMOVED','USER_REJECTED'].includes(code)) {
                     stopEntry(failure('RTC-REFUSED','سرور رسانه ادامهٔ ورود را نپذیرفت. با مسئول مدرسه بررسی کن.',false));
                 } else if (!['ROOM_DELETED','CLIENT_INITIATED'].includes(code)) retryEntry(disconnectedFailure());
+                rememberMedia(link);
                 release(link, true); refresh();
             });
             await Promise.race([
@@ -1548,6 +1693,7 @@
             statusLostAt = null;
             statusFailures = statusRetryAt = 0;
             siteIssue = null;
+            if (savedMedia && (result.lesson!==savedMedia.lesson || result.epoch!==savedMedia.epoch || result.phase!=='live')) forgetMedia();
             const prior = state;
             if (result.admitted && result.epoch === prior.epoch && result.lesson === prior.lesson) {
                 if (result.profilesRev && result.profilesRev === prior.profilesRev) result.profiles ??= prior.profiles;
@@ -1581,6 +1727,7 @@
                 active.unconfirmedSince = null;
                 opening = null; resetEntry();
                 admitted = true; seconds = result.seconds || {};
+                if (savedMedia) resumeMedia(active);
                 render();
                 if (result.pulseOnly) {
                     // Admission was checked normally. Resume the heavier board and chat on the next read.
@@ -1727,6 +1874,15 @@
         const link = active;
         const local = link?.room.localParticipant;
         if (!hasAccess() || !maySpeak(local)) return;
+        cancelRestore('mic');
+        if (mixerSupported()) {
+            if (link.mix?.inputs.mic) { removeInput(link,'mic'); return; }
+            const bus=mixer(link);
+            bus.context.resume().catch(()=>{});
+            const stream=await window.navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+            await addInput(link,'mic',stream.getAudioTracks()[0]);
+            return;
+        }
         const enabling = !local.isMicrophoneEnabled;
         try {
             await local.setMicrophoneEnabled(enabling);
@@ -1819,10 +1975,11 @@
             draw();
             return output;
         };
-        return {prepare,stop};
+        return {prepare,stop,raw};
     }
 
-    el('camera').addEventListener('click', async () => {
+    el('camera').addEventListener('click', () => { cancelRestore('camera'); return toggleCamera(); });
+    async function toggleCamera(restored) {
         const link = active, codec = state.cameraCodec, cameraVideo = state.quality?.camera;
         const local = link?.room.localParticipant;
         if (!hasAccess() || !codec || !cameraVideo || !canCaptureCamera || !mayCamera(local) || link.cameraBusy) return;
@@ -1842,7 +1999,8 @@
                 aspectRatio:{ideal:1}, frameRate:{ideal:frameRate,max:frameRate}};
             const openCamera = () => window.navigator.mediaDevices.getUserMedia({video,audio:false});
             let stream;
-            try { stream = await openCamera(); }
+            if (restored) restored.enabled=true;
+            try { stream = restored ? new window.MediaStream([restored]) : await openCamera(); }
             catch (error) {
                 if (error?.name !== 'OverconstrainedError' || !valid()) throw error;
                 // Devices with a higher minimum native mode still send only the configured square.
@@ -1912,7 +2070,7 @@
             link.cameraBusy = false;
             if (link === active) render();
         }
-    });
+    }
     screenVideo?.addEventListener('loadeddata', renderArchiveControls);
     screenVideo?.addEventListener('emptied', renderArchiveControls);
     recordBoard?.addEventListener('click', () => setArchiveSource('board'));
@@ -1925,7 +2083,8 @@
             if (event.key === 'Escape') screenWarning.hidden = true;
         });
     }
-    screenToggle?.addEventListener('click', async () => {
+    screenToggle?.addEventListener('click', () => { cancelRestore('screen','sound'); return toggleScreen(); });
+    async function toggleScreen(restored) {
         const link = active, shareVideo = state.quality?.screen;
         if (!hasAccess() || state.mediaMode === 'audio' || !state.screenEnabled || link.screenBusy || busy) return;
         if (state.screen && !itsScreen(link)) return;
@@ -1961,7 +2120,9 @@
             const audio = mayShareSound(person) && !!lk.Track.Source.ScreenShareAudio;
             const {width,height,frameRate} = shareVideo;
             const limits = {width:{max:width},height:{max:height},frameRate:{ideal:frameRate,max:frameRate}};
-            const stream = await window.navigator.mediaDevices.getDisplayMedia({video:limits,audio,systemAudio:audio ? 'include' : 'exclude',
+            if (audio && mixerSupported()) mixer(link).context.resume().catch(()=>{});
+            if (restored) restored.video.enabled=true;
+            const stream = restored ? new window.MediaStream([restored.video,restored.audio].filter(Boolean)) : await window.navigator.mediaDevices.getDisplayMedia({video:limits,audio,systemAudio:audio ? 'include' : 'exclude',
                 selfBrowserSurface:'exclude',surfaceSwitching:'exclude'});
             [raw] = stream.getVideoTracks();
             sound = audio ? stream.getAudioTracks?.()[0] : null;
@@ -1986,7 +2147,11 @@
             link.screenTrack = track;
             await person.publishTrack(track,{source:screenSource,videoCodec:'vp8',simulcast:false,backupCodec:false,
                 screenShareEncoding:{maxBitrate:shareVideo.bitrate,maxFramerate:frameRate},degradationPreference:'maintain-resolution'});
-            if (current() && sound && mayShareSound(person)) {
+            if (current() && sound && mayShareSound(person) && mixerSupported() && maySpeak(person)) {
+                link.pendingScreenSound=null;
+                await addInput(link,'sound',sound).catch(()=>note('صدای اشتراک منتشر نشد؛ اجازهٔ صدا را بررسی کنید.'));
+            } else if (current() && sound && mayShareSound(person)) {
+                sound.enabled=true;
                 const voice = new lk.LocalAudioTrack(sound);
                 link.pendingScreenSound = null;
                 link.screenSound = voice;
@@ -2016,12 +2181,12 @@
             }
         } finally {
             if (link.pendingScreenSound === sound) link.pendingScreenSound = null;
-            if (sound && link.screenSound?.mediaStreamTrack !== sound) sound.stop();
+            if (sound && link.screenSound?.mediaStreamTrack !== sound && link.mix?.inputs.sound?.raw !== sound) sound.stop();
             if (!link.screenTrack && link.screenAttempt === attempt) link.screenProfile = null;
             link.screenBusy = false;
             if (link === active) { refresh(); render(); }
         }
-    });
+    }
     const playAudio = () => run(async () => {
         if (!hasAccess()) return;
         try { await active.room.startAudio(); }
@@ -2041,7 +2206,7 @@
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         // The single exit goes back to the school panel without ending the lesson for everyone.
         wanted = false; stopped = true; flow++; entryDeviceCheck++; clearTimeout(pollTimer);
-        release(active,true);
+        forgetMedia(); release(active,true);
     });
     if (staff) {
         el('slot').addEventListener('change', () => { autoStart = false; render(); });
@@ -2120,7 +2285,7 @@
                 let reply;
                 try { reply = await api('close',{lesson,...choice}); }
                 catch (error) { ({wanted,optedIntoTest,opening} = prior); refresh(); throw error; }
-                release(active,true);
+                forgetMedia(); release(active,true);
                 state = {phase:'idle', ready:null};
                 syncSlots();
                 const base = test ? 'اتاق آزمایشی بسته شد؛ گزارشی ثبت نشد.' : 'زنگ پایان یافت.';
@@ -2154,7 +2319,7 @@
     });
     window.addEventListener('pagehide', () => {
         stopped = true; flow++; entryDeviceCheck++; clearTimeout(pollTimer);
-        release(active,true);
+        forgetMedia(); release(active,true);
     });
     window.addEventListener('pageshow', event => {
         if (event.persisted) { stopped = false; if (!staff) checkEntryDevices(); refresh(); }
