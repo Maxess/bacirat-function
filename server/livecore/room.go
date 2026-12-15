@@ -1,0 +1,327 @@
+// Package livecore owns volatile class state. The admission and media adapters
+// are trusted callers; no exported type here is a browser wire format.
+package livecore
+
+import (
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	MaxPeople  = 60
+	MaxChat    = 120
+	MaxStrokes = 1600
+	MaxPoints  = 96
+)
+
+var (
+	ErrClosed  = errors.New("room closed")
+	ErrDenied  = errors.New("not authorized")
+	ErrInvalid = errors.New("invalid command")
+	ErrFull    = errors.New("capacity reached")
+	ErrSlow    = errors.New("consumer needs a fresh snapshot")
+)
+
+type Rights uint8
+
+const (
+	Mic Rights = 1 << iota
+	Camera
+	Screen
+	Write
+	all = Mic | Camera | Screen | Write
+)
+
+type Key struct{ Lesson, Epoch string }
+
+// Admission must originate from a verified portal grant matched to an ACTIVE SFU SID.
+type Admission struct {
+	Room      Key
+	User, SID string
+	Staff     bool
+	Until     time.Time
+}
+type Member struct {
+	User, SID string
+	Staff     bool
+	Rights    Rights
+	Joined    time.Time
+}
+type Point struct{ X, Y uint16 }
+type Stroke struct {
+	User   string
+	Points []Point
+}
+type Message struct{ User, Text string }
+type Snapshot struct {
+	Room   Key
+	Seq    uint64
+	People []Member
+	Chat   []Message
+	Board  []Stroke
+}
+type Kind uint8
+
+const (
+	Joined Kind = iota + 1
+	Left
+	Granted
+	Posted
+	Drawn
+	Cleared
+	Ended
+)
+
+type Event struct {
+	Seq    uint64
+	Kind   Kind
+	Member Member
+	Text   string
+	Points []Point
+	At     time.Time
+}
+
+// Session is an opaque capability, bound to one admission, not just a user ID.
+type Session struct {
+	room   *Room
+	events chan Event
+	member Member
+	until  time.Time
+	reason error
+}
+
+func (s *Session) Events() <-chan Event { return s.events }
+
+// Reason is valid only once Events has closed and drained.
+func (s *Session) Reason() error { return s.reason }
+
+type Room struct {
+	key      Key
+	deadline time.Time
+	inbox    chan func(*state)
+	done     chan struct{}
+}
+type state struct {
+	r      *Room
+	people map[string]*Session
+	seq    uint64
+	chat   []Message
+	board  []Stroke
+	now    time.Time
+	ended  bool
+}
+
+func New(key Key, deadline time.Time) (*Room, error) {
+	if !valid(key.Lesson) || !valid(key.Epoch) || !deadline.After(time.Now()) {
+		return nil, ErrInvalid
+	}
+	r := &Room{key, deadline, make(chan func(*state)), make(chan struct{})}
+	go r.run()
+	return r, nil
+}
+func valid(s string) bool {
+	return len(s) > 0 && len(s) <= 128 && utf8.ValidString(s) && strings.TrimSpace(s) == s
+}
+func (r *Room) Done() <-chan struct{} { return r.done }
+
+// One timer per room, armed only for an actual expiry. No heartbeat goroutine.
+func (r *Room) run() {
+	defer close(r.done)
+	st := &state{r: r, people: make(map[string]*Session)}
+	timer := time.NewTimer(time.Until(r.deadline))
+	defer timer.Stop()
+	for !st.ended {
+		var op func(*state)
+		select {
+		case op = <-r.inbox:
+		case <-timer.C:
+		}
+		st.now = time.Now()
+		if !st.now.Before(r.deadline) {
+			st.end()
+		} else {
+			for _, s := range st.people {
+				if !st.now.Before(s.until) {
+					st.remove(s, ErrDenied)
+					st.emit(Event{Kind: Left, Member: s.member})
+				}
+			}
+		}
+		if op != nil {
+			op(st)
+		}
+		next := r.deadline
+		for _, s := range st.people {
+			if s.until.Before(next) {
+				next = s.until
+			}
+		}
+		timer.Reset(time.Until(next))
+	}
+}
+func (r *Room) do(fn func(*state) error) error {
+	reply := make(chan error, 1)
+	select {
+	case <-r.done:
+		return ErrClosed
+	case r.inbox <- func(st *state) {
+		if st.ended {
+			reply <- ErrClosed
+		} else {
+			reply <- fn(st)
+		}
+	}:
+	}
+	return <-reply
+}
+func (st *state) remove(s *Session, why error) {
+	delete(st.people, s.member.User)
+	s.reason = why
+	close(s.events)
+}
+func (st *state) emit(e Event) {
+	// Disconnect backlogged consumers rather than blocking the entire classroom.
+	pending := []Event{e}
+	for len(pending) > 0 {
+		e = pending[0]
+		pending = pending[1:]
+		st.seq++
+		e.Seq = st.seq
+		e.At = st.now
+		for _, s := range st.people {
+			out := e
+			out.Points = append([]Point(nil), e.Points...)
+			select {
+			case s.events <- out:
+			default:
+				st.remove(s, ErrSlow)
+				pending = append(pending, Event{Kind: Left, Member: s.member})
+			}
+		}
+	}
+}
+func (st *state) end() {
+	st.ended = true
+	st.emit(Event{Kind: Ended})
+	for _, s := range st.people {
+		st.remove(s, ErrClosed)
+	}
+}
+
+// Stop is for the trusted host's shutdown path, not a user command.
+func (r *Room) Stop() { _ = r.do(func(st *state) error { st.end(); return nil }); <-r.done }
+func (r *Room) Join(a Admission) (s *Session, snap Snapshot, err error) {
+	err = r.do(func(st *state) error {
+		if a.Room != r.key || !a.Until.After(st.now) {
+			return ErrDenied
+		}
+		if !valid(a.User) || !valid(a.SID) {
+			return ErrInvalid
+		}
+		if len(st.people) >= MaxPeople && st.people[a.User] == nil {
+			return ErrFull
+		}
+		for _, p := range st.people {
+			if p.member.SID == a.SID {
+				return ErrInvalid
+			}
+		}
+		if old := st.people[a.User]; old != nil {
+			st.remove(old, ErrDenied)
+			st.emit(Event{Kind: Left, Member: old.member})
+		}
+		s = &Session{room: r, events: make(chan Event, 64), member: Member{User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
+		if a.Staff {
+			s.member.Rights = all
+		}
+		st.emit(Event{Kind: Joined, Member: s.member})
+		st.people[a.User] = s
+		snap = Snapshot{Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		for _, p := range st.people {
+			snap.People = append(snap.People, p.member)
+		}
+		for _, line := range st.board {
+			snap.Board = append(snap.Board, Stroke{line.User, append([]Point(nil), line.Points...)})
+		}
+		return nil
+	})
+	return
+}
+func (s *Session) apply(fn func(*state) error) error {
+	return s.room.do(func(st *state) error {
+		if st.people[s.member.User] != s {
+			return ErrDenied
+		}
+		return fn(st)
+	})
+}
+func (s *Session) Leave() error {
+	return s.apply(func(st *state) error { st.remove(s, nil); st.emit(Event{Kind: Left, Member: s.member}); return nil })
+}
+func (s *Session) Grant(user, sid string, rights Rights) error {
+	return s.apply(func(st *state) error {
+		p := st.people[user]
+		if !s.member.Staff || p == nil || p.member.SID != sid || p.member.Staff || rights & ^all != 0 {
+			return ErrDenied
+		}
+		if p.member.Rights == rights {
+			return nil
+		}
+		p.member.Rights = rights
+		st.emit(Event{Kind: Granted, Member: p.member})
+		return nil
+	})
+}
+func (s *Session) Post(text string) error {
+	if len(text) > 2048 || !utf8.ValidString(text) || strings.TrimSpace(text) == "" {
+		return ErrInvalid
+	}
+	return s.apply(func(st *state) error {
+		if len(st.chat) == MaxChat {
+			st.chat = st.chat[1:]
+		}
+		st.chat = append(st.chat, Message{s.member.User, text})
+		st.emit(Event{Kind: Posted, Member: s.member, Text: text})
+		return nil
+	})
+}
+func (s *Session) Draw(points []Point) error {
+	if len(points) == 0 || len(points) > MaxPoints {
+		return ErrInvalid
+	}
+	return s.apply(func(st *state) error {
+		if s.member.Rights&Write == 0 {
+			return ErrDenied
+		}
+		if len(st.board) >= MaxStrokes {
+			return ErrFull
+		}
+		line := Stroke{s.member.User, append([]Point(nil), points...)}
+		st.board = append(st.board, line)
+		st.emit(Event{Kind: Drawn, Member: s.member, Points: line.Points})
+		return nil
+	})
+}
+func (s *Session) Clear() error {
+	return s.apply(func(st *state) error {
+		if !s.member.Staff {
+			return ErrDenied
+		}
+		if len(st.board) > 0 {
+			st.board = nil
+			st.emit(Event{Kind: Cleared, Member: s.member})
+		}
+		return nil
+	})
+}
+func (s *Session) End() error {
+	return s.apply(func(st *state) error {
+		if !s.member.Staff {
+			return ErrDenied
+		}
+		st.end()
+		return nil
+	})
+}
