@@ -50,10 +50,15 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.evaluate(()=>[...document.querySelectorAll('.board-toolbar button')].find(b=>b.textContent==='بازگشت قلم').click());
         await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
         console.log('PASS real pointer stroke and remote undo');
-        await a.evaluate(()=>document.querySelector('#people button').click());
+        await a.click('#toggle-access');
+        await a.waitForSelector('#all-mic-give',{visible:true,timeout:3000});
+        await a.click('#all-mic-give');
         await b.waitForFunction(()=>!document.querySelector('#microphone').disabled);
         await a.evaluate(()=>document.querySelector('#microphone').click());
         await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
+        a.once('dialog',d=>d.accept());
+        await a.evaluate(()=>document.querySelector('#record-start').click());
+        await a.waitForFunction(()=>document.querySelector('#record-start').textContent.includes('توقف'),{timeout:3000});
         await a.evaluate(()=>document.querySelector('#camera').click());
         await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});
         await b.evaluate(()=>document.querySelector('#audio-only').click());
@@ -61,9 +66,10 @@ module.exports=async function test(browser,origin,ticket,fixture){
         assert.deepEqual(requests,['pion-ticket','pion-open','pion-ticket']);assert.deepEqual(errors,[]);
         await new Promise(ok=>setTimeout(ok,1200));
         a.once('dialog',d=>d.accept());
-        await a.evaluate(()=>document.querySelector('.board-toolbar button:last-child').click());
+        await a.evaluate(()=>document.querySelector('#close').click());
         await b.waitForFunction(()=>document.querySelector('#notice').textContent.includes('پایان'),{timeout:5000});
         for(const p of [a,b]){await p.waitForSelector("#class-ended[open] a",{visible:true});await p.keyboard.press("Escape");assert.ok(await p.$("#class-ended[open] svg"));}
+        await a.waitForSelector('#class-ended a[download]',{timeout:5000});
         const summary=await ticket('teacher','report');
         assert.ok(summary.Active>=1&&summary.Seconds['student-1']>=1&&summary.First['student-1']>0);
         console.log('PASS portal close and Go attendance summary');
