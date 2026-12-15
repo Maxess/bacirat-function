@@ -21,17 +21,48 @@ function cl_bridge_exchange(ClassroomStore $s,array $cfg,string $body,string $ma
     });
     if ($req['action']==='snapshot') {
         if (empty($cfg['bridge_sync'])) throw new ClassroomError(403,'');
-        $result = exportSchool($s->db,$cfg['bridge_mapping'],$cfg['bell_hours'] ?? []);
+        // Baci e0f3f686: never trust stale administrator-defined column aliases.
+        $mapping=[];
         foreach (['students','teachers','admins'] as $table) {
+            $mapping[$table]=['login_name'=>$table==='admins'?'username':'national_id','login_hash'=>'password'];
+        }
+        $result = exportSchool($s->db,$mapping,$cfg['bell_hours'] ?? []);
+        $year=cl_current_year($s->db);
+        $result['subjects']=$s->db->query('SELECT id,name,code,grade_level FROM subjects ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+        $locked=0;
+        $hasRoot=false;
+        foreach (array_keys($mapping) as $table) {
+            $users=[];
             foreach ($result[$table] as $row) {
-                if (!password_get_info((string)$row['login_hash'])['algo']) throw new ClassroomError(422,'');
+                $student=$table==='students';
+                if ($student ? ($row['status']!=='active' || cl_year($row['academic_year'])!==$year) : (int)$row['status']!==1) continue;
+                $login=trim((string)$row['login_name']);
+                if ($table!=='admins') $login=baciDigits($login);
+                if ($login==='') throw new ClassroomError(422,'');
+                $row['login_name']=$login;
+                if (isset($users[$login])) {
+                    if (!$student) throw new ClassroomError(422,'');
+                    if ((int)$users[$login]['id'] >= (int)$row['id']) continue;
+                }
+                $users[$login]=$row;
+            }
+            $result[$table]=[];
+            foreach ($users as $row) {
+                if (!password_get_info((string)$row['login_hash'])['algo']) {
+                    // Keep roster membership without transferring plaintext or using IDs as passwords.
+                    $disabledHash ??= password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT);
+                    $row['login_hash']=$disabledHash;
+                    $locked++;
+                } elseif ($table==='admins' && $row['role']==='super_admin') $hasRoot=true;
+                $result[$table][]=$row;
             }
         }
+        if (!$hasRoot) throw new ClassroomError(422,'');
         $result['books']=[];
         foreach (['textbook-map','textbook-grades',...array_map(fn($r)=>'textbook:'.$r['year_name'],$result['academic_years'])] as $bucket) {
             $result['books'][$bucket]=iterator_to_array($s->scan($bucket));
         }
-        $s->put('bridge','last-snapshot',['at'=>$now]);
+        $s->put('bridge','last-snapshot',['at'=>$now,'locked'=>$locked]);
     } elseif ($req['action']==='attendance') {
         $lesson = $req['data'];
         $id = $lesson['id'] ?? '';

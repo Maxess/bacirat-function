@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-    const MPM_VERSION = '0.1.58';
+    const MPM_VERSION = '0.1.59';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -65,6 +65,7 @@ const MPM_CATALOG = [
         '0.4.41' => '4f7b4662aac13f0247d558d9034da72b8a565eaba93766c8ade949b8e2f18bda',
         '0.4.42' => 'ce15cd964521244a3bf174bf6193f0af45392cbd4f779dc501b58e04889e8396',
         '0.4.43' => '598157b0d677b762ddb39077c4f05668cf1ade182b8890db83d85151560d3cc8',
+        '0.5.1' => '9997955439cb4fc13033b5de931b88ae5da5d3a1372aacf3b1b95d11dcfbc61d',
         '0.5.0' => 'a94501b9c60e594651a8059a40b94f1ce1c490c40f1fd2687fa919cdbdf853ef',
         '0.4.44' => 'd672f6a1c20a2659136364a7490a46bf8e96320d988f5f517f42585893d4a38f',
     ],
@@ -1536,14 +1537,11 @@ function mpm_bridge_values(PDO $db, array $values, array $post, string $origin):
     }
     $values['bridge_mapping']=[];
     foreach (MPM_BRIDGE_TABLES as $table=>$label) {
-        foreach (['login_name','login_hash'] as $key) {
-            $column=trim($post['mapping'][$table][$key] ?? '');
-            if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/D',$column)) throw new MpmNotice('نام ستون ورود نامعتبر است.');
-            $values['bridge_mapping'][$table][$key]=$column;
-            if ($values['bridge_sync']) {
-                try { $db->query("SELECT `$column` FROM `$table` LIMIT 0"); }
-                catch (PDOException $e) { throw new MpmNotice('ستون '.$column.' در جدول '.$label.' یافت نشد.'); }
-            }
+        $login = $table === 'admins' ? 'username' : 'national_id';
+        $values['bridge_mapping'][$table]=['login_name'=>$login,'login_hash'=>'password'];
+        if ($values['bridge_sync']) {
+            try { $db->query("SELECT `$login`, `password` FROM `$table` LIMIT 0"); }
+            catch (PDOException $e) { throw new MpmNotice("ستون‌های $login و password جدول $table را برای $label بررسی کنید."); }
         }
     }
     if (empty($values['bridge_key']) || ($post['rotate'] ?? '')==='yes') $values['bridge_key']=bin2hex(random_bytes(32));
@@ -1569,22 +1567,17 @@ function mpm_bridge_form(PDO $db,array $row,array $values,string $base,string $a
     }
     $store=mpm_check_store($db,$row);
     foreach (['last-snapshot'=>'آخرین خروجی اطلاعات','last-attendance'=>'آخرین گزارش دریافتی'] as $key=>$label) {
-        $at=mpm_store_json_row($db,$store,'bridge',$key)['value']['at'] ?? null;
+        $status=mpm_store_json_row($db,$store,'bridge',$key)['value'] ?? [];
+        $at=$status['at'] ?? null;
+        if (!empty($status['locked'])) echo '<p role="alert">'.(int)$status['locked'].' حساب فاقد هش رمز معتبر است. رمز را در مدرسه تنظیم و دوباره همگام‌سازی کنید.</p>';
         echo '<p>'.$label.': <bdi>'.($at ? gmdate('Y-m-d H:i',(int)$at).' UTC' : 'هنوز ثبت نشده').'</bdi></p>';
     }
     echo '<form method="post" action="'.$action.'">';
     mpm_hidden($csrf,'bridge-save',$slug);
     echo '<fieldset><legend>ارتباط و اعلان‌ها</legend><label>نشانی پرتال کلاس (نام دامنه با یا بدون https://) <input required type="text" dir="ltr" name="portal_origin" placeholder="class.example.ir" value="'.mpm_html($values['portal_origin'] ?? '').'"></label>'
         .'<p><label><input type="checkbox" name="bridge_sync" value="yes" '.(!empty($values['bridge_sync'])?'checked':'').'> اجازهٔ دریافت اطلاعات مدرسه و هش ورود با دستور مدیر سرور</label></p>'
-        .'<details><summary>ستون‌های ورود در بانک مدرسه (نام ستون، نه رمز کاربر)</summary>';
-    foreach (MPM_BRIDGE_TABLES as $table=>$label) {
-        echo '<p>'.$label.' ';
-        foreach (['login_name'=>'username','login_hash'=>'password'] as $key=>$default) {
-            echo '<label>'.($key==='login_name'?'نام کاربری':'هش رمز').' <input dir="ltr" required name="mapping['.$table.']['.$key.']" value="'.mpm_html($values['bridge_mapping'][$table][$key] ?? $default).'"></label> ';
-        }
-        echo '</p>';
-    }
-    echo '</details><p>ارسال گزارش حضور با ربات‌های فعال همین مدرسه:</p>';
+        .'<p>ورود مطابق ساختار باصی: کد ملی برای دانش‌آموز و دبیر، نام کاربری برای مدیر. فقط هش رمز معتبر منتقل می‌شود.</p>'
+        .'<p>ارسال گزارش حضور با ربات‌های فعال همین مدرسه:</p>';
     foreach (MPM_BRIDGE_BOTS as $provider=>$label) {
         echo '<label><input type="checkbox" name="bot['.$provider.']" value="yes" '.(!empty($values['notify_school_'.$provider])?'checked':'').'> '.$label.'</label> ';
     }

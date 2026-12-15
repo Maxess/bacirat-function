@@ -12,7 +12,7 @@ $title=cl_school_name($db) ?: 'کلاس مجازی';
 <section><small>سامانهٔ کلاس مجازی</small><h1>به کلاس خوش آمدید</h1><p>با حساب مدرسه وارد شوید.</p>
 <form method="post" action="/">
 <?=$token?><label>نوع حساب<select name="role"><?php foreach (ROLES as $role=>$label): ?><option value="<?=$role?>"><?=$label?></option><?php endforeach ?></select></label>
-<label>نام کاربری<input required name="user" autocomplete="username" dir="auto"></label>
+<label>کد ملی یا نام کاربری مدیر<input required name="user" autocomplete="username" dir="auto"></label>
 <label>رمز عبور<input required type="password" name="password" autocomplete="current-password" dir="ltr"></label>
 <button name="login">ورود به سامانه ←</button></form></section>
 <?php else:

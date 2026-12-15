@@ -21,6 +21,11 @@ function fields(string $table): array
     return $names;
 }
 
+function baciDigits(string $value): string
+{
+    return strtr($value,array_combine(preg_split('//u','۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',-1,PREG_SPLIT_NO_EMPTY),str_split('01234567890123456789')));
+}
+
 function exportSchool(PDO $db, array $mapping, array $bells): array
 {
     $data = ['bells'=>$bells];
@@ -29,6 +34,15 @@ function exportSchool(PDO $db, array $mapping, array $bells): array
         foreach (SCHOOL_FIELDS as $table=>$list) {
             $select = [];
             foreach (fields($table) as $field) {
+                // These fields are added by includes/school_roles.php after the base SQL install.
+                if ($table==='teachers' && in_array($field,['last_name','is_deputy'],true)) {
+                    try { $db->query("SELECT `$field` FROM teachers LIMIT 0"); }
+                    catch (PDOException $e) {
+                        if (!in_array($e->getCode(),['42S22','HY000'],true)) throw $e;
+                        $select[] = $field==='last_name' ? "'' AS last_name" : '0 AS is_deputy';
+                        continue;
+                    }
+                }
                 $source = $mapping[$table][$field] ?? $field;
                 if (!preg_match('/^[a-zA-Z_][a-zA-Z_0-9]*$/D',$source)) throw new InvalidArgumentException();
                 $select[] = "`$source` AS `$field`";
@@ -80,6 +94,7 @@ function importSchool(ClassroomStore $store, array $data, ?int $admin): void
             $store->delete($bucket);
             foreach ($items as $id=>$item) $store->put($bucket,(string)$id,$item);
         }
+        if (isset($data['subjects'])) $store->put('portal','subjects',$data['subjects']);
         $year = cl_current_year($db);
         $root = $admin ?? (int)$db->query("SELECT id FROM admins WHERE role='super_admin' AND status=1")->fetchColumn();
         if (!$root || !cl_is_super_admin($db,cl_school_account($db,'admin',$root,$year))) throw new UnexpectedValueException();

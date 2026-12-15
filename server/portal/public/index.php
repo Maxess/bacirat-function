@@ -56,8 +56,11 @@ if ($post && $_SERVER['REQUEST_URI']==='/login' && isset($_POST['login'])) {
     $s->put('login-limit',$address,['minute'=>$window,'count'=>$count+1]);
     $role = $_POST['role'] ?? '';
     if (!isset(ROLES[$role])) exit;
-    $row = cl_query($db,"SELECT id,login_hash FROM `{$role}s` WHERE login_name=?",[trim($_POST['user'])])->fetch(PDO::FETCH_ASSOC);
-    if ($row && password_verify($_POST['password'],$row['login_hash']) && cl_school_account($db,$role,(int)$row['id'],$year)) {
+    $login=trim($_POST['user']);
+    if ($role!=='admin') $login=baciDigits($login);
+    $password=$role==='student' ? baciDigits($_POST['password']) : $_POST['password'];
+    $row = cl_query($db,"SELECT id,login_hash FROM `{$role}s` WHERE login_name=?",[$login])->fetch(PDO::FETCH_ASSOC);
+    if ($row && password_verify($password,$row['login_hash']) && cl_school_account($db,$role,(int)$row['id'],$year)) {
         $s->delete('login-limit',$address);
         session_regenerate_id(true);
         $_SESSION=['version'=>$snapshot['version'],$role.'_id'=>(int)$row['id']];

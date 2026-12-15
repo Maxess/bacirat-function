@@ -1,8 +1,8 @@
-[ارتقای افزونهٔ فعلی کلاس به پل مدرسه و ربات بله](docs/baci-classroom-site-v0.5.0.fa.txt) · [بستهٔ سایت](artifacts/baci-classroom-site-upgrade-v0.5.0.zip)
+[ارتقای افزونهٔ فعلی کلاس به پل مدرسه و ربات بله](docs/baci-classroom-site-v0.5.1.fa.txt) · [بستهٔ سایت](artifacts/baci-classroom-site-upgrade-v0.5.1.zip)
 
-[تشخیص نسخه و ارتقای سرور رسانهٔ موجود به پرتال — ۰٫۵٫۵ RC1](docs/portal-upgrade.fa.md)
+[تشخیص نسخه و ارتقای سرور رسانهٔ موجود به پرتال — ۰٫۵٫۶ RC1](docs/portal-upgrade.fa.md)
 
-[نصب یکپارچهٔ رسانه و رابط کلاس از صفر با یک فرمان — ۰٫۵٫۵ RC1](docs/portal-full.fa.md)
+[نصب یکپارچهٔ رسانه و رابط کلاس از صفر با یک فرمان — ۰٫۵٫۶ RC1](docs/portal-full.fa.md)
 
 [نصب مستقیم پرتال آزمایشی VPS](docs/portal-install.fa.md)
 
