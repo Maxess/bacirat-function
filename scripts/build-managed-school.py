@@ -147,6 +147,9 @@ def plugin_entries(pdf_archive):
     old = json.loads(raw)
     files = {name: (SRC / name).read_bytes() for name in (
         'core.php','calendar.php','media.php','school.php','store.php','notifications.php')}
+    # Keep the reviewed school core independent of VPS-only loopback routing.
+    with ZipFile(ARTIFACTS / 'school-classroom-plugin-v0.4.44.zip') as previous:
+        files['core.php'] = previous.read('core.php')
     for name in ('index.php','job.php','bridge.php','exchange.php'):
         files[name] = (ROOT / 'school-addon/bridge' / name).read_bytes()
     for name in ('data.php','transport.php'):

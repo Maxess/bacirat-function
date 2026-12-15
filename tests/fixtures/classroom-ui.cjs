@@ -190,7 +190,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
         setTimeout:realTime ? setTimeout : (fn,ms)=>{const t=++timerSeq; scheduled.set(t,{fn,at:now+ms});return t;},
         clearTimeout:realTime ? clearTimeout : t=>scheduled.delete(t), AbortController, URL,
         async fetch(url,opt){
-            assert.equal(url,'/fixture'); assert.equal(opt.headers['X-Classroom-CSRF'],'session');
+            assert.equal(url,elements.classroom.dataset.api); assert.equal(opt.headers['X-Classroom-CSRF'],'session');
             const input=JSON.parse(opt.body); assert.equal(input.class,classId);
             if (http) return http(input,opt.signal);
             requests.push(input);

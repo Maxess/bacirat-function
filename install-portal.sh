@@ -2,12 +2,13 @@
 set -euo pipefail
 umask 077
 case ${1:---easy} in
+ --room) mode=--room;;
  --easy) mode=--easy;;
  --upgrade-check|--upgrade|--full|--check|--install|--fresh-media) mode=$1; shift;;
- *) echo 'Usage: bash install-portal.sh --easy | --upgrade-check [--detached] | --upgrade [--detached] | --full | --check | --install | --fresh-media [media options]'; exit 2;;
+ *) echo 'Usage: bash install-portal.sh --room | --easy | --upgrade-check [--detached] | --upgrade [--detached] | --full | --check | --install | --fresh-media [media options]'; exit 2;;
 esac
-archive=baci-portal-0.5.9-rc1.tar.gz
-sha=44a49783bdba5be9ade598a2467ab9868764bbeb0fea225be405148b1680b6d9
+archive=baci-portal-0.5.10-rc1.tar.gz
+sha=59a3719e255a6591c509f9668232a2424cf9186cea0d9a9768ebf02791696d27
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 if [[ -f $(dirname "$0")/artifacts/$archive ]]; then
@@ -18,7 +19,9 @@ fi
 echo "$sha  $work/package" | sha256sum -c -
 tar -xzf "$work/package" -C "$work" --no-same-owner
 bash -n "$work/server/portal/setup.sh"
-if [[ $mode == --easy ]]; then
+if [[ $mode == --room ]]; then
+ bash "$work/server/portal/room-update.sh"
+elif [[ $mode == --easy ]]; then
  bash "$work/server/portal/easy.sh"
 elif [[ $mode == --fresh-media ]]; then
  bash "$work/install-vps.sh" "$@"

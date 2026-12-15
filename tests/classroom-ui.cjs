@@ -1408,3 +1408,11 @@ test('a brief admission hiccup does not tear the transport down',async()=>{
     await f.advance(70000);
     assert.ok(f.requests.filter(r=>r.action==='ticket').length>1,'a lasting mismatch still triggers a fresh entry');
 });
+
+test('portal wait distinguishes status failure from ordinary connection',async()=>{
+    const f=fixture(true);
+    f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.fault=input=>input.action==='status' ? 503 : 0;
+    await f.advance(1000);
+    assert.match(f.elements['wait-message'].textContent,/SITE-STATUS 503/);
+});

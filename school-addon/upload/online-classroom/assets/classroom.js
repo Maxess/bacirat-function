@@ -966,7 +966,9 @@
                 : ['idle','closing','reserved'].includes(phase) ? 'کلاسی در حال برگزاری نیست'
                 : 'در حال اتصال به کلاس');
         waiting.dataset.wait = !live && !permanent && (state.ready === null || state.ready === false || entryInProgress || (!!issue?.retry && !dormant)) ? 'yes' : 'no';
-        put(el('wait-message'),waitMessage);
+        const portalIssue = issue && root.dataset.api.startsWith('/?app=room&');
+        const detail = portalIssue ? `${issueLabels[issue.code] || issue.text} (${issue.code}${issue.http ? ' '+issue.http : ''})` : waitMessage;
+        put(el('wait-message'),detail);
         const browserLink = el('other-browser');
         if (browserLink) browserLink.hidden = live || !(issue?.code === 'BROWSER-RTC' || issue?.code === 'MEDIA-ASSETS' || !canUseMediaDevices);
         const progress = el('request-progress');
