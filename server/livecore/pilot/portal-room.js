@@ -6,7 +6,33 @@ const local=new Map(), tiles=new Map(), pages=new Map();
 let ready=false,page=0,points=[],rights=0,closed=false;
 const info=text=>{el('notice').hidden=!text;el('notice').textContent=text;};
 const send=cmd=>{if(ready&&room.ws?.readyState===1)room.ws.send(JSON.stringify(cmd));};
-const button=(text,click)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=click;return b;};
+const symbols={
+    'قبلی':'M9 5l7 7-7 7','بعدی':'M15 5l-7 7 7 7',
+    'پاک‌کردن':'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+    'بازگشت قلم':'M9 5l-6 6 6 6M3 11h11q7 0 7 8',
+    'کتاب درس':'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+    'تخته':'M3 4h18v13H3zM8 21l4-4 4 4M6 13h4',
+    'تدریس روی تخته':'M3 3h18v14H3zM12 17v4M10 7l5 3-5 3z',
+    'پایان تدریس تخته':'M3 3h18v14H3zM12 17v4M9 7h6v6H9z',
+    'بررسی اتصال':'M4 20v-2m5 2v-7m5 7V8m5 12V3',
+    'دعوت مهمان':'M14 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0M2 21a7 6 0 0 1 14 0M19 8v6m-3-3h6',
+    'پایان کلاس':'M12 2v9M6 5a9 9 0 1 0 12 0',
+    done:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',
+    pen:'M4 16L16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4'
+};
+function glyph(key,size=19){
+    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+    for(const [name,value] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true}))svg.setAttribute(name,value);
+    path.setAttribute('d',symbols[key]);svg.append(path);return svg;
+}
+function caption(b,text){
+    b.textContent=text;
+    if(!symbols[text])return;
+    b.prepend(glyph(text));b.title=text;
+    b.style.cssText='display:inline-flex;align-items:center;gap:5px;border-radius:11px;min-height:40px;padding:6px 10px';
+    if(text==='پایان کلاس'||text==='پاک‌کردن')b.style.cssText+=';background:#fff1f2;color:#b42342;border-color:#fecdd3';
+}
+const button=(text,click)=>{const b=document.createElement('button');b.type='button';caption(b,text);b.onclick=click;return b;};
 function display(m,name,track) {
     const key=JSON.stringify([m.User,name]);
     tiles.get(key)?.remove();tiles.delete(key);
@@ -52,7 +78,7 @@ async function toggle(source,id,bit){
 }
 function roster(){
     rights=room.people.get(identity)?.Rights||0;
-    el('board-scroll').dataset.ink=rights&8?'yes':'no';pens.hidden=!(rights&8);
+    el('board-scroll').dataset.ink=rights&8?'yes':'no';penBox.hidden=!(rights&8);
     if(!(rights&8)&&points.length){points=[];paint();}
     for(const [name,id,bit] of controls){
         if(!(rights&bit))stop(name);
@@ -119,13 +145,16 @@ async function flip(n,b=book){
     if(n>=0&&n<=4096)send({Op:'page',Page:{Book:b,Number:n}});
 }
 const teach=button('تدریس روی تخته',()=>send({Op:'teach',Enabled:!teaching}));
-function boardState(on){teaching=!!on;teach.textContent=teaching?'پایان تدریس تخته':'تدریس روی تخته';teach.setAttribute('aria-pressed',String(teaching));}
+function boardState(on){teaching=!!on;caption(teach,teaching?'پایان تدریس تخته':'تدریس روی تخته');teach.setAttribute('aria-pressed',String(teaching));}
 if(staff)bar.append(button('قبلی',()=>flip(page-1)),button('بعدی',()=>flip(page+1)),button('پاک‌کردن',()=>send({Op:'clear'})),
     button('بازگشت قلم',()=>send({Op:'undo'})),button('کتاب درس',()=>flip(1,'official')),button('تخته',()=>flip(0,'')),teach);
 const colors=['#168e85','#2272dc','#db3b52','#25283a','#f5be21','#ffffff'];
 const pens=document.createElement('select');pens.setAttribute('aria-label','نوع قلم');
 ['سبز','آبی','قرمز','مشکی','برجسته‌ساز','پاک‌کن'].forEach((name,i)=>pens.add(new Option(name,i)));
-pens.onchange=()=>ink=Number(pens.value);bar.append(pens,expand);
+const penBox=document.createElement('label'),nib=glyph('pen');
+penBox.append(nib,pens);nib.style.verticalAlign='middle';
+pens.onchange=()=>{ink=Number(pens.value);nib.style.color=ink===5?'#64748b':colors[ink];};
+pens.onchange();bar.append(penBox,expand);
 expand.onclick=()=>expand.setAttribute('aria-pressed',String(el('board').classList.toggle('expanded')));
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&el('board').classList.contains('expanded'))expand.click();});
 const fitBoard=new ResizeObserver(([{contentRect:r}])=>{
@@ -202,7 +231,24 @@ bar.append(button('بررسی اتصال',async()=>{
     }
     info(`مستقیم: ${direct} • TURN: ${relay} • نامشخص: ${waiting} • بیشترین تأخیر رفت‌وبرگشت: ${worst||'—'} میلی‌ثانیه`);
 }));
-function finish(text){closed=true;ready=false;for(const name of local.keys())stop(name);room.close();info(text);}
+function finish(text){
+    if(closed)return;
+    closed=true;ready=false;
+    const cover=document.createElement('dialog'),card=document.createElement('section');
+    cover.id='class-ended';cover.dir='rtl';cover.setAttribute('aria-labelledby','ended-title');
+    cover.style.cssText='position:fixed;inset:0;margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none;box-sizing:border-box;display:grid;place-items:center;background:#071d32ed;backdrop-filter:blur(8px);padding:16px';
+    card.style.cssText='text-align:center;background:white;color:#087f75;border-radius:24px;padding:36px 22px;width:min(360px,100%);box-sizing:border-box;box-shadow:0 24px 72px #0004';
+    const title=document.createElement('h2'),back=document.createElement('a');
+    title.id='ended-title';title.textContent=text;title.style.cssText='color:#142e42;margin:14px 0 26px';
+    back.href=el('leave')?.href||'/';back.textContent='بازگشت به پنل';
+    back.style.cssText='display:block;background:#08766e;color:white;border-radius:13px;padding:13px;font-weight:bold;text-decoration:none';
+    card.append(glyph('done',60),title,back);cover.append(card);document.body.append(cover);
+    cover.oncancel=e=>e.preventDefault();
+    if(cover.showModal)cover.showModal();else {root.inert=true;cover.style.zIndex='2147483647';}
+    back.focus();
+    for(const name of local.keys())stop(name);
+    room.close();info(text);
+}
 for(const [name,id,bit] of controls)el(id).onclick=()=>toggle(name,id,bit);
 for(const panel of ['chat','people']){
     const b=el('toggle-'+panel),box=el(panel+'-panel');b.disabled=false;

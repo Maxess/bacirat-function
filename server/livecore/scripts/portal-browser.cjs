@@ -63,6 +63,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
         a.once('dialog',d=>d.accept());
         await a.evaluate(()=>document.querySelector('.board-toolbar button:last-child').click());
         await b.waitForFunction(()=>document.querySelector('#notice').textContent.includes('پایان'),{timeout:5000});
+        for(const p of [a,b]){await p.waitForSelector("#class-ended[open] a",{visible:true});await p.keyboard.press("Escape");assert.ok(await p.$("#class-ended[open] svg"));}
         const summary=await ticket('teacher','report');
         assert.ok(summary.Active>=1&&summary.Seconds['student-1']>=1&&summary.First['student-1']>0);
         console.log('PASS portal close and Go attendance summary');
