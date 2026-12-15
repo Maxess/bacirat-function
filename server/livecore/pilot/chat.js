@@ -27,7 +27,7 @@
                 if (!valid()) return;
                 ws=pilot.ws=new window.WebSocket(`wss://${window.location.host}/live/ws`);
                 pilot.timeout=setTimeout(()=>ws.close(),9000);
-                ws.onopen=()=>valid()?ws.send(JSON.stringify({ticket})):ws.close();
+                ws.onopen=()=>valid()?ws.send(JSON.stringify({ticket,ChatWire:1})):ws.close();
                 ws.onclose=retry;
                 const chat=(user,text,n,recent)=>({author:user,text,n,recent,
                     by:personName(user===link.room.localParticipant.identity?link.room.localParticipant:
@@ -35,7 +35,9 @@
                 ws.onmessage=({data})=>{
                     if (!valid() || ws!==pilot.ws) return ws.close();
                     try {
-                        const {Snapshot:s,Event:e,error}=JSON.parse(data);
+                        const packet=JSON.parse(data);
+                        const {Snapshot:s,error}=packet;
+                        const e=Array.isArray(packet)?{Seq:packet[0],Kind:4,Member:{User:packet[1]},Text:packet[2]}:packet.Event;
                         if (error) {pilot.pending=null;note('پیام پذیرفته نشد؛ متن و فاصلهٔ ارسال را بررسی کنید.');return;}
                         if (s && !pilot.ready && s.Room.Epoch===binding.epoch) {
                             clearTimeout(pilot.timeout);pilot.ready=true;pilot.seq=s.Seq;pilot.attempt=0;

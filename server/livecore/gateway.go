@@ -196,7 +196,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer ws.Close()
 	ws.SetReadLimit(8192)
 	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
-	var hello struct{ Ticket string }
+	var hello struct {
+		Ticket   string
+		ChatWire int
+	}
 	if ws.ReadJSON(&hello) != nil {
 		return
 	}
@@ -263,7 +266,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case e, ok := <-s.Events():
-			if !ok || send(ws, struct{ Event Event }{e}) != nil {
+			if !ok {
+				return
+			}
+			if hello.ChatWire == 1 && e.Kind == Posted {
+				if send(ws, [4]any{e.Seq, e.Member.User, e.Text, e.At.UnixMilli()}) != nil {
+					return
+				}
+				continue
+			}
+			if send(ws, struct{ Event Event }{e}) != nil {
 				return
 			}
 		}
