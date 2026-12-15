@@ -96,7 +96,12 @@ func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
 	// A new portal-confirmed ticket can replace a lost socket on the same media SID.
 	return g.core.join(t.a, true)
 }
-func (g *Gateway) Stop() { g.core.Stop() }
+func (g *Gateway) Stop() {
+	g.core.Stop()
+	if g.network != nil && g.network.mux != nil {
+		g.network.mux.Close()
+	}
+}
 func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == "POST" && r.URL.Path == "/credit" {

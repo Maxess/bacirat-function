@@ -22,7 +22,7 @@ async function run(){
  });
  await new Promise(ok=>server.listen(0,'127.0.0.1',ok));const origin='https://127.0.0.1:'+server.address().port;
  const store=path.join(dir,'capture');fs.mkdirSync(store,{mode:0o700});
- const cfg=path.join(dir,'settings.json');fs.writeFileSync(cfg,JSON.stringify({Capture:{Room:{Lesson:'pion:browser',Epoch:'test'},Directory:store}}),{mode:0o600});
+ const cfg=path.join(dir,'settings.json');fs.writeFileSync(cfg,JSON.stringify({Network:{SharedUDP:Number(process.env.SHARED_UDP||0)},Capture:{Room:{Lesson:'pion:browser',Epoch:'test'},Directory:store}}),{mode:0o600});
  service=spawn(process.argv[2],['-pion-config',cfg,'-port','18968','-socket',socketPath,'-origin',origin],{stdio:'inherit'});
  browser=await puppeteer.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--ignore-certificate-errors','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling'],headless:true});
  async function page(user){const p=await browser.newPage();p.on('pageerror',e=>console.error(e));p.on('console',m=>console.log(user,m.text()));await p.exposeFunction("issue",()=>ticket(user));await p.goto(origin);
@@ -41,6 +41,7 @@ async function run(){
  setInterval(()=>{ctx.fillStyle=`hsl(${Date.now()%360} 80% 50%)`;ctx.fillRect(0,0,320,180)},60);
  const video=canvas.captureStream(12).getVideoTracks()[0];room.media.maintain('mic',out.stream.getAudioTracks()[0]);room.media.maintain('camera',video);room.media.maintain('cameraLow',video);
  });
+ if(process.argv[3])return require("./fanout.cjs")(pupil,ticket,service,Number(process.argv[3]),Number(process.argv[4]||30));
  async function playable(){await pupil.waitForFunction(()=>tracks.camera?.videoWidth===320&&tracks.camera.currentTime>0&&tracks.mic?.currentTime>0,{timeout:12000});}
  try{await playable();console.log('PASS browser Opus + VP8 playback');
  await pupil.evaluate(()=>room.view('teacher',true,true));

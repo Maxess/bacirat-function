@@ -88,3 +88,13 @@ func TestConnectedOnly(t *testing.T) {
 		t.Fatal(st.attendance.Elapsed)
 	}
 }
+
+func TestSharedUDPValidation(t *testing.T) {
+	for _, cfg := range []Network{{SharedUDP: 80}, {SharedUDP: 18969, MinUDP: 40000, MaxUDP: 40100}} {
+		g := NewGateway("https://test.invalid", "")
+		if g.ConfigureNetwork(cfg) != ErrInvalid {
+			g.Stop()
+			t.Fatal("unsafe or conflicting port")
+		}
+	}
+}

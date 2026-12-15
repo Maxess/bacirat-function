@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"fmt"
+	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 	"net/netip"
 	"strings"
@@ -15,15 +16,20 @@ import (
 // TURN REST credentials are sent only to an admitted browser, never journalled.
 type Network struct {
 	PublicIP       string
+	SharedUDP      uint16
 	MinUDP, MaxUDP uint16
 	TURN, Secret   string
 }
 type pionNetwork struct {
 	api *webrtc.API
 	cfg Network
+	mux ice.UDPMux
 }
 
 func (g *Gateway) ConfigureNetwork(n Network) error {
+	if g.network != nil {
+		return ErrInvalid
+	}
 	var se webrtc.SettingEngine
 	if n.PublicIP != "" {
 		ip, e := netip.ParseAddr(n.PublicIP)
@@ -43,7 +49,25 @@ func (g *Gateway) ConfigureNetwork(n Network) error {
 	if n.TURN != "" && (!(strings.HasPrefix(n.TURN, "turn:") || strings.HasPrefix(n.TURN, "turns:")) || len(n.Secret) < 32 || strings.ContainsAny(n.TURN, "@ \r\n")) {
 		return ErrInvalid
 	}
-	g.network = &pionNetwork{webrtc.NewAPI(webrtc.WithSettingEngine(se)), n}
+	var mux ice.UDPMux
+	if n.SharedUDP != 0 {
+		if n.SharedUDP < 1024 || n.MinUDP != 0 || n.MaxUDP != 0 {
+			return ErrInvalid
+		}
+		shared, err := ice.NewMultiUDPMuxFromPort(int(n.SharedUDP), ice.UDPMuxFromPortWithNetworks(ice.NetworkTypeUDP4), ice.UDPMuxFromPortWithReadBufferSize(2<<20), ice.UDPMuxFromPortWithWriteBufferSize(2<<20))
+		if err != nil {
+			return err
+		}
+		if len(shared.GetListenAddresses()) == 0 {
+			shared.Close()
+			return ErrInvalid
+		}
+		mux = shared
+		se.SetICEUDPMux(mux)
+		se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+		se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	}
+	g.network = &pionNetwork{webrtc.NewAPI(webrtc.WithSettingEngine(se)), n, mux}
 	return nil
 }
 func (n Network) ice(until time.Time) []webrtc.ICEServer {
