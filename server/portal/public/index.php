@@ -29,24 +29,37 @@ cl_headers();
 cl_config();
 if ($route==="recording") { require $room."/recording-api.php"; exit; }
 if ($route==='events') { require $room.'/events.php'; exit; }
+// Dedicated storage: Ubuntu's global PHP cleanup otherwise removes remembered sessions.
+$sessionDir=$portal['private'].'/sessions';
+if (!is_dir($sessionDir) && !@mkdir($sessionDir,0700) && !is_dir($sessionDir)) {
+    http_response_code(503); exit('ذخیره نشست در دسترس نیست.');
+}
+session_save_path($sessionDir);
+ini_set('session.gc_maxlifetime','1209600');
+ini_set('session.gc_probability','1');
+ini_set('session.gc_divisor','1000');
 session_name('__Host-baci');
 session_start(['cookie_secure'=>true,'cookie_httponly'=>true,'cookie_samesite'=>'Lax','use_strict_mode'=>true,'use_only_cookies'=>true]);
 if (!$snapshot) { http_response_code(503); exit('همگام‌سازی اولیه انجام نشده است.'); }
-if (($_SESSION['version'] ?? null)!==$snapshot['version']) $_SESSION=['version'=>$snapshot['version']];
+if (($_SESSION['version'] ?? null)!==$snapshot['version'] || (isset($_SESSION['until']) && $_SESSION['until']<=time())) $_SESSION=['version'=>$snapshot['version']];
 $csrf = $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
 $GLOBALS['MTAG_PLUGIN_CONTEXT']['csrf']=$csrf;
 // The classroom API performs its own year, account and CSRF checks.
 if (($_GET['app'] ?? '')==='room' && in_array($route,['content','api'],true)) {
-    [$role,$id]=cl_session_identity($_SESSION);
+    try { [$role,$id]=cl_session_identity($_SESSION); }
+    catch (ClassroomError $e) { http_response_code(401); exit; }
     if ($s->get('blocked',$role.'-'.$id)) { http_response_code(403); exit; }
     require $room.'/'.$route.'.php'; exit;
 }
 $year = cl_current_year($db);
 $error = '';
 $post = $_SERVER['REQUEST_METHOD']==='POST';
-if ($post && !hash_equals($csrf,(string)($_POST['csrf'] ?? ''))) { http_response_code(403); exit; }
+if ($post && !hash_equals($csrf,(string)($_POST['csrf'] ?? ''))) { http_response_code(403); exit('نشست منقضی شد. <a href="/">ورود دوباره</a>'); }
 function home(): never { header('Location: /',true,303); exit; }
-if ($post && isset($_POST['logout'])) { session_destroy(); home(); }
+function portalCookie(string $value,int $expires): void {
+    setcookie(session_name(),$value,['expires'=>$expires,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Lax']);
+}
+if ($post && isset($_POST['logout'])) { session_destroy(); portalCookie('',1); home(); }
 if ($post && $_SERVER['REQUEST_URI']==='/login' && isset($_POST['login'])) {
     $window=intdiv(time(),60);
     $address=hash('sha256',$_SERVER['REMOTE_ADDR'] ?? 'unknown');
@@ -72,8 +85,11 @@ if ($post && $_SERVER['REQUEST_URI']==='/login' && isset($_POST['login'])) {
     }
     if ($valid && cl_school_account($db,$role,(int)$row['id'],$year)) {
         $s->delete('login-limit',$address);
-        session_regenerate_id(true);
-        $_SESSION=['version'=>$snapshot['version'],$role.'_id'=>(int)$row['id']];
+        if (!session_regenerate_id(true)) { http_response_code(503); exit; }
+        $remember=isset($_POST['remember']);
+        $until=time()+($remember ? 14*86400 : 12*3600);
+        portalCookie(session_id(),$remember ? $until : 0);
+        $_SESSION=['until'=>$until,'version'=>$snapshot['version'],$role.'_id'=>(int)$row['id']];
         home();
     }
     $error='اطلاعات ورود یا نقش انتخابی معتبر نیست.';
@@ -83,6 +99,7 @@ if ($actor && $s->get('blocked',$actor['identity'])) { session_destroy(); http_r
 if ($actor && ($_GET['app'] ?? '')==='room') {
     $file = [''=>'index','api'=>'api','content'=>'content'][$route] ?? null;
     if (!$file) { http_response_code(404); exit; }
+    $GLOBALS['MTAG_PLUGIN_CONTEXT']['asset_hashes']=array_fill_keys(['assets/classroom.js','assets/classroom-entry.js'],'portal-511');
     require $room.'/'.$file.'.php'; exit;
 }
 $admin = cl_is_super_admin($db,$actor);

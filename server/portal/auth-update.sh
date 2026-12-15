@@ -6,6 +6,7 @@ for file in data.php public/index.php; do
   cmp -s "$src/$file" "$dst/$file" && continue
   pin=45fdf06262a7f32124ae3313a5d6d6ba1aae6bcbaf6f10d7d3080b44120e57e9
   if [[ $file == public/index.php ]]; then pin=de93175ff18e73403e17e1fab1b6158f477adfeba6ac48cc4c1987d1fbd7e449; fi
+  if [[ $file == public/index.php ]] && echo "cd82fc057eaecd67511536641c15901da0c63267cb055739d8f1c76617c6d6f4  $dst/$file" | sha256sum --status -c -; then pin=cd82fc057eaecd67511536641c15901da0c63267cb055739d8f1c76617c6d6f4; fi
   echo "$pin  $dst/$file" | sha256sum --status -c - || { echo "فایل محلی متفاوت است: $file"; exit 1; }
   php -l "$src/$file"
 done

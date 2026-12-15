@@ -30,7 +30,7 @@ route=$(sed -n 's|.*<form method="post" action="\([^"]*\)">.*|\1|p' "$form")
 [[ $route == /login ]]
 grep -Fq "REQUEST_URI']==='$route'" "$work/server/portal/public/index.php"
 grep -Fq "@portal path / $route " "$work/server/portal/setup.sh"
-sed 's@action="/login"@action="/"@' "$form" > "$work/installed.php"
+tar -xOf artifacts/baci-portal-0.5.7-rc1.tar.gz server/portal/dashboard.php > "$work/installed.php"
 sed -e "s|/opt/baci-portal/server/portal/dashboard.php|$work/installed.php|g" -e 's/^php -l /true /;s/^systemctl reload /true /' "$work/server/portal/login-fix.sh" > "$work/server/portal/mock.sh"
 bash "$work/server/portal/mock.sh"
 cmp "$form" "$work/installed.php"

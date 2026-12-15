@@ -6,19 +6,31 @@ exec 9>/run/baci-install.lock
 flock -n 9 || exit 1
 src=school-addon/upload/online-classroom
 dst=/opt/baci-portal/$src
-for file in core.php assets/classroom.js; do
-  cmp -s "$src/$file" "$dst/$file" && continue
-  pin=67e80d4393f92752c4ad10039df08bec901a578fce1b0f4906429d9e66ae96df
-  if [[ $file == assets/* ]]; then pin=3870ba7665bcec5584c8d37becb5ee6a635035c8c8777911d6b4e4ced5654d24; fi
-  echo "$pin  $dst/$file" | sha256sum --status -c - || { echo "فایل محلی متفاوت است: $file"; exit 1; }
+declare -A pins=(
+  [$src/core.php]=67e80d4393f92752c4ad10039df08bec901a578fce1b0f4906429d9e66ae96df
+  [$src/assets/classroom.js]=56a3b22a5b5154f70cbacdd3c90866f97e38beb24dba0f381bce92cbcbc65850
+  [$src/assets/classroom-entry.js]=4a8419aa3439e6e686c0f0d0ce32ad339ff150a69c80c152397075bedd6e3cdd
+  [$src/room-view.php]=01a9f28270c4e5c31b66f05a6e877e9fa48faa7d9ec6271355f49ec14c2c00ca
+  [server/portal/dashboard.php]=b232c4d4c23cae39db1715a96b13e11f5f31a176ced176c90ac3ac9203cee7f4
+  [server/portal/public/index.php]=cd82fc057eaecd67511536641c15901da0c63267cb055739d8f1c76617c6d6f4
+  [server/portal/public/portal.css]=3455ce4edb2c9bbdf70b53bfa5890f0649e11a9b77cba9505ad7b4e48e1ddb18
+)
+for file in "${!pins[@]}"; do
+  target=/opt/baci-portal/$file
+  cmp -s "$file" "$target" && continue
+  hash=$(sha256sum "$target" | cut -d' ' -f1)
+  if [[ $hash != "${pins[$file]}" && ! ( $file == "$src/assets/classroom.js" && $hash == 3870ba7665bcec5584c8d37becb5ee6a635035c8c8777911d6b4e4ced5654d24 ) ]]; then
+    echo "فایل محلی متفاوت است: $file"; exit 1
+  fi
+  if [[ $file == *.php ]]; then php -l "$file"; fi
 done
-php -l "$src/core.php"
-for file in core.php assets/classroom.js; do
-  cmp -s "$src/$file" "$dst/$file" && continue
-  install -m 0600 "$dst/$file" "/etc/baci/${file##*/}.before-room"
-  tmp=$(mktemp "$dst/$file.XXXXXX")
-  install -m 0644 "$src/$file" "$tmp"
-  mv "$tmp" "$dst/$file"
+for file in "${!pins[@]}"; do
+  target=/opt/baci-portal/$file
+  cmp -s "$file" "$target" && continue
+  install -m 0600 "$target" "/etc/baci/${file##*/}.before-511"
+  tmp=$(mktemp "$target.XXXXXX")
+  install -m 0644 "$file" "$tmp"
+  mv "$tmp" "$target"
 done
 systemctl start school-classroom-sfu.service school-classroom-admission.service school-classroom-https.service php8.3-fpm
 systemctl reload php8.3-fpm
@@ -36,3 +48,19 @@ for js in classroom-entry board room-attention classroom livekit-client.umd; do
   curl -fsS --max-time 10 --resolve "$domain:443:127.0.0.1" "https://$domain/?app=room&route=asset&name=assets/$js.js" | cmp -s - "$expected" || { echo "ROOM-ASSET: $js"; exit 1; }
 done
 echo 'ROOM-ASSETS: OK'
+runuser -u www-data -- php <<'PHP'
+<?php
+require '/opt/baci-portal/server/portal/bootstrap.php';
+$body='{"event":"portal_probe"}';
+$head=cl_b64url('{"alg":"HS256","typ":"JWT"}');
+$claims=cl_b64url(json_encode(['iss'=>$config['api_key'],'exp'=>time()+45,'sha256'=>base64_encode(hash('sha256',$body,true))]));
+$jwt="$head.$claims.".cl_b64url(hash_hmac('sha256',"$head.$claims",$config['api_secret'],true));
+$ch=curl_init($config['site_origin'].'/plugins/school-plugins.php?plugin=school-classroom&route=events');
+curl_setopt_array($ch,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>10,CURLOPT_PROXY=>'',CURLOPT_POSTFIELDS=>$body,
+    CURLOPT_HTTPHEADER=>['Content-Type: application/webhook+json','Authorization: '.$jwt]]);
+$result=json_decode((string)curl_exec($ch),true);
+if (($result['ok']??false)!==true) {
+    echo 'ROOM-CALLBACK: HTTP ',curl_getinfo($ch,CURLINFO_RESPONSE_CODE),' CURL ',curl_errno($ch),PHP_EOL; exit(1);
+}
+echo "ROOM-CALLBACK: OK\n";
+PHP

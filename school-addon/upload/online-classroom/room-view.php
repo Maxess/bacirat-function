@@ -168,7 +168,7 @@ function cl_room_icon(string $name): string
     <p id="notice" role="status" class="room-toast" hidden></p>
     <section class="waiting" id="waiting" data-wait="yes" aria-label="وضعیت ورود به کلاس">
         <div class="waiting-copy">
-            <p id="wait-message" role="status">در حال اتصال به کلاس</p>
+            <p id="wait-message" role="status"><?= !empty(cl_context()['portal']) ? 'آماده‌سازی مرورگر (BOOT)' : 'در حال اتصال به کلاس' ?></p>
             <?php if (!$staff): ?>
             <ul class="waiting-devices" id="waiting-devices" aria-label="وضعیت دوربین و میکروفون">
                 <?php foreach (['microphone'=>'میکروفون','camera'=>'دوربین'] as $device=>$label): ?>

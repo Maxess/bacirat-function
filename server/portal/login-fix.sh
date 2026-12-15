@@ -3,7 +3,7 @@ set -euo pipefail
 source_dir=$(dirname "$0")
 target=/opt/baci-portal/server/portal/dashboard.php
 if cmp -s "$source_dir/dashboard.php" "$target"; then exit 0; fi
-if ! echo '9fdcb2f0dd9152364d8d7e4e0ef0f58f62640739ddcc7c4d40a0d1509c39c733  /opt/baci-portal/server/portal/dashboard.php' | sha256sum --status -c -; then
+if ! echo 'b232c4d4c23cae39db1715a96b13e11f5f31a176ced176c90ac3ac9203cee7f4  /opt/baci-portal/server/portal/dashboard.php' | sha256sum --status -c - && ! echo '9fdcb2f0dd9152364d8d7e4e0ef0f58f62640739ddcc7c4d40a0d1509c39c733  /opt/baci-portal/server/portal/dashboard.php' | sha256sum --status -c -; then
   echo 'نسخه فرم ورود متفاوت است؛ فایل سفارشی تغییر نکرد.' >&2
   exit 1
 fi

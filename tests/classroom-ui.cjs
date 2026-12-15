@@ -1416,3 +1416,12 @@ test('portal wait distinguishes status failure from ordinary connection',async()
     await f.advance(1000);
     assert.match(f.elements['wait-message'].textContent,/SITE-STATUS 503/);
 });
+
+test('portal shows the media stage while waiting for a real peer connection',async()=>{
+    const f=fixture(false);
+    f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live';
+    f.srv.onConnect=room=>{ room.emit('SignalConnected'); return new Promise(()=>{}); };
+    await f.advance(1000);
+    assert.match(f.elements['wait-message'].textContent,/MEDIA/);
+});

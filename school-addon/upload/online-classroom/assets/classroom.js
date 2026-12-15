@@ -28,6 +28,8 @@
 
     const root = el('classroom');
     if (!root) return;
+    const portalRoom = () => root.dataset.api.startsWith('/?app=room&');
+    const stages = {sdk:'دریافت ابزار کلاس',site:'دریافت مجوز زنگ',signal:'اتصال به سرور رسانه',media:'برقراری صدا و تصویر',confirm:'تأیید حضور در کلاس'};
     let lk = window.LivekitClient, sdkLoad;
     let cameraSource = lk?.Track.Source.Camera, micSource = lk?.Track.Source.Microphone, screenSource = lk?.Track.Source.ScreenShare;
     const network = window.navigator?.connection;
@@ -966,8 +968,18 @@
                 : ['idle','closing','reserved'].includes(phase) ? 'کلاسی در حال برگزاری نیست'
                 : 'در حال اتصال به کلاس');
         waiting.dataset.wait = !live && !permanent && (state.ready === null || state.ready === false || entryInProgress || (!!issue?.retry && !dormant)) ? 'yes' : 'no';
-        const portalIssue = issue && root.dataset.api.startsWith('/?app=room&');
-        const detail = portalIssue ? `${issueLabels[issue.code] || issue.text} (${issue.code}${issue.http ? ' '+issue.http : ''})` : waitMessage;
+        let detail = waitMessage;
+        if (portalRoom() && !live) {
+            const stage = connecting || active ? entryStage : '';
+            if (issue) detail = `${issueLabels[issue.code] || issue.text} (${issue.code}${issue.http ? ' '+issue.http : ''})`;
+            else if (stage && stages[stage]) detail = `${stages[stage]}… (${stage.toUpperCase()})`;
+            else if (state.ready === null) detail = 'دریافت وضعیت کلاس… (STATUS)';
+            else if (phase === 'starting') detail = 'در انتظار تأیید شروع زنگ (STARTING)';
+            else if (phase === 'live') detail = 'در انتظار مجوز پیوستن به زنگ (JOIN)';
+            else if (opening) detail = 'در حال آماده‌سازی زنگ (OPEN)';
+            else if (phase === 'idle' && staff) detail = state.schedule?.choices?.length ? 'زنگ را انتخاب کنید و «شروع زنگ» را بزنید.' : 'در این ساعت زنگ قابل شروعی برای شما ثبت نشده است.';
+            root.dataset.entryStep = issue?.code || stage || (state.ready === null ? 'status' : phase);
+        }
         put(el('wait-message'),detail);
         const browserLink = el('other-browser');
         if (browserLink) browserLink.hidden = live || !(issue?.code === 'BROWSER-RTC' || issue?.code === 'MEDIA-ASSETS' || !canUseMediaDevices);
@@ -979,7 +991,7 @@
         }
         root.dataset.live = live ? 'yes' : 'no';
         attention.setLive(live, state.wakeMode, state.wakeControl === true, busy);
-        const status = live ? 'در حال برگزاری' : waitMessage;
+        const status = live ? 'در حال برگزاری' : detail;
         put(el('status'), status);
         el('status-dot').title = status;
         const start = state.startTime || '';

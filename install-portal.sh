@@ -7,8 +7,8 @@ case ${1:---easy} in
  --upgrade-check|--upgrade|--full|--check|--install|--fresh-media) mode=$1; shift;;
  *) echo 'Usage: bash install-portal.sh --room | --easy | --upgrade-check [--detached] | --upgrade [--detached] | --full | --check | --install | --fresh-media [media options]'; exit 2;;
 esac
-archive=baci-portal-0.5.10-rc1.tar.gz
-sha=59a3719e255a6591c509f9668232a2424cf9186cea0d9a9768ebf02791696d27
+archive=baci-portal-0.5.11-rc1.tar.gz
+sha=344631b435fa2545868aa3d1f0d614b426eb94ffaedb8632247b5a89d5e34314
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 if [[ -f $(dirname "$0")/artifacts/$archive ]]; then
