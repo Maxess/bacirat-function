@@ -30,6 +30,9 @@
                 throw invalid;
             }
             if (!res.ok || reply?.ok !== true) throw new PublicError((typeof reply?.message === 'string' && reply.message) || 'پاسخ معتبر از پرتال نرسید.', res.ok ? 502 : res.status);
+            if (portalRoom() && ['chat','set-access','set-wake','screen-access','set-quality','start-recording','record-source','guest-access'].includes(action)) {
+                announceChange(data.sid);
+            }
             return reply;
         } catch (error) {
             if (portalRoom() && !(error instanceof PublicError)) {
@@ -486,7 +489,7 @@
                 if (active !== link || !hasAccess() || scope().sid !== local.sid) return;
                 flow++; // Discard reads made before this acknowledged permission change.
                 if (feature === 'board') advertiseHead(link,headOf(state.board),headAccess);
-                state = {...state, access:result.access};
+                state = {...state, access:result.access, rosterRev:undefined};
             } finally { refresh(); }
         });
     }
@@ -683,14 +686,51 @@
 
     // Subscribe only after confirmed admission. The presenter's screen and any permitted
     // webcams can coexist; neither changes voice/board, and a hidden tab stops receiving video.
+    // Data packets carry no authority or content. They only accelerate the next
+    // authenticated read. Lost packets are repaired by the normal lease renewal.
+    const changeTopic = 'baci.invalidate.1';
+    function announceChange(sid) {
+        const local = active?.room.localParticipant;
+        if (!staff || !sid || local?.sid !== sid || !hasAccess() || !local.permissions?.canPublishData) return;
+        local.publishData?.(new Uint8Array([1]),{reliable:true,topic:changeTopic}).catch(()=>{});
+    }
+    function nudgeStatus(link) {
+        if (!portalRoom() || active !== link || !hasAccess() || statusFailures || link.nudge) return;
+        // Spread fan-out, coalesce bursts and avoid turning a cue into a request storm.
+        const delay = Math.max(0,(link.nextNudge || 0)-since()) + 80 + Math.random()*420;
+        link.nudge = setTimeout(()=>{
+            link.nudge = null;
+            if (active !== link || !hasAccess() || statusFailures) return;
+            link.nextNudge = since()+2000;
+            refresh();
+        },delay);
+    }
+    const economical = () => network?.saveData || ['slow-2g','2g','3g'].includes(network?.effectiveType);
+    function cameraLayers(profile,codec) {
+        // Don't spend extra uplink on unknown/weak networks or small cameras.
+        if (!portalRoom() || !staff || codec !== 'vp8' || profile.width < 480 || !lk.VideoPreset
+            || network?.effectiveType !== '4g' || economical() || since() < slowUntil
+            || active?.room.localParticipant.connectionQuality !== 'excellent') return {simulcast:false};
+        return {simulcast:true, videoSimulcastLayers:[new lk.VideoPreset(120,120,25000,8)]};
+    }
+    const requestedLayer = new WeakMap();
     function updateSubscriptions() {
         if (!active || !connected()) return;
         const live = hasAccess();
+        if (active.constrained && since() >= active.recoverAfter && ['good','excellent'].includes(active.room.localParticipant.connectionQuality)) active.constrained = false;
         for (const person of active.room.remoteParticipants.values()) {
             for (const pub of person.trackPublications.values()) {
                 const wanted = (live && pub.kind === lk.Track.Kind.Audio && receiveAudio(person,pub)
                     && pub === person.getTrackPublication(pub.source)) || canReceiveVideo(person, pub);
                 if (pub.isDesired !== wanted) pub.setSubscribed(wanted);
+                if (portalRoom() && wanted && pub.source === cameraSource && pub.setVideoQuality && lk.VideoQuality) {
+                    const low = economical() || active.constrained;
+                    const layer = low ? lk.VideoQuality.LOW : lk.VideoQuality.HIGH;
+                    if (requestedLayer.get(pub) !== layer) {
+                        pub.setVideoQuality(layer);
+                        requestedLayer.set(pub,layer);
+                    }
+                } else requestedLayer.delete(pub);
             }
         }
     }
@@ -1368,7 +1408,7 @@
     function makeRoom() {
         return new lk.Room({
             adaptiveStream:false, // Enlarging a tile must not request another receiver or quality layer.
-            dynacast:true, // Suspend unused layers if explicitly enabled later; publishers still use one layer.
+            dynacast:true, // Suspend unused layers if explicitly enabled later; only eligible large cameras add a low layer.
             singlePeerConnection:false, // Preserve the tested first-speaker fix; publishing does not renegotiate the receiving PC.
             audioCaptureDefaults:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},
             publishDefaults:{audioPreset:{maxBitrate:12000,priority:'high'},dtx:true,red:false,forceStereo:false},
@@ -1500,14 +1540,30 @@
                 lk.RoomEvent.AudioPlaybackStatusChanged,lk.RoomEvent.ConnectionStateChanged]) {
                 room.on(event, () => {
                     if (active !== link) return;
+                    if (staff && (event===lk.RoomEvent.ParticipantConnected || event===lk.RoomEvent.ParticipantDisconnected)) nudgeStatus(link);
                     if (event===lk.RoomEvent.ConnectionStateChanged && room.state===lk.ConnectionState.Reconnecting) rememberMedia(link);
                     render();
                 });
             }
             if (lk.RoomEvent.DataReceived && lk.DataPacket_Kind?.LOSSY !== undefined) {
                 room.on(lk.RoomEvent.DataReceived, (payload, person, kind, topic) => {
+                    if (topic === changeTopic) {
+                        if (kind === lk.DataPacket_Kind.RELIABLE && payload?.length === 1 && payload[0] === 1
+                            && person?.permissions?.canPublishData && room.remoteParticipants.get(person.identity) === person) nudgeStatus(link);
+                        return;
+                    }
                     if (topic === headTopic) receiveBoardHead(link,payload,person,kind);
                     else receiveBoardCue(link,payload,person,kind,topic);
+                });
+            }
+            if (portalRoom() && lk.RoomEvent.ConnectionQualityChanged) {
+                room.on(lk.RoomEvent.ConnectionQualityChanged,(quality,person)=>{
+                    if (active !== link || person !== room.localParticipant) return;
+                    if (quality === 'poor' || quality === 'lost') {
+                        link.constrained = true;
+                        link.recoverAfter = since()+15000;
+                    }
+                    updateSubscriptions();
                 });
             }
             room.on(lk.RoomEvent.ActiveSpeakersChanged, speakers => {
@@ -1531,6 +1587,7 @@
             room.on(lk.RoomEvent.ParticipantPermissionsChanged, (_before, person) => {
                 if (active !== link) return;
                 if (person === room.localParticipant) {
+                    nudgeStatus(link);
                     if (!maySpeak(person) && link.mix) disposeMix(link);
                     else if (!maySpeak(person) && person.isMicrophoneEnabled) person.setMicrophoneEnabled(false).catch(() => {});
                     if (!mayCamera(person)) stopCamera(link);
@@ -1684,6 +1741,7 @@
             const wantTicket = portalRoom() && !!lk?.Room && !active && !retiring && !connecting && !dormant && wanted && since() >= retryAt;
             const result = await api('status', {...local, ...(wantTicket ? {wantTicket:true,practice:optedIntoTest} : {}), ...(pulseOnly ? {} : position), chat:chatCursor, people:people && !pulseOnly,
                 ...(slowLink ? {slowLink:true} : {}), ...(pulseOnly ? {pulseOnly:true,compact:true} : {}),
+                ...(staff && portalRoom() ? {deltaRoster:true,rosterRev:hasAccess() && state.members && state.access ? state.rosterRev : undefined} : {}),
                 profilesRev:hasAccess() ? state.profilesRev : undefined, qualityRev:hasAccess() ? state.qualityRev : undefined});
             if (captured !== flow || stopped) return;
             if (since()-requestedAt > 1800) slowUntil = since()+90000;
@@ -1696,6 +1754,10 @@
             if (savedMedia && (result.lesson!==savedMedia.lesson || result.epoch!==savedMedia.epoch || result.phase!=='live')) forgetMedia();
             const prior = state;
             if (result.admitted && result.epoch === prior.epoch && result.lesson === prior.lesson) {
+                if (result.rosterRev && result.rosterRev === prior.rosterRev) {
+                    result.members ??= prior.members;
+                    result.access ??= prior.access;
+                }
                 if (result.profilesRev && result.profilesRev === prior.profilesRev) result.profiles ??= prior.profiles;
                 if (result.qualityRev && result.qualityRev === prior.qualityRev) result.quality ??= prior.quality;
             }
@@ -1819,9 +1881,11 @@
                 // A long calm stretch (nothing to show, nothing changed) stretches the heartbeat
                 // a little further; any board activity, chat, outage or phase change snaps it
                 // back. The stretch stays well inside the 12 s pulse TTL.
+                const idle = portalRoom() && hasAccess() && calmPolls >= 3 && !busy && !statusFailures
+                    && !state.mediaPending && !state.chatMore && since() >= slowUntil && !economical();
                 const interval = pending ? 760 : lobbyWait && state.phase === 'starting' ? 800
                     : lobbyWait && state.phase === 'live' ? 1100
-                    : lobbyWait ? 2200 : quick ? 1900 : hasAccess() ? (calmPolls >= 3 ? 5600 : 4200)
+                    : lobbyWait ? 2200 : idle ? (staff ? 3200 : 7100) : quick ? 1900 : hasAccess() ? (calmPolls >= 3 ? 5600 : 4200)
                     : (document.hidden || (!staff && !wanted)) ? 9600 : 4200;
                 const jitter = pending ? 190 : lobbyActive ? 180 : lobbyWait ? 250 : quick ? 270 : 900;
                 statusAt = wanted && !active && !connecting && retryAt > now ? Math.max(now+60,retryAt) : now + interval + Math.random()*jitter;
@@ -2044,7 +2108,7 @@
             if (reuse) {
                 await track.replaceTrack(outgoing,true);
                 if (valid()) await track.unmute();
-            } else await local.publishTrack(track, {source:cameraSource, videoCodec:codec, simulcast:false, backupCodec:false,
+            } else await local.publishTrack(track, {source:cameraSource, videoCodec:codec, ...cameraLayers(cameraVideo,codec), backupCodec:false,
                 videoEncoding:{maxBitrate:cameraVideo.bitrate,maxFramerate:frameRate},degradationPreference:'maintain-resolution'});
             keep = valid();
             if (!keep && link.cameraTrack !== track) {

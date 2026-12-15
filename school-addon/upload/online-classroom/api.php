@@ -125,6 +125,11 @@ cl_json_reply(static function (): array {
                     'guest'=>cl_guest_state($lesson, $class),
                     'mediaPending'=>($lesson['media_pending'] ?? false) === true];
             }
+            // Only suppress unchanged snapshots, never the authority checks above.
+            if ($allowed && !empty($context['portal']) && isset($result['members']) && ($body['deltaRoster'] ?? false) === true) {
+                $result['rosterRev'] = substr(hash('sha256', json_encode([$result['members'], $result['access']], JSON_THROW_ON_ERROR)), 0, 24);
+                if (($body['rosterRev'] ?? null) === $result['rosterRev']) unset($result['members'], $result['access']);
+            }
             return $result;
         }
         if ($lesson && ($lesson['year'] !== $class['year'] || !cl_can_lesson($lesson, $actor))) {

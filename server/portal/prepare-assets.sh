@@ -2,7 +2,7 @@
 # Precompress public room files once, not on each cold browser request.
 set -euo pipefail
 base=$1
-out=$base/server/portal/static-523
+out=$base/server/portal/static-524
 install -d -m 0755 "$out"
 for file in classroom.css classroom.js classroom-entry.js board.js room-attention.js livekit-client.umd.js; do
   src=$base/school-addon/upload/online-classroom/assets/$file

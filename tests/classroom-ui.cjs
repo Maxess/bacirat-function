@@ -1620,3 +1620,50 @@ test('portal never restores media into a different lesson',async()=>{
     f.change('teacher-1',{canPublish:true,canPublishSources:[1,2]}); await f.advance(5000);
     assert.equal(mix.size,0); assert.equal(f.publications.filter(p=>p.opts.source==='camera').length,1);
 });
+
+test('portal uses local connection quality to reduce video and restores after a stable interval',async()=>{
+    const f=fixture(false); f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; await f.advance(3000);
+    const room=f.room, host=room.remoteParticipants.get('teacher-1'), local=room.localParticipant;
+    f.change(host.identity,camera);
+    const cam=f.remoteTrack(host,'camera',f.fixtureVideo()), layers=[];
+    cam.setVideoQuality=q=>layers.push(q);
+    const quality=q=>{local.connectionQuality=q;room.emit('ConnectionQualityChanged',q,local);};
+    quality('poor'); quality('good'); await f.advance(5000);
+    assert.deepEqual(layers,[0]); await f.advance(18000);
+    assert.deepEqual(layers,[0,2]); assert.equal(cam.isDesired,true);
+});
+
+test('portal invalidation hints coalesce and never substitute for authenticated reads',async()=>{
+    const f=fixture(false); f.elements.classroom.dataset.api='/?app=room&route=api';
+    f.srv.phase='live'; await f.advance(3000); const room=f.room, host=room.remoteParticipants.get('teacher-1');
+    await f.status();const start=f.requests.length;
+    const hint=()=>room.emit('DataReceived',new Uint8Array([1]),host,0,'baci.invalidate.1');
+    hint();await f.advance(600);assert.equal(f.requests.length,start);
+    host.permissions={canPublishData:true};for(let i=0;i<100;i++)hint();
+    await f.advance(700);assert.deepEqual(f.requests.slice(start).map(r=>r.action),['status']);
+});
+
+test('quiet portal class stays below 1400 status reads per 31 users in five virtual minutes',async()=>{
+    let count=0,bytes=0;
+    for(let i=0;i<31;i++) {
+        const f=fixture(i===0); f.elements.classroom.dataset.api='/?app=room&route=api';
+        f.srv.phase='live';await f.advance(3000);const start=f.requests.length;
+        await f.advance(300000);
+        for(const r of f.requests.slice(start)) if(r.action==='status') {
+            count++;bytes+=Buffer.byteLength(JSON.stringify(r));assert.ok(r.sid);
+        }
+    }
+    console.log({count,bytes});assert.ok(count>1100 && count<1400);
+});
+
+for(const effectiveType of ['4g','2g']) test('portal large VP8 camera layer policy on '+effectiveType,async()=>{
+    const f=fixture(true,0,{largeCamera:true,network:{effectiveType}});
+    f.elements.classroom.dataset.api='/?app=room&route=api';
+    Object.assign(f.srv,{phase:'live',qualityEnabled:true,levels:{teacherCamera:'high',teacherScreen:'low'}});
+    await f.advance(3000);f.room.localParticipant.connectionQuality='excellent';
+    f.change('teacher-1',camera);await f.elements.camera.click();
+    const opts=f.publications[0].opts;
+    assert.equal(opts.simulcast,effectiveType==='4g');
+    if(opts.simulcast) assert.equal(opts.videoSimulcastLayers[0].bitrate,25000);
+});

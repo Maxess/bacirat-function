@@ -17,6 +17,11 @@ declare -A previous=(
   [$src/assets/classroom.js]=5e5d9ec42d8f400db8b05f2f5ba44d6a4953e6434cd12fbf0fe92aabb9a7b246
   [server/portal/public/index.php]=bc553f544d35e301d8cd3e2979676c7b7c357210fbef752e431ed98f07ed28a6
 )
+declare -A prior523=(
+  [$src/assets/classroom.js]=61203820ab734b57b99ff157e988e01ce979eac4dda91b2f4a13b3c5a7fc6754
+  [server/portal/public/index.php]=49f9d0f1b54b91b2b52c6dc6f751167fbea4bd52c16ae4a651c22cc1f0686994
+  [$src/api.php]=0af14c39a4b085a01add825accdcf03ddf53abd5a5a9b265e6e2a2edf9c6274c
+)
 declare -A prior522=(
   [$src/assets/classroom.js]=f6983cf911d37f4807579e9fae71bc7ddbec691677326cea93f2b5450fb3b07d
   [server/portal/public/index.php]=23d1ed1b37200c5898092b817c0a6541aceb7975227381136476984df9b3616b
@@ -111,7 +116,7 @@ for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
   hash=$(sha256sum "$target" | cut -d' ' -f1)
-  if [[ $hash == "${prior522[$file]:-}" || $hash == "${prior521[$file]:-}" || $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
+  if [[ $hash == "${prior523[$file]:-}" || $hash == "${prior522[$file]:-}" || $hash == "${prior521[$file]:-}" || $hash == "${prior520[$file]:-}" || $hash == "${prior519[$file]:-}" || $hash == "${prior518[$file]:-}" || $hash == "${prior517[$file]:-}" || $hash == "${prior516[$file]:-}" || $hash == "${prior515[$file]:-}" || $hash == "${prior514[$file]:-}" || $hash == "${previous[$file]:-}" || $hash == "${latest[$file]:-}" ]]; then
     if [[ $file == *.php ]]; then php -l "$file"; fi
     continue
   fi
@@ -129,7 +134,7 @@ install -m 0644 server/portal/fonts/* /opt/baci-portal/server/portal/fonts/
 for file in "${!pins[@]}"; do
   target=/opt/baci-portal/$file
   cmp -s "$file" "$target" && continue
-  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-523"
+  install -m 0600 "$target" "/etc/baci/${file//\//_}.before-524"
   tmp=$(mktemp "$target.XXXXXX")
   install -m 0644 "$file" "$tmp"
   mv "$tmp" "$target"

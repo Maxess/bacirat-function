@@ -63,7 +63,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
     const levels = () => srv.levels || {teacherCamera:'low',studentCamera:'low',teacherScreen:'low',studentScreen:'low'};
     const quality = () => {
         const role = staff ? 'teacher' : 'student', choices = srv.qualityEnabled ? levels() : {};
-        const camera = {low:[128,128,8,25000], medium:[256,256,12,150000], high:[360,360,20,350000]};
+        const camera = {low:[128,128,8,25000], medium:[256,256,12,150000], high:options.largeCamera?[480,480,18,350000]:[360,360,20,350000]};
         const screen = {low:[640,360,5,70000], medium:[854,480,10,249000], high:[1280,720,15,500000]};
         const profile = ([width,height,frameRate,bitrate]) => ({width,height,frameRate,bitrate});
         return {camera:profile(camera[choices[role+'Camera'] || 'low']),screen:profile(screen[choices[role+'Screen'] || 'low']),
@@ -154,7 +154,7 @@ function fixture(staff, autoSlot = 0, options = {}) {
     const lk={Room,LocalAudioTrack:class { async mute(){this.isMuted=true;} async unmute(){this.isMuted=false;} constructor(raw) { this.mediaStreamTrack=raw; } stop(){this.stopped=true;this.mediaStreamTrack.stop();} },LocalVideoTrack:class { constructor(raw) { const track=fixtureVideo(); track.mediaStreamTrack=raw;
         track.stop=()=>{ track.stopped=true; raw.stop(); }; return track; } },
         ConnectionState:{Connected:'connected',SignalReconnecting:'signalReconnecting',Reconnecting:'reconnecting'},Track:{Kind:{Audio:'audio',Video:'video'},Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'screen_share',ScreenShareAudio:'screen_share_audio'}},
-        DataPacket_Kind:{LOSSY:1,RELIABLE:0},DisconnectReason:{1:'CLIENT_INITIATED',2:'DUPLICATE_IDENTITY',4:'PARTICIPANT_REMOVED'},
+        VideoPreset:class {constructor(width,height,bitrate){Object.assign(this,{width,height,bitrate});}},VideoQuality:{LOW:0,HIGH:2},DataPacket_Kind:{LOSSY:1,RELIABLE:0},DisconnectReason:{1:'CLIENT_INITIATED',2:'DUPLICATE_IDENTITY',4:'PARTICIPANT_REMOVED'},
         ConnectionErrorReason:{NotAllowed:0,ServerUnreachable:1,InternalError:2,Cancelled:3,LeaveRequest:4,Timeout:5},
         isBrowserSupported:()=>srv.browserSupported!==false,RoomEvent:new Proxy({}, {get:(_,key)=>key})};
     function change(identity, perm) {
