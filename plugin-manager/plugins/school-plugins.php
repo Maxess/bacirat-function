@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-    const MPM_VERSION = '0.1.56';
+    const MPM_VERSION = '0.1.57';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -531,15 +531,27 @@ function mpm_cleanup_staged_release(array $swap): void
     }
 }
 
+// Only the catalog-approved connector has no media lifecycle. Retain the old
+// runtime and ledger unchanged, including when a later rollback is attempted.
+function mpm_bridge_only(array $manifest): bool
+{
+    return ($manifest['id'] ?? '') === 'school-classroom'
+        && ($manifest['routes']['bridge'] ?? '') === 'bridge.php'
+        && !array_diff(array_keys($manifest['routes']), ['page','bridge','job'])
+        && empty($manifest['hooks']);
+}
+
 function mpm_upgrade(PDO $db, string $dir, array $row, array $manifest, string $raw, array $files): string
 {
     if ($row['state'] !== 'disabled') {
         throw new MpmNotice('افزونه هنوز فعال است؛ پیش از نصب نسخهٔ دیگر باید غیرفعال شود.');
     }
-    if (mpm_owned_row($db, $row)['runtime'] !== null) {
+    $runtime = mpm_owned_row($db, $row)['runtime'];
+    $bridgeOnly = mpm_bridge_only($manifest);
+    if (!$bridgeOnly && $runtime !== null) {
         throw new MpmNotice('نشانگر اجرای قبلی هنوز تأیید نشده است؛ برای حفاظت از جلسه نصب انجام نشد. ابتدا وضعیت بی‌کاری VPS را در مدیر بررسی کن.');
     }
-    if (mpm_native_release($row)) mpm_require_classroom_idle($db, $row);
+    if (!$bridgeOnly && mpm_native_release($row)) mpm_require_classroom_idle($db, $row);
     $previous = mpm_previous_manifest_for_upgrade($dir, $row, $manifest);
     $direction = version_compare($manifest['version'], $row['version']);
     if ($manifest['format'] !== $previous['format']) {
@@ -1628,7 +1640,7 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
         if ($action === 'disable' || $action === 'prepare-update') {
             if ($action === 'prepare-update') {
                 if (!mpm_native_release($row) || $row['state'] !== 'enabled') throw new MpmNotice('افزونه برای آماده‌سازی ارتقا باید فعال باشد.');
-                mpm_require_classroom_idle($db, $row);
+                if (!mpm_bridge_only(mpm_manifest_for($dir,$row))) mpm_require_classroom_idle($db, $row);
             }
             mpm_state($db, $row, 'disabled');
             return 'غیرفعال شد؛ داده‌ها و فایل‌ها حفظ شدند.' . mpm_deactivate($db, $site, $dir, $row);
@@ -1730,8 +1742,10 @@ function mpm_post(PDO $db, ?array $site, string $origin, string $csrf): string
         if ($action === 'enable') {
             if ($row['state'] !== 'disabled') throw new MpmNotice('افزونه فعال است.');
             if (!mpm_native_release($row)) throw new MpmNotice('برای فعال‌سازی در این سایت ابتدا ZIP نسخهٔ یکپارچهٔ کلاس را نصب کن.');
-            if (mpm_owned_row($db, $row)['runtime'] !== null) throw new MpmNotice('اتاق قبلی هنوز بسته نشده است؛ ابتدا وضعیت VPS را بررسی کن.');
-            mpm_require_classroom_idle($db, $row);
+            if (!mpm_bridge_only($manifest)) {
+                if (mpm_owned_row($db, $row)['runtime'] !== null) throw new MpmNotice('اتاق قبلی هنوز بسته نشده است؛ ابتدا وضعیت VPS را بررسی کن.');
+                mpm_require_classroom_idle($db, $row);
+            }
             $values = mpm_settings($db, $dir, $row);
             if (isset($manifest['routes']['bridge'])) {
                 if (empty($values['bridge_key']) || empty($values['portal_origin'])) throw new MpmNotice('ابتدا اتصال پرتال را ذخیره کنید.');
@@ -1895,7 +1909,7 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
     echo '<section class="card mb-3"><h2>نصب یا به‌روزرسانی از ZIP</h2><form method="post" action="' . $action . '" enctype="multipart/form-data">';
     mpm_hidden($csrf, 'install');
     echo '<label>بستهٔ تأییدشده (حداکثر ۴ مگابایت) <input type="file" name="package" accept=".zip,application/zip" required></label>'
-        . '<p class="text-muted">نسخهٔ برابر یا قدیمی‌تر هم نصب می‌شود. فقط ZIP تأییدشده پذیرفته می‌شود؛ افزونه باید غیرفعال باشد و کلاس/ضبط فعال یا نشانگر runtime مانع نصب است. داده‌های دفتر پاک نمی‌شوند.</p>'
+        . '<p class="text-muted">نسخهٔ برابر یا قدیمی‌تر هم نصب می‌شود. فقط ZIP تأییدشده پذیرفته می‌شود؛ افزونه باید غیرفعال باشد. برای نسخهٔ صرفاً ارتباطی نیازی به تأیید سرور قبلی نیست. پیش از انتقال کلاس و ضبط را متوقف کنید. داده‌های دفتر پاک نمی‌شوند.</p>'
         . '<button class="btn btn-primary" type="submit">نصب یا به‌روزرسانی</button></form></section>';
     $dir = mpm_private_dir($site['private_dir']);
     $rows = mpm_query($db, 'SELECT * FROM ' . MPM_REGISTRY . ' ORDER BY slug')->fetchAll(PDO::FETCH_ASSOC);
@@ -1933,7 +1947,7 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
                 error_log('mtagbot plugin manager: runtime marker could not be read (' . get_class($error) . ')');
                 $runtimeError = 'وضعیت اجرای افزونه از پایگاه داده خوانده نشد.';
             }
-            if ($row['state'] === 'disabled' && mpm_native_release($row)) {
+            if ($row['state'] === 'disabled' && mpm_native_release($row) && !mpm_bridge_only($manifest ?? [])) {
                 try { $idleReport = mpm_classroom_idle_report($db, $row); }
                 catch (MpmNotice $error) { $idleReportError = $error->getMessage(); }
                 catch (Throwable $error) {
@@ -1958,13 +1972,14 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
         if ($runtimeError !== null) echo '<p role="alert">نشانگر اجرای قبلی خوانده نشد: ' . mpm_html($runtimeError) . '</p>';
         if ($idleReportError !== null) echo '<p role="alert">وضعیت بی‌کاری دفتر کلاس تأیید نشد: ' . mpm_html($idleReportError) . '</p>';
         $compatible = mpm_native_release($row);
-        $bridge = isset($manifest['routes']['bridge']);
+        $bridge = mpm_bridge_only($manifest ?? []);
+        if ($bridge && $runtime !== null) echo '<p>نشانگر سرور قبلی برای حفظ سابقه نگهداری شده و مانع فعال‌سازی ارتباط نیست.</p>';
         if ($bridge && $settingsReadable) mpm_bridge_form($db,$row,$values,$siteBase,$action,$csrf);
         $recoveryPairAllowed = $manifest && $settingsReadable && $compatible && $row['state'] === 'disabled'
             && is_string($runtime) && $runtime !== '' && $idleReport !== null && $idleReport['busy'] !== []
             && array_filter($idleReport['busy'], static fn(array $item): bool => ($item['kind'] ?? '') !== 'active') === [];
         if ($idleReport !== null && $idleReport['busy'] !== []) {
-            echo '<p role="alert">دفتر مالکِ کلاس هنوز ' . count($idleReport['busy']) . ' مورد کلاس/ضبط یا صف معتبر نشان می‌دهد. به‌روزرسانی و فعال‌سازی بسته است؛ از این صفحه نشانگرهای معتبر پاک نمی‌شوند.</p>';
+            echo '<p role="alert">دفتر مالکِ کلاس هنوز ' . count($idleReport['busy']) . ' مورد کلاس/ضبط یا صف معتبر نشان می‌دهد. این وضعیت مانع نصب نسخهٔ صرفاً ارتباطی نیست؛ برای نسخهٔ اجرایی ابتدا دفتر را بررسی کنید؛ از این صفحه نشانگرهای معتبر پاک نمی‌شوند.</p>';
         }
         if ($idleReport !== null && $idleReport['stale'] !== []) {
             echo '<p>در دفتر کلاس ' . count($idleReport['stale']) . ' اشاره‌گر یتیم یا متعلق به کار پایان‌یافته پیدا شد؛ این با زنگ/ضبط معتبر یکی نیست. تنظیمات و سابقه حفظ شده‌اند.</p>';
@@ -2079,9 +2094,9 @@ function mpm_render_settings(PDO $db, ?array $site, string $csrf, string $notice
         }
         if ($manifest || $row['state'] === 'enabled') {
             $enabled = $row['state'] === 'enabled';
-            $retryRoom = !$enabled && $runtime !== null && !$canReconcile;
-            $canEnable = !$enabled && $compatible && $runtime === null && $settingsReadable
-                && $idleReport !== null && $idleReport['busy'] === [] && $idleReport['stale'] === [];
+            $retryRoom = !$bridge && !$enabled && $runtime !== null && !$canReconcile;
+            $canEnable = !$enabled && $compatible && $settingsReadable && ($bridge || ($runtime === null
+                && $idleReport !== null && $idleReport['busy'] === [] && $idleReport['stale'] === []));
             if ($enabled || $retryRoom || $canEnable) {
                 echo '<form class="mb-3" method="post" action="' . $action . '">';
                 mpm_hidden($csrf, ($enabled || $retryRoom) ? 'disable' : 'enable', $slug);

@@ -19,7 +19,7 @@ SRC = ROOT / 'school-addon/upload/online-classroom'
 LEGACY = ARTIFACTS / 'school-classroom-pilot-v0.1.0.zip'
 LEGACY_SHA = 'bebc35a02f57346880373a034ee493b757a8017a12812a133ab957358d9de161'
 VERSION = '0.5.0'
-MANAGER_VERSION = '0.1.56'
+MANAGER_VERSION = '0.1.57'
 SITE_MANAGER_BASE_VERSION = '0.1.45'
 SITE_MANAGER_BASE_UPDATE_SHA = '9c3b1edadeaf1b94c689364e840aeae08337fd6672d0e4949b3b1ed3dea41c66'
 SITE_MANAGER_BASE_FULL_SHA = '820488cdcb168bb49a0f404fce28b7b5c9d8028d1e86a77175137b7df753a12e'
@@ -439,12 +439,15 @@ def main():
     site_managers(opts.output_dir, code.encode('utf-8'))
     # Site updates are independent of VPS binaries; new layout controls are negotiated per recording.
     outer = f'baci-classroom-site-upgrade-v{VERSION}.zip'
-    site_names = (upgrade, classroom)
+    patch = f'baci-bridge-manager-patch-v{MANAGER_VERSION}.zip'
+    write_zip(opts.output_dir / patch, {f'plugins/{name}': (HOST / 'plugins' / name).read_bytes()
+                                       for name in ('school-plugins.php','class-bridge.php')})
+    site_names = (patch, classroom)
     bundle = {name: (opts.output_dir / name).read_bytes() for name in site_names}
     bundle['START-HERE-fa.txt'] = (ROOT / f'docs/baci-classroom-site-v{VERSION}.fa.txt').read_bytes()
     write_zip(opts.output_dir / outer, bundle | {'SHA256SUMS.txt': checksums(bundle.items())})
     (opts.output_dir / f'SHA256SUMS-v{VERSION}.txt').write_bytes(checksums(
-        (name, (opts.output_dir / name).read_bytes()) for name in (*site_names, full_manager, outer)))
+        (name, (opts.output_dir / name).read_bytes()) for name in (*site_names, upgrade, full_manager, outer)))
     print(f'Built site archives; classroom manifest SHA-256: {expected}')
 
 

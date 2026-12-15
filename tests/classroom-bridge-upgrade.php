@@ -23,6 +23,12 @@ try {
     mpm_install($db,$dir,$packages.'0.4.44.zip');
     $row=mpm_row($db,$slug);
     mpm_write_settings($db,$dir,$row,['bell_hours'=>['1'=>['start'=>'08:00']]]);
+    $table=mpm_data_table($slug);
+    $ledger=mpm_check_store($db,$row);
+    $db->exec("UPDATE `$table` SET runtime='retired-vps' WHERE id=1");
+    $db->exec("INSERT INTO `$ledger` (bucket,item,payload) VALUES ('active','99','{}')");
+    try { mpm_install($db,$dir,$packages.'0.4.44.zip'); ensureBridge(false); }
+    catch (MpmNotice $e) { ensureBridge(str_contains($e->getMessage(),'نشانگر')); }
     ensureBridge(mpm_install($db,$dir,$packages.'0.5.0.zip'));
     ensureBridge(mpm_row($db,$slug)['owner']===$row['owner']);
     $_POST=['slug'=>$slug,'csrf'=>'test','action'=>'bridge-save','portal_origin'=>'https://class.example.org'];
@@ -30,12 +36,18 @@ try {
     mpm_post($db,$site,$origin,'test');
     $settings=mpm_settings($db,$dir,mpm_row($db,$slug));
     ensureBridge(strlen($settings['bridge_key'])===64 && $settings['bell_hours'][1]['start']==='08:00');
+    ob_start();
+    mpm_render_settings($db,$site,'test','');
+    $disabled=ob_get_clean();
+    ensureBridge(str_contains($disabled,'value="enable"') && !str_contains($disabled,'تلاش دوباره برای بستن'));
     $_POST['action']='enable';
     mpm_post($db,$site,$origin,'test');
     ob_start();
     mpm_render_settings($db,$site,'test','');
     $html=ob_get_clean();
     ensureBridge(str_contains($html,'plugins/class-bridge.php') && !str_contains($html,$settings['bridge_key']) && !str_contains($html,'route=events'));
+    ensureBridge(mpm_owned_row($db,$row)['runtime']==='retired-vps');
+    ensureBridge(mpm_store_json_row($db,$ledger,'active','99')['exists']);
     mpm_dispatch($db,$site,$slug,'job',PHP_SAPI==='cli'?'cli':'after-response');
     echo "PASS manager 0.4.44 -> 0.5.0, encrypted settings, existing ledger, activation and job\n";
 } finally {mpm_remove_tree($work);}
