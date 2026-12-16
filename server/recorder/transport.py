@@ -36,13 +36,16 @@ def safe_url(url):
 def post(url, headers, body, *, limit, seconds):
     parts = safe_url(url)
     path = parts.path + ('?' + parts.query if parts.query else '')
-    deadline = time.monotonic() + seconds
-    conn = http.client.HTTPSConnection(parts.hostname, context=CONTEXT, timeout=min(6, seconds))
+    start = time.monotonic()
+    deadline = start + seconds
+    sent = 0
+    media = headers.get('Content-Type','').startswith('multipart/form-data')
+    conn = http.client.HTTPSConnection(parts.hostname, context=CONTEXT, timeout=min(15 if media else 6, seconds))
 
     def bound(wait=12):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ProtocolError()
+            raise ProtocolError(reason=stage+'-deadline')
         if conn.sock is not None:
             conn.sock.settimeout(min(wait, remaining))
 
@@ -56,14 +59,16 @@ def post(url, headers, body, *, limit, seconds):
             conn.putheader(name, value)
         conn.endheaders()
         for chunk in body:
-            bound()
+            bound(60 if media else 12)
             conn.send(chunk)
+            sent += len(chunk)
         stage='response'
-        bound(60)
+        bound(90 if media else 60)
         res = conn.getresponse()
+        stage='read'
         raw = bytearray()
         while len(raw) <= limit:
-            bound()
+            bound(45 if media else 12)
             data = res.read1(min(65536, limit + 1 - len(raw)))
             if not data:
                 if res.length not in (0, None):  # read1() can return an early EOF with Content-Length remaining.
@@ -72,7 +77,7 @@ def post(url, headers, body, *, limit, seconds):
             raw.extend(data)
         raise ProtocolError()
     except (OSError, http.client.HTTPException, ValueError) as exc:
-        print("Transport failure:",type(exc).__name__,file=sys.stderr)
+        print('Transport failure:',stage,type(exc).__name__,'bytes_sent',sent,'elapsed',round(time.monotonic()-start,1),file=sys.stderr)
         raise ProtocolError(reason=stage+'-'+type(exc).__name__) from None
     finally:
         conn.close()
@@ -136,8 +141,8 @@ def multipart(url, fields, key, file):
             yield from iter(lambda: fp.read(65536), b'')
             yield tail
 
-        return post(url, {'Content-Type': 'multipart/form-data; boundary=' + boundary,
-                          'Content-Length': str(len(head) + size + len(tail))}, chunks(), limit=131072, seconds=150)
+        return post(url, {'User-Agent':'Baci-Recorder/1.0','Connection':'close','Content-Type': 'multipart/form-data; boundary=' + boundary,
+                          'Content-Length': str(len(head) + size + len(tail))}, chunks(), limit=131072, seconds=240)
 
 
 def identifier(value):

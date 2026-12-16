@@ -52,7 +52,9 @@ def render(directory, output):
             if not 0<samples<=48000*10800:
                 raise ValueError('Invalid Opus clock')
             duration=max(duration,delay/1000+samples/48000)
-            filters.append(f'[{i}:a]asetpts=PTS-STARTPTS,aresample=48000,adelay={delay}|{delay}[a{i}]')
+            # Regenerate audio timestamps from decoded samples. Preserve the
+            # wall-clock offset as silence even when an Opus stream resets PTS.
+            filters.append(f'[{i}:a]aresample=48000,asetpts=N/SR/TB,adelay={delay}|{delay}[a{i}]')
             audio.append(f'[a{i}]')
         else:
             duration=max(duration,delay/1000+video_seconds(filename))
@@ -60,7 +62,7 @@ def render(directory, output):
             filters.append(f'[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1,setpts=PTS-STARTPTS+{delay}/1000/TB[v{i}]')
             video.append((source,i))
     if audio:
-        filters.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95,apad=whole_len={int(duration*48000)}[a]')
+        filters.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95,apad=whole_len={int(duration*48000)},asetpts=N/SR/TB[a]')
     else:
         filters.append(f'anullsrc=r=48000:cl=stereo,atrim=duration={duration}[a]')
     filters.append(f'color=c=0x152032:s=960x540:r=15:d={duration}[base0]')
