@@ -17,7 +17,7 @@ $class=['id'=>10,'name'=>'هفتم1','key'=>cl_class_key('هفتم1'),'year'=>'1
 $teacher=['role'=>'teacher','office'=>null,'id'=>1,'identity'=>'teacher-1'];
 $student=['role'=>'student','year'=>$class['year'],'class'=>$class['key'],'identity'=>'student-1'];
 $t=(new DateTimeImmutable('2026-11-18 08:30:00',new DateTimeZone('Asia/Tehran')))->getTimestamp();
-$cfg=['bell_hours'=>[cl_period_key('زنگ ۱')=>['start'=>'08:00','end'=>'09:00']]];
+$cfg=['notice_present'=>true,'bell_hours'=>[cl_period_key('زنگ ۱')=>['start'=>'08:00','end'=>'09:00']]];
 $calls=[];
 $control=static function($cmd,$room,$claims,$pion)use(&$calls){checkBell($pion);$calls[]=[$cmd,$room,$claims];return ['ticket'=>str_repeat('a',64)];};
 $run=static fn($who,$body,$at)=>pionScheduled($s,$cfg,$class,$who,$body,$at,$control);
@@ -33,6 +33,14 @@ $deny($student,$join+['epoch'=>'old'],$t+3);
 $deny($student,$join+["record"=>true,"epoch"=>$epoch],$t+3);
 $deny($teacher,$join+["record"=>true],$t+3);
 $close=['action'=>'pion-close','epoch'=>$epoch];$deny($student,$close,$t+4);
+$db->exec("INSERT INTO class_schedules VALUES(12,2,'هفتم1','1405/1406','چهارشنبه','زنگ ۲','علوم')");
+foreach ([['identity'=>'teacher-2','id'=>2]+$teacher,['identity'=>'teacher-3','id'=>3,'office'=>'manager']+$teacher] as $other) {
+    $joined=$run($other,$join,$t+4);
+    checkBell(!$joined['owner'] && $joined['epoch']===$epoch && end($calls)[2]['Staff']);
+    $deny($other,$close,$t+4);
+    $deny($other,$join+['epoch'=>$epoch,'record'=>true],$t+4);
+}
+$deny(['identity'=>'teacher-4','id'=>4]+$teacher,$join,$t+4);
 checkBell($run($teacher,$close,$t+5)['closed']);
 $deny($teacher,$open,$t+6);$deny($student,$join+['epoch'=>$epoch],$t+7);
 checkBell($run($student,$join,$t+8)['waiting']);
@@ -46,6 +54,7 @@ checkBell(!pionImport($s,$pending,fn()=>['Active'=>500]+$report));
 checkBell(pionImport($s,$pending,fn()=>$report));
 checkBell(!pionImport($s,$pending,fn()=>$report));
 checkBell(!$s->rows('pion_pending',1) && count($s->rows('reports',10))===1);
+checkBell($s->get('portal-outbox',$pending['key'])['seconds']===['student-1'=>3]);
 $detail=cl_report_detail($s,$teacher,$pending['key']);
 checkBell($detail['seconds']===['student-1'=>3] && $detail['active_seconds']===4);
 checkBell(!cl_report_detail($s,['id'=>2]+$teacher,$pending['key']));
@@ -59,6 +68,8 @@ $deny($guest+['pion_epoch'=>$again['epoch']],['action'=>'pion-invite','epoch'=>$
 echo "PION-REPEAT-GUEST OK\n";
 $closeRepeat=['action'=>'pion-close','epoch'=>$again['epoch']];
 $active=$s->get('pion_active','10');
+$active['notice_absent']=true;
+$active['notice_present']=false;
 $active['movie']=['target'=>['provider'=>'bale','chat'=>'test','bot'=>'revision'],'delay'=>180];
 $s->put('pion_active','10',$active);
 $s->put('portal','settings',['recording_delay_minutes'=>cl_rec_parse_delay('۵')]);
@@ -69,7 +80,16 @@ $s->put('portal','settings',['recording_delay_minutes'=>30]);
 $second=['Room'=>['Lesson'=>'pion:bell-10-'.$again['epoch'],'Epoch'=>$again['epoch']],
     'Started'=>$t+10,'Ended'=>$t+15,'Active'=>4,'Seconds'=>[],'First'=>[]];
 checkBell(pionImport($s,$repeatJob,fn()=>$second));
+checkBell($s->get('portal-outbox',$repeatJob['key'])['roster']===$active['roster']);
 $movie=$s->get('pion_movies',$again['epoch']);
 checkBell($movie['after']===$t+315 && $movie['target']===$repeatJob['movie']['target'] && $movie['id']===$repeatJob['key']);
 checkBell(!$s->get('pion_movies',$epoch));
 echo "PION-MOVIE-QUEUE OK\n";
+$fixture=['active_seconds'=>300,'pion_recovered'=>false,'roster'=>['student-1'=>'الف','student-2'=>'ب','student-3'=>'ج'],
+    'attendance_min_minutes'=>2,'seconds'=>['student-1'=>120,'student-2'=>119],'first_seen'=>['student-1'=>1,'student-2'=>2]];
+checkBell(pionNoticeBatch($fixture,[])===null);
+checkBell(pionNoticeBatch(['pion_recovered'=>true]+$fixture,['notice_absent'=>true])===null);
+checkBell(pionNoticeBatch($fixture,['notice_present'=>true])['roster']===['student-1'=>'الف']);
+$absent=pionNoticeBatch($fixture,['notice_absent'=>true]);
+checkBell($absent['roster']===['student-2'=>'ب','student-3'=>'ج'] && $absent['seconds']===['student-2'=>119]);
+echo "PION-NOTICES OK\n";

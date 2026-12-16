@@ -76,6 +76,12 @@ if ($actor['role']==='teacher' && !cl_assigned($actor,$slot['teacher'])) continu
 <input name="recordingDelay" type="text" inputmode="numeric" maxlength="3" pattern="[0-9۰-۹٠-٩]{1,3}" required value="<?=cl_rec_delay($config)?>"></label>
 <small>۱ تا ۷۲۰ دقیقه؛ پیش‌فرض ۱۸۰. برای کلاس‌هایی که از این پس بسته می‌شوند. ساخت دستی این تأخیر را ندارد.</small>
 <label>حداکثر افراد هر اتاق<input name="capacity" type="number" required min="4" max="220" value="<?=(int)($config['max_participants']??4)?>"></label>
+<?php if (function_exists('pionNoticeBatch')): ?>
+<fieldset><legend>اعلان پایان کلاس از طریق ربات مدرسه</legend>
+<label class="remember"><input type="checkbox" name="notice_present" <?=!empty($config['notice_present'])?'checked':''?>> ارسال زمان ورود و مدت حضور دانش‌آموزان حاضر</label>
+<label class="remember"><input type="checkbox" name="notice_absent" <?=!empty($config['notice_absent'])?'checked':''?>> ارسال غیبت یا حضور کمتر از حد معتبر</label>
+<small>برای کلاس‌های جدید موتور Pion، به مخاطبان متصل به ربات‌های فعال مدرسه. گزارش ناقص بازیابی‌شده ارسال نمی‌شود.</small></fieldset>
+<?php endif ?>
 <label>حداقل حضور معتبر (دقیقه)<input type="number" name="attendance_min_minutes" required min="0" max="120" value="<?=cl_attendance_minimum($config)?>"></label><button>ذخیره</button></form></details>
 <details><summary>همگام‌سازی با مدرسه</summary><p>آخرین دریافت: <?=cl_day($snapshot['time'])->format('Y-m-d H:i')?> · گزارش‌های در صف: <?=(int)$db->query("SELECT COUNT(*) FROM ".LOCAL_STORE." WHERE bucket='portal-outbox'")->fetchColumn()?></p>
 <form method="post"><?=$token?><p>اگر مشخصات ورود شما تغییر نکند، نشست فعلی مدیر حفظ می‌شود. سایر نشست‌ها پایان می‌یابند. فقط خارج از ساعات کلاس اجرا کنید.</p><button name="sync">دریافت اطلاعات جدید</button></form></details>

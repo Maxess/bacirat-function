@@ -97,6 +97,23 @@ function pionAdmission(ClassroomStore $s,array $class,array $actor,array $lab): 
 }
 
 // Called inside the portal class lock; no timer or additional school request.
+function pionNoticeBatch(array $row,array $bell): ?array
+{
+    // Keep the local report complete. Only send selected pupils to the school.
+    if ($row['active_seconds']<=0 || $row['pion_recovered'] || (empty($bell['notice_present']) && empty($bell['notice_absent']))) return null;
+    $batch=array_intersect_key($row,array_flip(['id','phase','year','class_id','class_name','subject','date','period',
+        'started','ended','active_seconds','repeat_of','attendance_min_minutes','first_seen','seconds','roster']));
+    $minimum=60*cl_attendance_minimum($row);
+    foreach ($row['roster'] as $who=>$name) {
+        $duration=$row['seconds'][$who]??0;
+        $present=($duration>0 || isset($row['first_seen'][$who])) && $duration>=$minimum;
+        if (empty($bell[$present?'notice_present':'notice_absent'])) {
+            unset($batch['roster'][$who],$batch['seconds'][$who],$batch['first_seen'][$who]);
+        }
+    }
+    return $batch['roster'] ? $batch : null;
+}
+
 function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,array $body,int $now,callable $control): array
 {
     $id=(string)$class['id'];
@@ -173,6 +190,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
             $current=['epoch'=>bin2hex(random_bytes(12)),'year'=>$class['year'],'host'=>$actor['identity'],
                 'slot'=>$slotId,'teacher'=>$slot['teacher'],'subject'=>$slot['subject'],'period'=>$slot['period'],
                 'class_name'=>$class['name'],'date'=>$date,'teacher_name'=>$slot['teacher_name'],
+                'notice_present'=>!empty($cfg['notice_present']),'notice_absent'=>!empty($cfg['notice_absent']),
                 'attendance_min_minutes'=>cl_attendance_minimum($cfg),'roster'=>cl_roster($s->db,$class),
                 'class'=>$class['id'],'start'=>$now,'end'=>$end,'key'=>$key];
             if ($repeat) $current['repeat_of']=$repeat;
@@ -180,12 +198,11 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
         }
     }
     if (!$current) return ['waiting'=>true];
-    if ($staff && ($current['host']!==$actor['identity'] || !cl_assigned($actor,$current['teacher']))) {
-        throw new ClassroomError(403,'ورود به این زنگ برای شما مجاز نیست.');
-    }
+    // Class access was checked above. Joining never transfers bell ownership.
+    $owner=$staff && $current['host']===$actor['identity'];
     $startRecording=($body['record']??false)===true;
     if ($startRecording) {
-        if ($action!=='pion-ticket'||!$requested||!$staff||isset($current['movie'])) throw new ClassroomError(403,'شروع ضبط مجاز نیست.');
+        if ($action!=='pion-ticket'||!$requested||!$owner||isset($current['movie'])) throw new ClassroomError(403,'شروع ضبط مجاز نیست.');
         $slotId=$current['slot'];
         if (empty(pionLab($class['id'])['movies']) || !cl_rec_enabled($cfg) || !$slotId || !($target=cl_rec_link($s,$class))
             || (cl_rec_bot($target['provider'])['revision']??null)!==$target['bot']
@@ -194,7 +211,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
         }
         $current['movie']=['target'=>$target,'delay'=>cl_rec_delay($cfg)];
     }
-    $reply=$control($staff&&isset($current['movie'])?'record-ticket':'ticket','bell-'.$id.'-'.$current['epoch'],['User'=>$actor['identity'],'SID'=>'PA_'.bin2hex(random_bytes(12)),
+    $reply=$control($owner&&isset($current['movie'])?'record-ticket':'ticket','bell-'.$id.'-'.$current['epoch'],['User'=>$actor['identity'],'SID'=>'PA_'.bin2hex(random_bytes(12)),
         'Name'=>cl_room_actor_name($actor+['name'=>'']),'Staff'=>$staff,'Deadline'=>$current['end']],true);
     if (!preg_match('/^[a-f0-9]{64}$/D',$reply['ticket'] ?? '')) throw new ClassroomError(503,'مجوز هسته دریافت نشد.');
     if ($new || $startRecording) {
@@ -208,7 +225,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
             throw $e;
         }
     }
-    return ['ticket'=>$reply['ticket'],'recording'=>isset($current['movie']),'epoch'=>$current['epoch'],'subject'=>$current['subject'],'period'=>$current['period']];
+    return ['ticket'=>$reply['ticket'],'owner'=>$owner,'recording'=>isset($current['movie']),'epoch'=>$current['epoch'],'subject'=>$current['subject'],'period'=>$current['period']];
 }
 
 // Durable handoff. A failed import cannot reserve the classroom or overwrite
@@ -261,6 +278,8 @@ function pionImport(ClassroomStore $s,array $bell,callable $control): bool
                 'teacher_name','active_seconds','started','ended']));
             $key=sprintf('%012d:%s',$row['created'],$id);
             $s->put('lesson',$id,$row);
+            $batch=pionNoticeBatch($row,$bell);
+            if ($batch!==null) $s->put('portal-outbox',$id,$batch);
             if (isset($bell['movie']) && empty($report['Recovered'])) {
                 $after=$end+60*$bell['movie']['delay'];
                 $s->put('pion_movies',$bell['epoch'],['epoch'=>$bell['epoch'],'class'=>$bell['class'],'year'=>$bell['year'],
@@ -323,8 +342,7 @@ function pionBook(ClassroomStore $s,array $class,array $actor,array $body): neve
 {
     $bell=$s->get('pion_active',(string)$class['id']);
     if (!$bell || $bell['end']<=time() || $bell['epoch']!==($body['epoch']??null) || $bell['year']!==$class['year']
-        || $actor['role']==='guest' || !cl_access_class($s->db,$class,$actor)
-        || (cl_is_staff($actor) && $actor['identity']!==$bell['host'])) throw new ClassroomError(403,'دسترسی به کتاب مجاز نیست.');
+        || $actor['role']==='guest' || !cl_access_class($s->db,$class,$actor)) throw new ClassroomError(403,'دسترسی به کتاب مجاز نیست.');
     $book=cl_book_for_slot($s,$class,$bell['subject']);
     if (!isset($book['edition'])) throw new ClassroomError(404,'برای درس کتاب محلی تعیین نشده است.');
     $path=cl_portal_book_path($book['edition']);

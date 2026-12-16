@@ -80,3 +80,32 @@ class AudioClock(unittest.TestCase):
                 raw=subprocess.check_output(cmd+['-i',str(film),'-ss',second,'-vf','crop=2:2:800:450','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-'])
                 self.assertEqual(len(raw),12)
                 for actual,want in zip(raw,expected): self.assertLess(abs(actual-want),15)
+
+    @unittest.skipUnless(shutil.which(os.getenv('FFMPEG','ffmpeg')), 'ffmpeg required')
+    def test_composite_variable_frame_clock_and_audio_tail(self):
+        # Sparse board updates, then a moving webcam; no fixed frame rate assumption.
+        import struct
+        cmd=[os.getenv('FFMPEG','ffmpeg'),'-nostdin','-v','error','-xerror']
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            scene=root/'1700000000000-128-1.ivf'
+            subprocess.run(cmd+['-f','lavfi','-i','color=white:s=160x100:r=5:d=0.6',
+                '-f','lavfi','-i','color=red:s=160x100:r=5:d=0.6',
+                '-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0','-r','5','-c:v','libvpx',str(scene)],check=True)
+            data=bytearray(scene.read_bytes())
+            struct.pack_into('<II',data,16,90000,1)
+            pos=32
+            for ms in [0,300,500,3000,3100,3200]:
+                struct.pack_into('<Q',data,pos+4,90*ms)
+                pos+=12+struct.unpack_from('<I',data,pos)[0]
+            self.assertEqual(pos,len(data))
+            scene.write_bytes(data)
+            subprocess.run(cmd+['-f','lavfi','-i','sine=duration=6','-c:a','libopus',str(root/'1700000000000-1-1.ogg')],check=True)
+            film=root/'film.mp4'
+            render(root,film)
+            raw=subprocess.check_output(cmd+['-i',str(film),'-an','-vf','fps=10,crop=2:2:800:450','-pix_fmt','rgb24','-f','rawvideo','-'])
+            self.assertLessEqual(abs(len(raw)//12-60),1)
+            self.assertGreater(min(raw[25*12:25*12+3]),230)
+            self.assertGreater(raw[32*12],225)
+            self.assertLess(raw[32*12+1],25)
+            self.assertLess(max(raw[57*12:57*12+3]),80)

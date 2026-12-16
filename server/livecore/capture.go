@@ -24,7 +24,7 @@ type sink interface {
 	Close() error
 }
 
-func (c *Capture) start(k Key, l *link, composite bool) chan *rtp.Packet {
+func (c *Capture) start(k Key, l *link, composite bool) chan arrival {
 	if c == nil || c.Room != k || l.source == CameraLow || (composite && !l.audio() && l.source != ArchiveBoard) {
 		return nil
 	}
@@ -33,7 +33,7 @@ func (c *Capture) start(k Key, l *link, composite bool) chan *rtp.Packet {
 	if composite && source == ArchiveBoard {
 		source = 128
 	}
-	q := make(chan *rtp.Packet, 256)
+	q := make(chan arrival, 256)
 	go func() {
 		defer func() {
 			for range q {
@@ -63,7 +63,10 @@ func (c *Capture) start(k Key, l *link, composite bool) chan *rtp.Packet {
 		// Reserve room for the journal/DB. A partial file prevents delivery.
 		nextCheck := time.Now()
 		gate := frameGate{request: l.keyframe, ordered: true}
-		for p := range q {
+		clock := &captureClock{sink: w, audio: l.audio()}
+		for x := range q {
+			p := x.p
+			clock.at = x.at
 			if time.Now().After(nextCheck) {
 				if !captureSpace(c.Directory) {
 					w.Close()
@@ -73,9 +76,9 @@ func (c *Capture) start(k Key, l *link, composite bool) chan *rtp.Packet {
 				nextCheck = time.Now().Add(5 * time.Second)
 			}
 			if l.audio() {
-				err = w.WriteRTP(p)
+				err = clock.WriteRTP(p)
 			} else {
-				err = gate.push(p, w)
+				err = gate.push(p, clock)
 			}
 			if err != nil {
 				w.Close()
@@ -83,11 +86,17 @@ func (c *Capture) start(k Key, l *link, composite bool) chan *rtp.Packet {
 				return
 			}
 		}
-		if !l.audio() && gate.drain(w, true) != nil {
+		if !l.audio() && gate.drain(clock, true) != nil {
 			w.Close()
 			return
 		}
-		if w.Close() != nil || os.Rename(f.Name(), strings.TrimSuffix(f.Name(), ".part")) != nil {
+		if clock.start.IsZero() {
+			w.Close()
+			os.Remove(f.Name()) // no decodable media, only a container header
+			return
+		}
+		name := strings.Replace(filepath.Base(f.Name()), fmt.Sprint(start), fmt.Sprint(clock.start.UnixMilli()), 1)
+		if w.Close() != nil || os.Rename(f.Name(), filepath.Join(c.Directory, strings.TrimSuffix(name, ".part"))) != nil {
 			log.Print("capture finalization failed")
 		}
 	}()

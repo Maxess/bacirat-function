@@ -99,17 +99,18 @@ const (
 )
 
 type Event struct {
-	Presence *Presence `json:",omitempty"`
-	View     *View     `json:",omitempty"`
-	Enabled  bool      `json:",omitempty"`
-	Ink      uint8     `json:",omitempty"`
-	Page     *Page     `json:",omitempty"`
-	Seq      uint64
-	Kind     Kind
-	Member   Member
-	Text     string
-	Points   []Point
-	At       time.Time
+	Supervised *bool     `json:",omitempty"`
+	Presence   *Presence `json:",omitempty"`
+	View       *View     `json:",omitempty"`
+	Enabled    bool      `json:",omitempty"`
+	Ink        uint8     `json:",omitempty"`
+	Page       *Page     `json:",omitempty"`
+	Seq        uint64
+	Kind       Kind
+	Member     Member
+	Text       string
+	Points     []Point
+	At         time.Time
 }
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
@@ -301,12 +302,20 @@ func (st *state) flushMedia() {
 		}
 	}
 }
+func (st *state) hasStaff() bool {
+	for _, p := range st.people {
+		if p.member.Staff {
+			return true
+		}
+	}
+	return false
+}
 func (st *state) remove(s *Session, why error) {
 	for _, l := range s.links {
 		st.detach(l)
 	}
 	delete(st.people, s.member.User)
-	if s.member.Staff && st.teaching {
+	if s.member.Staff && st.teaching && !st.hasStaff() {
 		st.teaching = false
 		for _, p := range st.people {
 			st.markMedia(p)
@@ -328,6 +337,13 @@ func (st *state) emit(e Event) {
 		if e.Kind == MediaUp || e.Kind == MediaDown || e.Kind == Left {
 			v := st.attendance.presence(e.Member.User, st.now)
 			e.Presence = &v
+			if e.Member.Staff {
+				supervised := st.attendance.staff > 0
+				e.Supervised = &supervised
+				if e.Kind == Left {
+					e.Enabled = st.teaching
+				}
+			}
 		}
 		diskEvent := e
 		diskEvent.Presence = nil

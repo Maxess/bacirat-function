@@ -29,6 +29,7 @@ var api = w.NewAPI()
 var epoch time.Time
 var measuring atomic.Bool
 var delays [2000]atomic.Int64
+var markers = os.Getenv("MARKERS") == "1"
 var recording = os.Getenv("RECORD") == "1"
 var churn = os.Getenv("CHURN") == "1"
 var stable = os.Getenv("STABLE") == "1"
@@ -47,14 +48,14 @@ func must(e error) {
 }
 
 type client struct {
-	id, room    string
-	ws          *websocket.Conn
-	mu          sync.Mutex
-	pcs         map[string]*w.PeerConnection
-	gotA, gotV  atomic.Int64
-	up, archive *w.TrackLocalStaticSample
-	leaving     atomic.Bool
-	allowed     atomic.Bool
+	id, room          string
+	ws                *websocket.Conn
+	mu                sync.Mutex
+	pcs               map[string]*w.PeerConnection
+	gotA, gotV        atomic.Int64
+	up, archive, tone *w.TrackLocalStaticSample
+	leaving           atomic.Bool
+	allowed           atomic.Bool
 }
 
 func (c *client) send(m M) { c.mu.Lock(); defer c.mu.Unlock(); must(c.ws.WriteJSON(m)) }
@@ -114,6 +115,17 @@ func (c *client) peer(id string) *w.PeerConnection {
 				audio.Add(1)
 				c.gotA.Add(1)
 				ms := int(time.Since(epoch).Milliseconds())
+				// In marker mode the Opus padding length identifies the publisher.
+				// Ignore queued audio from the previous pair, and exclude warmup.
+				if markers {
+					if len(pkt.Payload) < 3 || pkt.Payload[1] != 0x41 || ms < 2000 {
+						continue
+					}
+					user := int(pkt.Payload[2])
+					if user < 1 || user > 4 || (user-1)/2 != ms/2000%2 {
+						continue
+					}
+				}
 				if ms/2000 != prev {
 					prev = ms / 2000
 					delays[ms%2000].Add(1)
@@ -220,11 +232,11 @@ func join(r, i int) *client {
 		if recording {
 			ep = fmt.Sprintf("%024x", r+1)
 			lesson = fmt.Sprintf("pion:bell-%d-%s", r+1, ep)
-			if i == 0 || i == 1 {
+			if i == 0 || !switches && i == 1 {
 				route = "record-ticket"
 			}
 		}
-		b, _ := json.Marshal(M{"Lesson": lesson, "Epoch": ep, "User": c.id, "SID": "s" + c.id, "Staff": i == 0 || recording && i == 1, "Deadline": boot.Unix() + 10000})
+		b, _ := json.Marshal(M{"Lesson": lesson, "Epoch": ep, "User": c.id, "SID": "s" + c.id, "Staff": i == 0 || recording && !switches && i == 1, "Deadline": boot.Unix() + 10000})
 		resp, e := hc.Post("http://local/"+route, "application/json", bytes.NewReader(b))
 		must(e)
 		must(json.NewDecoder(resp.Body).Decode(&m))
@@ -249,7 +261,10 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 	if v {
 		kind, mime, right = w.RTPCodecTypeVideo, w.MimeTypeVP8, 2
 	}
-	if len(archive) > 0 {
+	if len(archive) > 0 && !v {
+		id = "tone"
+		right = 16
+	} else if len(archive) > 0 {
 		id = "archive"
 		right = 64
 	}
@@ -259,7 +274,9 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 		op = "publish"
 		t, e := w.NewTrackLocalStaticSample(w.RTPCodecCapability{MimeType: mime}, "media", "test")
 		must(e)
-		if len(archive) > 0 {
+		if len(archive) > 0 && !v {
+			c.tone = t
+		} else if len(archive) > 0 {
 			c.archive = t
 		} else {
 			c.up = t
@@ -293,7 +310,7 @@ func main() {
 	configureLoss()
 	n, _ := strconv.Atoi(os.Args[2])
 	seconds, _ := strconv.Atoi(os.Args[3])
-	if stable && !switches || n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording || churn) {
+	if stable && !switches || n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording && !stable || churn) {
 		panic("invalid test options")
 	}
 	for i := range activePair {
@@ -323,6 +340,19 @@ func main() {
 			a = append(a, b)
 		}
 	}
+	var scene [][]byte
+	if recording && switches {
+		file, err := os.Open("scene.ivf")
+		must(err)
+		defer file.Close()
+		reader, _, err := ivfreader.NewWith(file)
+		must(err)
+		for len(scene) < 40 {
+			b, _, err := reader.ParseNextFrame()
+			must(err)
+			scene = append(scene, b)
+		}
+	}
 	pubs := 5
 	if switches || recording {
 		pubs = 3
@@ -339,7 +369,7 @@ func main() {
 			c := join(r, i)
 			room = append(room, c)
 			users = append(users, c)
-			if !gal && i > 0 && i < pubs && !(recording && i == 1) {
+			if !gal && i > 0 && i < pubs && !(recording && !switches && i == 1) {
 				room[0].send(M{"Op": "grant", "User": c.id, "SID": "s" + c.id, "Rights": 1})
 			}
 		}
@@ -350,6 +380,9 @@ func main() {
 		}
 		if recording {
 			room[0].open(room[0], true, true)
+			if switches {
+				room[0].open(room[0], false, true)
+			}
 		}
 		time.Sleep(150 * time.Millisecond)
 		for j := 0; j < 10; j++ {
@@ -390,8 +423,19 @@ func main() {
 				sample := media.Sample{Data: v[i/5%len(v)], Duration: 100 * time.Millisecond}
 				must(room[0].up.WriteSample(sample))
 				if recording {
+					if switches {
+						sample.Data = scene[i/5%40]
+					}
 					must(room[0].archive.WriteSample(sample))
 				}
+			}
+			if recording && switches {
+				// Recording-only reference: white + tone / black + silence.
+				data := a[i%len(a)]
+				if i/100%2 == 1 {
+					data = []byte{0xf8, 0xff, 0xfe}
+				}
+				must(room[0].tone.WriteSample(media.Sample{Data: data, Duration: 20 * time.Millisecond}))
 			}
 			first := 1 + (i/100%2)*2
 			if switches {
@@ -400,11 +444,19 @@ func main() {
 					continue
 				}
 			}
-			if recording {
+			if recording && !switches {
 				first = 1
 			}
 			for j := first; j < first+2; j++ {
-				must(room[j].up.WriteSample(media.Sample{Data: a[(i+j)%len(a)], Duration: 20 * time.Millisecond}))
+				data := a[(i+j)%len(a)]
+				if markers {
+					if data[0]&3 != 0 {
+						panic("single frame Opus required")
+					}
+					padded := append([]byte{data[0] | 3, 0x41, byte(j)}, data[1:]...)
+					data = append(padded, make([]byte, j)...)
+				}
+				must(room[j].up.WriteSample(media.Sample{Data: data, Duration: 20 * time.Millisecond}))
 			}
 		}
 	}

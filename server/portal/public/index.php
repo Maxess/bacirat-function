@@ -146,6 +146,7 @@ if ($admin && $post) {
         }
         $_SESSION['delaySaved']=true;
         $s->put('portal','settings',['recording_delay_minutes'=>$delay,'repeat_bells'=>isset($_POST['repeatBells']),'weekly_bells'=>isset($_POST['weeklyBells']),'manual_bells'=>isset($_POST['manualBells']),'camera_share'=>isset($_POST['webcam']),'max_participants'=>max(4,min(220,(int)$_POST['capacity'])),
+            'notice_present'=>isset($_POST['notice_present']),'notice_absent'=>isset($_POST['notice_absent']),
             'attendance_min_minutes'=>cl_attendance_minimum($_POST)]); home();
     }
     if (preg_match('/^(student|teacher)-[1-9][0-9]*$/D',$_POST['toggle'] ?? '')) {

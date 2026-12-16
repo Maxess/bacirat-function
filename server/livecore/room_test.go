@@ -205,3 +205,30 @@ func TestCore(t *testing.T) {
 		t.Fatal("shutdown")
 	}
 }
+
+func TestStaffLeaveKeepsBoardSupervised(t *testing.T) {
+	r, err := New(Key{"pion:bell-1-epoch1", "epoch1"}, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Stop()
+	a, _ := join(t, r, "teacher-1", "one", true)
+	b, _ := join(t, r, "teacher-2", "two", true)
+	if a.boardMode(true, true) != nil || a.boardMode(false, true) != nil || b.boardMode(false, true) != nil {
+		t.Fatal("board")
+	}
+	if err := b.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	_, snap := join(t, r, "student-1", "three", false)
+	if !snap.Teaching || !snap.Supervised {
+		t.Fatal("assistant exit stopped teaching")
+	}
+	if err := a.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	_, snap = join(t, r, "student-2", "four", false)
+	if snap.Teaching || snap.Supervised {
+		t.Fatal("empty class still teaching")
+	}
+}

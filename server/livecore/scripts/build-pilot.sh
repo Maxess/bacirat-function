@@ -18,7 +18,7 @@ node --check "$work/lab/school-addon/upload/online-classroom/assets/classroom.js
    [[ -n "$module" && "$module" != baci/livecore ]] || continue
    install -Dm644 "$dir/LICENSE" "$work/licenses/$module/LICENSE"
  done
- node --test pilot/pion-client.test.mjs
+ node --test pilot/*.test.mjs
  go test -race ./...
  go vet ./...
  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/baci-live" ./cmd/livecore

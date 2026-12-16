@@ -69,7 +69,7 @@ func TestCapture(t *testing.T) {
 	}
 	q := c.start(c.Room, l, false)
 	for i := 1; i <= 4; i++ {
-		q <- &rtp.Packet{Header: rtp.Header{Timestamp: uint32(i * 960), SequenceNumber: uint16(i)}, Payload: []byte{0xf8, 0xff, 0xfe}}
+		q <- arrival{at: time.Now(), p: &rtp.Packet{Header: rtp.Header{Timestamp: uint32(i * 960), SequenceNumber: uint16(i)}, Payload: []byte{0xf8, 0xff, 0xfe}}}
 	}
 	close(q)
 	for i := 0; i < 100; i++ {

@@ -154,7 +154,7 @@ async function toggle(source,id,bit){
     }catch{if(local.get(source)===entry){stop(source);info('دسترسی به دستگاه فراهم نشد.');}}
 }
 function roster(){
-    if(!staff)recordingState([...room.people.values()].some(m=>m.Staff&&(m.Sources&64)));
+    if(!staff||!owner)recordingState([...room.people.values()].some(m=>m.Staff&&(m.Sources&64)));
     rights=room.people.get(identity)?.Rights||0;
     el('board-scroll').dataset.ink=rights&8?'yes':'no';penBox.hidden=!(rights&8);
     if(!(rights&8)&&points.length){points=[];paint();}
@@ -494,14 +494,14 @@ function event({Snapshot:s,Event:e,error}){
         return;
     }
     if([2,9,10].includes(e.Kind)){
-        advanceClock();if(e.Member.Staff)supervised=e.Kind===9;
+        advanceClock();if(e.Member.Staff)supervised=e.Supervised??(e.Kind===9);
         else if(e.Presence)attendance.set(e.Member.User,e.Presence);
         showMinutes();
     }
     if([1,2,3].includes(e.Kind))roster();
-    if(e.Kind===12&&e.Member.Staff&&!staff)recordingState(e.Member.Sources&64);
+    if(e.Kind===12&&e.Member.Staff&&(!staff||!owner))recordingState([...room.people.values()].some(m=>m.Staff&&(m.Sources&64)));
     if(e.Kind===1||e.Kind===4)boardNotice(e);
-    if(e.Kind===2&&e.Member.Staff)boardState(false);
+    if(e.Kind===2&&e.Member.Staff)boardState(e.Enabled);
     if(e.Kind===4){chat(e.Member.User,e.Text);if(e.Member.User===identity&&el('chat-text').value===e.Text)el('chat-text').value='';}
     const key=pageKey(book,page);
     if(e.Kind===5){if(!pages.has(key))pages.set(key,[]);pages.get(key).push(e);if(e.Member.User!==identity)stroke(e.Points,e.Ink);}
@@ -579,7 +579,7 @@ async function endBell(){
     catch{info('پایان زنگ تأیید نشد؛ دوباره تلاش کنید.');}
 }
 // One low-rate private board track; the server writes compressed RTP, not a browser download.
-let archiveStop,recordSession=false;
+let archiveStop,recordSession=false,owner=true,inviteButton;
 room.composite=true;
 let refreshArchive;
 function movieSources(){
@@ -594,7 +594,7 @@ function movieSources(){
 }
 const movieViews={board:true,screen:true,camera:true,students:false};
 function viewButton(key,host){
-    if(!staff||root.dataset.movies!=='yes'||!host)return;
+    if(!staff||!owner||root.dataset.movies!=='yes'||!host)return;
     const b=document.createElement('button');b.type='button';
     const label=({board:'تخته',screen:'اشتراک صفحه',camera:'وب‌کم دبیر',students:'وب‌کم دانش‌آموزان'})[key];
     b.dataset.movieView=key;b.title=`نمایش ${label} در ضبط؛ فقط تصویر`;
@@ -629,7 +629,7 @@ if(staff&&root.dataset.movies==='yes'){
     viewButton('screen',document.querySelector('#screen-panel header'));
 }
 function archiveBoard(){
-    if(!staff||!recordSession||archiveStop)return;
+    if(!staff||!owner||!recordSession||archiveStop)return;
     // Publish only complete compositions. An ending video can become
     // unavailable between checking readyState and calling drawImage.
     let target=document.createElement('canvas');
@@ -763,6 +763,12 @@ if(staff){
 window.addEventListener('pagehide',()=>finish('خروج از کلاس'));
 function connect(first){
     epoch=first?.epoch||null;
+    owner=first?.owner!==false;
+    if(staff&&!owner){
+        el('close').hidden=recordButton.hidden=true;
+        if(inviteButton)inviteButton.hidden=true;
+        for(const b of document.querySelectorAll('[data-movie-view]'))b.hidden=true;
+    }
     room.connect(async signal=>{
         if(first||recordingTicket){const auth=first||recordingTicket;first=recordingTicket=null;recordingState(auth.recording);return auth;}
         try{
@@ -813,7 +819,7 @@ async function enter(slot){
     el('join').hidden=false;
 }
 if(scheduled){
-    if(staff)recordButton.before(button('دعوت مهمان',async()=>{
+    if(staff)recordButton.before(inviteButton=button('دعوت مهمان',async()=>{
         try{const data=await request('pion-invite',{epoch});prompt('لینک یک‌بارمصرف مهمان، معتبر تا پنج دقیقه',new URL(data.invite,location.href).href);}
         catch{info('دعوت ساخته نشد.');}
     }));

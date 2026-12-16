@@ -35,7 +35,7 @@ def run(dest):
         try:
             time.sleep(.5)
             if server.poll() is not None: raise RuntimeError('server startup')
-            client = subprocess.Popen(['/tmp/load','baci','9','5400'],env=dict(os.environ,CHURN='1'),stdout=log)
+            client = subprocess.Popen(['/tmp/load','baci','9','5400'],env=dict(os.environ,CHURN='0' if os.getenv('SWITCH')=='1' else '1'),stdout=log)
             try:
                 start = None
                 prev = ''

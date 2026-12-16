@@ -153,7 +153,7 @@ def _render(directory, output, labels, scratch):
             command += args
             i = len(video)
             duration=max(duration,delay/1000+lengths[filename])
-            video.append((source,i,delay))
+            video.append((source,i,delay,lengths[filename]))
     if audio:
         mix.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95,apad=whole_len={int(duration*48000)},asetpts=N/SR/TB[a]')
     else:
@@ -161,12 +161,13 @@ def _render(directory, output, labels, scratch):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         boxes,layers=classroom({v[0] for v in video},labels,tmp)
         filters.append(f'color=c=0x101c30:s=1600x900:r=15:d={duration},'+','.join(layers)+'[base0]')
-        for j,(source,i,delay) in enumerate(video):
+        for j,(source,i,delay,length) in enumerate(video):
             x,y,w,h=boxes[source]
             filters.append(f'[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,setsar=1,setpts=PTS-STARTPTS+{delay}/1000/TB[v{i}]')
-            # A composite is the whole scene, not a camera tile. Hold the last
-            # complete scene through packet gaps until the next scene or EOF.
+            # Allow a short reconnect gap, never freeze a composite for a long audio tail.
             eof = 'repeat:repeatlast=1' if source==128 else 'pass:repeatlast=0'
+            if source==128:
+                eof += f":enable='between(t,{delay/1000},{delay/1000+length+2})'"
             filters.append(f'[base{j}][v{i}]overlay={x}+({w}-w)/2:{y}+({h}-h)/2:eof_action={eof}[base{j+1}]')
         result=Path(tmp)/'film.mp4'
         # A VP8 size change can reinitialize a shared filter graph and
