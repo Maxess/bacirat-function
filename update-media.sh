@@ -38,6 +38,9 @@ work=$(mktemp -d);trap 'rm -rf "$work"' EXIT
 curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/$rev/artifacts/pion-media.tar.gz" -o "$work/update"
 echo "$sha  $work/update"|sha256sum -c -
 tar xzf "$work/update" -C "$work"
+adapter="$work/overlay/server/portal/live-adapter.php"
+curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/fa52324b9c7d5068ee21813cbc731cce1978812f/server/livecore/pilot/adapter.php" -o "$adapter"
+echo "73afa47a3a7b7cd8ad7947d2db34ffd1ff04578b4ba608d5082aecc758420d1f  $adapter" | sha256sum -c -
 cp -r "$work/server/." "$work/overlay/server/"
 for f in "${files[@]}";do [[ -f $work/overlay/$f ]]; if [[ $f == *.php ]];then php -l "$work/overlay/$f";fi;done
 if ((movies));then
