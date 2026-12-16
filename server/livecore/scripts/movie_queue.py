@@ -68,7 +68,8 @@ def dispatch(control=portal, worker=media):
                     break
                 status = worker(epoch, permit)
             if status.get('result') in ('accepted', 'uncertain', 'retry', 'rejected', 'size', 'missing'):
-                control('result', epoch=epoch, result=status['result'], receipt=status.get('receipt',''))
+                control('result', epoch=epoch, result=status['result'], receipt=status.get('receipt',''),
+                        **({'diagnostic':status['diagnostic']} if status.get('diagnostic') else {}))
         except Exception:
             print('Movie deferred; inspect private queue', file=sys.stderr)
 
@@ -97,7 +98,7 @@ def process(epoch, permit=None):
         if result.exists():
             return json.loads(result.read_text())
         if attempt.exists():
-            return dict(result='uncertain')
+            return dict(result='uncertain',diagnostic='interrupted-attempt')
         film = job/'film.mp4'
         parts = job/'parts'
         if retry and not film.exists(): return dict(result='missing')
@@ -141,6 +142,8 @@ def process(epoch, permit=None):
             outcome, receipt = send_video(permit, videos[i])
             more = outcome=='accepted' and receipt and i+1 < len(videos)
             record = dict(result=outcome, receipt=receipt)
+            if permit.get('_diagnostic'):
+                record['diagnostic']=permit['_diagnostic']
             with temporary.open('x') as f:
                 json.dump(record, f); f.flush(); os.fsync(f.fileno())
             temporary.replace(job/f'sent-{i}' if more else result)

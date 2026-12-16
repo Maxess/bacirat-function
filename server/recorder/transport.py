@@ -14,9 +14,10 @@ CONTEXT = ssl.create_default_context()
 
 
 class ProtocolError(Exception):
-    def __init__(self, status=0):
+    def __init__(self, status=0, reason="protocol"):
         super().__init__('service request not confirmed')
         self.status = status
+        self.reason = reason
 
 
 def safe_url(url):
@@ -46,7 +47,9 @@ def post(url, headers, body, *, limit, seconds):
             conn.sock.settimeout(min(wait, remaining))
 
     try:
+        stage='connect'
         conn.connect()
+        stage='upload'
         bound()
         conn.putrequest('POST', path, skip_accept_encoding=True)
         for name, value in headers.items():
@@ -55,6 +58,7 @@ def post(url, headers, body, *, limit, seconds):
         for chunk in body:
             bound()
             conn.send(chunk)
+        stage='response'
         bound(60)
         res = conn.getresponse()
         raw = bytearray()
@@ -69,7 +73,7 @@ def post(url, headers, body, *, limit, seconds):
         raise ProtocolError()
     except (OSError, http.client.HTTPException, ValueError) as exc:
         print("Transport failure:",type(exc).__name__,file=sys.stderr)
-        raise ProtocolError() from None
+        raise ProtocolError(reason=stage+'-'+type(exc).__name__) from None
     finally:
         conn.close()
 
@@ -152,6 +156,7 @@ def send_video(permit, path, *, post_json=json_post, upload=multipart):
     except ProtocolError:
         return 'rejected', ''
     if provider == 'rubika':
+        permit['_diagnostic']='requestSendFile'
         # requestSendFile and the upload stage cannot post a message to a group.
         try:
             status, _, raw = post_json(prefix + 'requestSendFile', {'type': 'Video'})
@@ -162,23 +167,32 @@ def send_video(permit, path, *, post_json=json_post, upload=multipart):
             host = safe_url(url).hostname
             if not (host.endswith(('.rubika.ir', '.iranlms.ir')) or host in ('rubika.ir', 'iranlms.ir')):
                 return 'rejected', ''
+            permit['_diagnostic']='upload'
             status, _, raw = upload(url, {}, 'file', path)
             obj = json_body(raw)
             data = obj.get('data', obj)
             file_id = identifier(data.get('file_id', data.get('fileId'))) if isinstance(data, dict) else ''
             if not 200 <= status < 300 or obj.get('status', 'OK') != 'OK' or not re.fullmatch(r'[A-Za-z0-9_\-]{1,256}', file_id):
                 return ('retry' if status == 429 or status >= 500 else 'rejected'), ''
-        except ProtocolError:
+        except ProtocolError as exc:
+            permit['_diagnostic']+=':'+exc.reason
             return 'retry', ''
+    document=permit.get('document') is True and provider!='rubika'
+    method='sendFile' if provider=='rubika' else 'sendDocument' if document else 'sendVideo'
+    permit['_diagnostic']=method
     try:
         if provider == 'rubika':
             status, _, raw = post_json(prefix + 'sendFile', {'chat_id': chat, 'file_id': file_id, 'text': caption})
+        elif document:
+            status, _, raw = upload(prefix+'sendDocument', {'chat_id':chat,'caption':caption}, 'document', path)
         else:
             status, _, raw = upload(prefix + 'sendVideo', {'chat_id': chat, 'caption': caption, 'supports_streaming': 'true'}, 'video', path)
-    except ProtocolError:
+    except ProtocolError as exc:
+        permit['_diagnostic']=method+':'+exc.reason
         print('Film: no confirmed response',provider,file=sys.stderr)
         return 'uncertain', ''
     obj = json_body(raw)
+    permit['_diagnostic']=method+':HTTP-'+str(status)
     rubika = provider == 'rubika'
     info = obj.get('data') if rubika and obj.get('status') == 'OK' else obj.get('result') if not rubika and obj.get('ok') is True else None
     if 200 <= status < 300 and isinstance(info, dict):
@@ -191,5 +205,6 @@ def send_video(permit, path, *, post_json=json_post, upload=multipart):
         return 'retry', ''
     if denied and (status == 200 or status in (400, 401, 403, 404, 413)):
         return 'rejected', ''
+    permit['_diagnostic']+=':no-json' if not obj else ':missing-or-mismatched-receipt'
     print('Film: unverified receipt',provider,'HTTP',status,'json',bool(obj),file=sys.stderr)
     return 'uncertain', ''

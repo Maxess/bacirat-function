@@ -38,6 +38,15 @@ class BotTest(unittest.TestCase):
         self.assertEqual(send_video(self.bale, self.path, upload=lambda *_: reply({'ok': False}, 403)), ('rejected', ''))
         self.assertEqual(send_video(self.bale, self.path, upload=lambda *_: reply({'ok': False}, 429)), ('retry', ''))
 
+    def test_explicit_document_and_timeout_diagnostics(self):
+        for provider, host in [('bale','tapi.bale.ai'),('telegram','api.telegram.org')]:
+            permit=dict(self.bale,provider=provider,prefix=f'https://{host}/botfixture/',document=True)
+            def send(url,fields,key,path):
+                self.assertEqual((url,key,fields['chat_id']),(permit['prefix']+'sendDocument','document','-123'))
+                raise ProtocolError(reason='response-TimeoutError')
+            self.assertEqual(send_video(permit,self.path,upload=send),('uncertain',''))
+            self.assertEqual(permit['_diagnostic'],'sendDocument:response-TimeoutError')
+
     def test_rubika_stages_privately_then_sends_file_once(self):
         calls = []
 

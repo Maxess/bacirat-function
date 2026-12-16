@@ -33,12 +33,19 @@ function monitorActions(string $bucket,array $row): array
 }
 function monitorRun(ClassroomStore $s,array $cfg,array $actor,array $input): string
 {
+    if (($input['op']??'')==='probe') {
+        $provider=$input['provider']??'';$chat=$input['chat']??'';
+        if (!is_string($provider)||!is_string($chat)||!cl_rec_chat($provider,$chat)||!($bot=cl_rec_bot($provider))||!cl_rec_inventory($s->db,$provider,$chat)) throw new RuntimeException();
+        try {return CL_REC_PROVIDERS[$provider].' • دسترسی به گروه تأیید شد: '.cl_rec_verify_group($provider,$bot,$chat).'؛ پیام آزمایشی ارسال نشد.';}
+        catch(Throwable $e){return CL_REC_PROVIDERS[$provider].' • تأیید گروه ناموفق بود. ارتباط سرور، توکن و عضویت ربات را بررسی کنید.';}
+    }
     foreach (['bucket','item','stamp','op'] as $field) if(!is_string($input[$field]??null)) throw new RuntimeException();
     ['bucket'=>$bucket,'item'=>$id,'stamp'=>$stamp,'op'=>$op]=$input;
     $row=monitorRow($s,$bucket,$id);
     if (!$row || !isset(monitorActions($bucket,$row)[$op]) || ($input['confirm']??'')!=='yes') throw new RuntimeException();
     $class=(int)($row['class']??$row['class_id']??$id);
-    $work=static function()use($s,$cfg,$actor,$bucket,$id,$op,$stamp,$class){
+    $document=($input["document"]??null)==="yes";
+    $work=static function()use($s,$cfg,$actor,$bucket,$id,$op,$stamp,$class,$document){
         $r=monitorRow($s,$bucket,$id);
         if (!$r || !hash_equals(monitorStamp($bucket,$id,$r),$stamp) || !isset(monitorActions($bucket,$r)[$op])) throw new RuntimeException();
         $now=time();
@@ -48,7 +55,7 @@ function monitorRun(ClassroomStore $s,array $cfg,array $actor,array $input): str
                 if (($bell['epoch']??null)!==$id || !isset($bell['movie']['target'])) continue;
                 $lesson=$s->get('lesson',(string)$key);
                 $job=['epoch'=>$id,'class'=>$bell['class'],'year'=>$bell['year'],'id'=>(string)$key,
-                    'target'=>$bell['movie']['target'],'after'=>$now,'expires'=>$now+86400,'retry_id'=>bin2hex(random_bytes(12))];
+                    'target'=>$bell['movie']['target'],'document'=>$document,'after'=>$now,'expires'=>$now+86400,'retry_id'=>bin2hex(random_bytes(12))];
                 if (($lesson['pion_epoch']??null)!==$id || ($lesson['phase']??null)!=='finished' || !cl_rec_enabled($cfg)
                     || empty(pionLab($job['class'])['movies']) || !cl_rec_destination($s,$job)) break;
                 $s->tx(static function()use($s,$job,$r,$id,$actor,$now){
@@ -112,6 +119,13 @@ $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=514">
 <main class="panel"><header><strong>مانیتور</strong><nav><a href="/?monitor=1">تازه‌سازی</a> · <a href="/">پنل مدیر</a></nav></header>
 <?php if(isset($_SESSION['monitorNotice'])): ?><p role="status"><?=cl_html($_SESSION['monitorNotice'])?></p><?php unset($_SESSION['monitorNotice']);endif ?>
+<h2>اتصال ربات‌ها</h2><a href="/?app=room&view=recordings">ثبت ربات و گروه یا تغییر تخصیص کلاس</a>
+<div class="grid"><?php foreach(CL_REC_PROVIDERS as $provider=>$label):
+$bot=cl_rec_bot($provider);$groups=$bot?cl_rec_inventory($s->db,$provider):[]; ?>
+<section><strong><?=$label?></strong><p><?=$bot?'ربات ثبت شده · '.count($groups).' گروه':'ربات ثبت نشده'?></p>
+<?php if($groups): ?><form method="post" action="/?monitor=1"><?=$token?><input type="hidden" name="provider" value="<?=$provider?>"><select name="chat" aria-label="گروه <?=$label?>">
+<?php foreach($groups as $g): ?><option value="<?=cl_html((string)$g['chat_id'])?>"><?=cl_html($g['title'])?></option><?php endforeach ?></select><button name="op" value="probe">بررسی دسترسی بدون ارسال</button></form><?php endif ?></section>
+<?php endforeach ?></div>
 <h1><?=$blockers?'موانع به‌روزرسانی: '.$blockers:'صف‌های مانع به‌روزرسانی خالی‌اند'?></h1>
 <small>آخرین بررسی: <?=$timeLabel(time())?> تهران · کلاس باز به معنی حضور قطعی کاربر نیست.</small>
 <?php foreach(MONITOR_QUEUES as $bucket=>$label): $rows=$queues[$bucket]; ?>
@@ -137,14 +151,18 @@ default=>$r['state']??'در انتظار'}; ?>
 <p><?=$op==='remove'?'این کار خودکار ادامه نمی‌یابد. حذف گزارش ثبت‌نشده می‌تواند مانع ثبت حضور و ساخت فیلم شود. فایل‌های دیسک پاک نمی‌شوند.':'عملیات روی همین جلسه اعمال می‌شود.'?></p>
 <button name="confirm" value="yes">تأیید: <?=cl_html($text)?></button></form></details><?php endforeach ?></section><?php endforeach ?></div><?php endforeach ?>
 <h2>آخرین نتایج فیلم</h2>
+<?php $destinations=[];foreach($s->scan('pion_bell') as $bell)if(isset($bell['movie']['target']))$destinations[$bell['epoch']]=$bell['movie']['target']; ?>
 <?php $receipts=$s->rows('pion_receipts',1000);uasort($receipts,static fn($a,$b)=>$b['at']<=>$a['at']);
 foreach($receipts as $epoch=>$result): $epoch=(string)$epoch;
 $labels=['accepted'=>'ارسال تأیید شد','uncertain'=>'رسید ارسال دریافت نشد','queued'=>'در صف ارسال مجدد','retry'=>'خطای موقت','rejected'=>'رد درخواست','size'=>'حجم نامعتبر','missing'=>'فایل فیلم پیدا نشد']; ?>
-<section><p><?=$timeLabel($result['at'])?> · <?=cl_html($labels[$result['status']]??$result['status'])?> · <?=cl_html($epoch)?></p>
+<?php $dest=$destinations[$epoch]??[]; ?>
+<section><strong><?=cl_html(CL_REC_PROVIDERS[$dest['provider']??'']??'—')?> · <?=cl_html($dest['title']??'')?></strong>
+<bdi><?=cl_html($result['diagnostic']??'')?></bdi><p><?=$timeLabel($result['at'])?> · <?=cl_html($labels[$result['status']]??$result['status'])?> · <?=cl_html($epoch)?></p>
 <?php if(monitorActions('pion_receipts',$result)): ?>
 <details><summary>ارسال مجدد فیلم</summary><form method="post" action="/?monitor=1"><?=$token?>
 <input type="hidden" name="bucket" value="pion_receipts"><input type="hidden" name="item" value="<?=cl_html($epoch)?>">
 <input type="hidden" name="op" value="resend"><input type="hidden" name="stamp" value="<?=monitorStamp('pion_receipts',$epoch,$result)?>">
 <p>گروه را بررسی کنید. اگر پیام قبلاً رسیده باشد، ارسال دوباره آن را تکرار می‌کند.</p>
+<?php if(in_array($dest['provider']??'', ['telegram','bale'],true)): ?><label><input type="checkbox" name="document" value="yes"> ارسال MP4 به صورت فایل به جای ویدیو</label><?php endif ?>
 <button name="confirm" value="yes">بررسی کردم؛ دوباره به همان گروه بفرست</button></form></details>
 <?php endif ?></section><?php endforeach ?></main></html>
