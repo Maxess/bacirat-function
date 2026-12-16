@@ -163,6 +163,6 @@ $labels=['accepted'=>'ارسال تأیید شد','uncertain'=>'رسید ارس�
 <input type="hidden" name="bucket" value="pion_receipts"><input type="hidden" name="item" value="<?=cl_html($epoch)?>">
 <input type="hidden" name="op" value="resend"><input type="hidden" name="stamp" value="<?=monitorStamp('pion_receipts',$epoch,$result)?>">
 <p>گروه را بررسی کنید. اگر پیام قبلاً رسیده باشد، ارسال دوباره آن را تکرار می‌کند.</p>
-<?php if(in_array($dest['provider']??'', ['telegram','bale'],true)): ?><label><input type="checkbox" name="document" value="yes"> ارسال MP4 به صورت فایل به جای ویدیو</label><?php endif ?>
+<?php if(in_array($dest['provider']??'', ['telegram','bale','rubika'],true)): ?><label><input type="checkbox" name="document" value="yes"> ارسال MP4 به صورت فایل به جای ویدیو</label><?php endif ?>
 <button name="confirm" value="yes">بررسی کردم؛ دوباره به همان گروه بفرست</button></form></details>
 <?php endif ?></section><?php endforeach ?></main></html>

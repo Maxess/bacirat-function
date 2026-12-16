@@ -3,6 +3,7 @@ import http.client
 import json
 import re
 import secrets
+import socket
 import ssl
 import time
 import sys
@@ -33,6 +34,30 @@ def safe_url(url):
         raise ProtocolError() from None
 
 
+def bot_connect(address, timeout, source_address=None):
+    """Prefer the tested IPv4 route. Only switch peers before TLS/HTTP."""
+    deadline = time.monotonic() + timeout
+    peers = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+    peers.sort(key=lambda peer: peer[0] != socket.AF_INET)
+    for index, (family, kind, proto, _, endpoint) in enumerate(peers):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(min(4, remaining) if index+1 < len(peers) else remaining)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(endpoint)
+            sock.settimeout(timeout)
+            return sock
+        except OSError:
+            sock.close()
+            if index+1 == len(peers):
+                raise
+    raise TimeoutError()
+
+
 def post(url, headers, body, *, limit, seconds):
     parts = safe_url(url)
     path = parts.path + ('?' + parts.query if parts.query else '')
@@ -41,6 +66,9 @@ def post(url, headers, body, *, limit, seconds):
     sent = 0
     media = headers.get('Content-Type','').startswith('multipart/form-data')
     conn = http.client.HTTPSConnection(parts.hostname, context=CONTEXT, timeout=min(15 if media else 6, seconds))
+
+    if parts.hostname in ('tapi.bale.ai', 'botapi.rubika.ir') or (media and parts.hostname.endswith(('.rubika.ir', '.iranlms.ir'))):
+        conn._create_connection = bot_connect
 
     def bound(wait=12):
         remaining = deadline - time.monotonic()
@@ -92,6 +120,8 @@ def json_body(raw):
 
 
 def json_post(url, data, headers=None, *, limit=131072, seconds=12):
+    if safe_url(url).hostname == 'botapi.rubika.ir' and seconds == 12:
+        seconds = 60
     body = json.dumps(data, ensure_ascii=False).encode()
     return post(url, {'Content-Type': 'application/json', 'Content-Length': str(len(body)), **(headers or {})},
                 [body], limit=limit, seconds=seconds)
@@ -132,8 +162,9 @@ def multipart(url, fields, key, file):
     boundary = 'baci-' + secrets.token_hex(24)
     head = b''.join((f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode()
                     for k, v in fields.items())
+    mime = 'application/octet-stream' if key == 'file' else 'video/mp4'
     head += (f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"; filename="lesson.mp4"\r\n'
-             'Content-Type: video/mp4\r\n\r\n').encode()
+             f'Content-Type: {mime}\r\n\r\n').encode()
     tail = f'\r\n--{boundary}--\r\n'.encode()
     with file.open('rb') as fp:
         def chunks():
@@ -164,7 +195,8 @@ def send_video(permit, path, *, post_json=json_post, upload=multipart):
         permit['_diagnostic']='requestSendFile'
         # requestSendFile and the upload stage cannot post a message to a group.
         try:
-            status, _, raw = post_json(prefix + 'requestSendFile', {'type': 'Video'})
+            status, _, raw = post_json(prefix + 'requestSendFile', {'type': 'File' if permit.get('document') is True else 'Video'})
+            permit['_diagnostic'] += ':HTTP-' + str(status)
             obj = json_body(raw)
             if status != 200 or obj.get('status') != 'OK' or not isinstance(obj.get('data'), dict):
                 return ('retry' if status == 429 or status >= 500 else 'rejected'), ''
@@ -174,6 +206,7 @@ def send_video(permit, path, *, post_json=json_post, upload=multipart):
                 return 'rejected', ''
             permit['_diagnostic']='upload'
             status, _, raw = upload(url, {}, 'file', path)
+            permit['_diagnostic'] += ':HTTP-' + str(status)
             obj = json_body(raw)
             data = obj.get('data', obj)
             file_id = identifier(data.get('file_id', data.get('fileId'))) if isinstance(data, dict) else ''
@@ -191,7 +224,10 @@ def send_video(permit, path, *, post_json=json_post, upload=multipart):
         elif document:
             status, _, raw = upload(prefix+'sendDocument', {'chat_id':chat,'caption':caption}, 'document', path)
         else:
-            status, _, raw = upload(prefix + 'sendVideo', {'chat_id': chat, 'caption': caption, 'supports_streaming': 'true'}, 'video', path)
+            fields = {'chat_id': chat, 'caption': caption}
+            if provider == 'telegram':
+                fields['supports_streaming'] = 'true'
+            status, _, raw = upload(prefix + 'sendVideo', fields, 'video', path)
     except ProtocolError as exc:
         permit['_diagnostic']=method+':'+exc.reason
         print('Film: no confirmed response',provider,file=sys.stderr)

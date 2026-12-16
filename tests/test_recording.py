@@ -70,6 +70,21 @@ class BotTest(unittest.TestCase):
         self.assertEqual(send_video(self.rubika, self.path, post_json=post, upload=lambda *_: reply({'error': 'down'}, 503)), ('retry', ''))
         self.assertEqual(len(calls), 1, 'upload failure cannot produce a group post')
 
+    def test_rubika_file_mode(self):
+        permit = dict(self.rubika, document=True)
+        def request(url, payload):
+            self.assertEqual(payload, {'type': 'File'})
+            return reply({}, 403)
+        self.assertEqual(send_video(permit,self.path,post_json=request), ('rejected',''))
+        self.assertEqual(permit['_diagnostic'], 'requestSendFile:HTTP-403')
+
+    def test_bot_ipv4_preferred(self):
+        from transport import bot_connect
+        peers = [(socket.AF_INET6,1,6,'',('::1',443)),(socket.AF_INET,1,6,'',('127.0.0.1',443))]
+        with patch('socket.getaddrinfo',return_value=peers), patch('socket.socket') as factory:
+            bot_connect(('tapi.bale.ai',443), 15)
+            factory.return_value.connect.assert_called_once_with(('127.0.0.1',443))
+
     def test_incomplete_http_reply_is_not_confirmed(self):
         # Exercise HTTPResponse's real Content-Length handling, using a socketpair, not a bot.
         left, right = socket.socketpair()
