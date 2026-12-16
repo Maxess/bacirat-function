@@ -16,8 +16,8 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
-rev=33c73b1de5d3675765986a7b0f681f3650c4d056
-sha=b68cf3548f980b2ca7ecc9f095397dadba54b086f5e36a20bb3278891b2c78fd
+rev=2e6dd38c71a793ce063d9abc9fc301a1ff7a2429
+sha=c27f19fe652258dd72af25573d125b3533f1582eb564060d7a0e319c7433a4fd
 room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
@@ -86,7 +86,7 @@ if [[ -f $state/movies ]];then
 fi
 if [[ -f $state/media && $(cat "$state/media") == "$sha" && $movies == 0 ]];then echo 'PION: already installed';exit;fi
 case $(sha256sum "$bin"|cut -d' ' -f1) in
- c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
+ ec47fe5e1ce7f31b34552e82b7247bfbe98c1a40cda3092c1824f1fed2d07bb2|c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
  *) fail 'Unexpected engine';; esac
 [[ -z $(find "$base" \( -type l -o ! -user root -o -perm /022 \) -print -quit) ]] || fail 'Unsafe portal permissions'
 for f in "${files[@]}"; do [[ -f $f ]] || fail "Missing $f"; done
