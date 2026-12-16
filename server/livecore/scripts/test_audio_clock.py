@@ -21,3 +21,18 @@ class AudioClock(unittest.TestCase):
             self.assertGreater(len(pcm),48000)
             self.assertFalse(any(pcm[:16000]))
             self.assertTrue(any(pcm[26000:37000]))
+
+    def test_two_opus_tracks_and_three_views(self):
+        cmd=[os.getenv('FFMPEG','ffmpeg'),'-nostdin','-v','error','-xerror']
+        if not shutil.which(cmd[0]): self.skipTest('ffmpeg required')
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for source,delay in [(4,96),(2,144),(64,857)]:
+                subprocess.run(cmd+['-f','lavfi','-i','color=s=160x100:r=3:d=2','-c:v','libvpx',str(root/f'{1700000000000+delay}-{source}-1.ivf')],check=True)
+            for source,delay in [(1,0),(16,95)]:
+                subprocess.run(cmd+['-f','lavfi','-i','sine=frequency=440:duration=3','-ac','2','-c:a','libopus',str(root/f'{1700000000000+delay}-{source}-2.ogg')],check=True)
+            film=root/'film.mp4'
+            render(root,film)
+            pcm=subprocess.check_output(cmd+['-i',str(film),'-map','0:a','-ar','8000','-ac','1','-f','s16le','-'])
+            self.assertGreater(len(pcm),47000)
+            self.assertTrue(any(pcm[44000:47000]))

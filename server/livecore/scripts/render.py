@@ -36,14 +36,18 @@ def render(directory, output):
         raise ValueError('Expected 1–48 closed segments')
     start = min(t for t, _, _ in segments)
     command = [os.getenv('FFMPEG','ffmpeg'), '-nostdin', '-v','error','-xerror', '-filter_complex_threads','1']
+    sound = command.copy()
+    mix = []
     duration = 0
     filters, audio, video = [], [], []
-    for i,(at, source, filename) in enumerate(segments):
+    for at, source, filename in segments:
         delay = at-start
         if delay > 10800000:
             raise ValueError('Not a single class')
-        command += ['-threads','1','-i',str(filename)]
+        args = ['-threads','1','-i',str(filename)]
         if source in (1,16):
+            sound += args
+            i = len(audio)
             # Finite background even on FFmpeg versions that buffer -shortest.
             with filename.open('rb') as stream:
                 stream.seek(max(0, filename.stat().st_size-65536))
@@ -54,26 +58,33 @@ def render(directory, output):
             duration=max(duration,delay/1000+samples/48000)
             # Regenerate audio timestamps from decoded samples. Preserve the
             # wall-clock offset as silence even when an Opus stream resets PTS.
-            filters.append(f'[{i}:a]aresample=48000,asetpts=N/SR/TB,adelay={delay}|{delay}[a{i}]')
+            mix.append(f'[{i}:a]aresample=48000,asetpts=N/SR/TB,adelay={delay}|{delay}[a{i}]')
             audio.append(f'[a{i}]')
         else:
+            command += args
+            i = len(video)
             duration=max(duration,delay/1000+video_seconds(filename))
             width,height=(960,540) if source in (4,64) else (240,136)
             filters.append(f'[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1,setpts=PTS-STARTPTS+{delay}/1000/TB[v{i}]')
             video.append((source,i))
     if audio:
-        filters.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95,apad=whole_len={int(duration*48000)},asetpts=N/SR/TB[a]')
+        mix.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95,apad=whole_len={int(duration*48000)},asetpts=N/SR/TB[a]')
     else:
-        filters.append(f'anullsrc=r=48000:cl=stereo,atrim=duration={duration}[a]')
+        mix.append(f'anullsrc=r=48000:cl=stereo,atrim=duration={duration}[a]')
     filters.append(f'color=c=0x152032:s=960x540:r=15:d={duration}[base0]')
     for j,(source,i) in enumerate(sorted(video,key=lambda pair:(-pair[0],pair[1]))):
         pos='(W-w)/2:(H-h)/2' if source in (4,64) else 'W-w-12:H-h-12'
         filters.append(f'[base{j}][v{i}]overlay={pos}:eof_action=pass:repeatlast=0[base{j+1}]')
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         result=Path(tmp)/'film.mp4'
-        command += ['-filter_complex',';'.join(filters),'-map',f'[base{len(video)}]','-map','[a]',
+        # A VP8 size change can reinitialize a shared filter graph and
+        # restart its audio clock. Finish AAC independently, then copy it.
+        track = Path(tmp)/'mix.m4a'
+        subprocess.run(sound + ['-filter_complex',';'.join(mix),'-map','[a]',
+                       '-t',str(min(duration,10800)),'-c:a','aac','-b:a','64k',str(track)],check=True)
+        command += ['-i',str(track),'-filter_complex',';'.join(filters),'-map',f'[base{len(video)}]','-map',f'{len(video)}:a:0',
                     '-shortest','-t','10800','-c:v','libx264','-pix_fmt','yuv420p','-preset','veryfast',
-                    '-threads','1','-crf','25','-maxrate','700k','-bufsize','1400k','-g','75','-c:a','aac','-b:a','64k','-movflags','+faststart',str(result)]
+                    '-threads','1','-crf','25','-maxrate','700k','-bufsize','1400k','-g','75','-c:a','copy','-movflags','+faststart',str(result)]
         subprocess.run(command, check=True)
         os.link(result,output)
 
