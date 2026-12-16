@@ -36,3 +36,32 @@ class AudioClock(unittest.TestCase):
             pcm=subprocess.check_output(cmd+['-i',str(film),'-map','0:a','-ar','8000','-ac','1','-f','s16le','-'])
             self.assertGreater(len(pcm),47000)
             self.assertTrue(any(pcm[44000:47000]))
+
+    def test_empty_share_and_backwards_board(self):
+        import struct
+        from render import prepare_video
+        ff=os.getenv('FFMPEG','ffmpeg')
+        if not shutil.which(ff): self.skipTest('ffmpeg required')
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            board=root/'1700000000000-64-1.ivf'
+            share=root/'1700000000001-4-2.ivf'
+            subprocess.run([ff,'-v','error','-f','lavfi','-i','color=s=160x100:r=5:d=2','-c:v','libvpx',str(board)],check=True)
+            raw=bytearray(board.read_bytes())
+            share.write_bytes(raw[:32])
+            offset=32
+            for pts in (0,18000,9000,54000,72000,90000,108000,126000,144000,162000):
+                struct.pack_into('<Q',raw,offset+4,pts)
+                offset+=12+struct.unpack_from('<I',raw,offset)[0]
+            struct.pack_into('<II',raw,16,90000,1)
+            board.write_bytes(raw)
+            scratch=root/'scratch'
+            scratch.mkdir()
+            fixed,_=prepare_video(board,scratch)
+            self.assertNotEqual(fixed,board)
+            self.assertEqual(prepare_video(share,scratch),(None,0))
+            render(root,root/'film.mp4')
+            self.assertEqual(board.read_bytes(),raw)
+            self.assertEqual(share.stat().st_size,32)
+            board.unlink()
+            with self.assertRaises(ValueError): render(root,root/'empty.mp4')

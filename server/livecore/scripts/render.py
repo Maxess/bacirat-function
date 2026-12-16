@@ -1,27 +1,52 @@
 """Offline single-presenter lab export. Never run inside the media process."""
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import re
 import subprocess
 import struct
+import shutil
+import sys
 import tempfile
 
 
-def video_seconds(path):
-    # IVF stores the presentation time in each frame, not in the frame count.
+def prepare_video(path, scratch):
+    # Keep VP8 decode order and original captures. Patch timestamps only on
+    # a private copy, created lazily on the first repeated/backwards frame.
     size = path.stat().st_size
-    with path.open('rb') as f:
+    fixed = scratch/path.name
+    last = -1
+    with path.open('rb') as f, contextlib.ExitStack() as stack:
         header = f.read(32)
+        if len(header)!=32 or header[:4]!=b'DKIF' or header[8:12]!=b'VP80':
+            raise ValueError('Invalid IVF header')
         den, num = struct.unpack_from('<II', header, 16)
-        last = None
-        while f.tell() < size:
-            length, last = struct.unpack('<IQ', f.read(12))
-            if f.seek(length, 1) > size:
-                raise ValueError('Truncated frame')
-        if last is None or not den or not num or last*num > 10800*den:
+        if not den or not num:
             raise ValueError('Invalid video clock')
-        return last*num/den + 0.1
+        if size == 32:
+            print('Skipping header-only video:', path.name, file=sys.stderr)
+            return None, 0
+        copy = None
+        while f.tell() < size:
+            raw = f.read(12)
+            if len(raw)!=12:
+                raise ValueError('Truncated frame header')
+            length, pts = struct.unpack('<IQ', raw)
+            if not length or f.tell()+length > size:
+                raise ValueError('Truncated frame')
+            if pts <= last:
+                if copy is None:
+                    shutil.copyfile(path, fixed)
+                    copy = stack.enter_context(fixed.open('r+b'))
+                pts = last+1
+                copy.seek(f.tell()-8)
+                copy.write(struct.pack('<Q', pts))
+            if pts*num > 10800*den:
+                raise ValueError('Invalid video clock')
+            last = pts
+            f.seek(length, 1)
+        return (fixed if copy else path), last*num/den + 0.1
 
 
 def classroom(sources, labels, tmp):
@@ -76,10 +101,21 @@ def classroom(sources, labels, tmp):
 def render(directory, output, labels=None):
     if output.exists() or list(directory.glob('*.part')):
         raise ValueError('Capture incomplete or target already exists')
+    with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
+        _render(directory, output, labels, Path(scratch))
+
+
+def _render(directory, output, labels, scratch):
     segments = []
+    lengths = {}
     for f in sorted(directory.iterdir()):
         m = re.fullmatch(r'(\d{13})-(1|2|4|16|64)-\d+\.(ogg|ivf)', f.name)
         if m and not f.is_symlink() and f.is_file():
+            if f.suffix == '.ivf':
+                f, seconds = prepare_video(f, scratch)
+                if f is None:
+                    continue
+                lengths[f] = seconds
             segments.append((int(m[1]), int(m[2]), f))
     if not segments or len(segments)>48:
         raise ValueError('Expected 1–48 closed segments')
@@ -112,7 +148,7 @@ def render(directory, output, labels=None):
         else:
             command += args
             i = len(video)
-            duration=max(duration,delay/1000+video_seconds(filename))
+            duration=max(duration,delay/1000+lengths[filename])
             video.append((source,i,delay))
     if audio:
         mix.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95,apad=whole_len={int(duration*48000)},asetpts=N/SR/TB[a]')
