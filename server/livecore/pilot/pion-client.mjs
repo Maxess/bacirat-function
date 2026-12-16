@@ -82,6 +82,7 @@ export class ClassroomMedia {
             // must not trigger congestion control and pause it again.
             want.resetVideoStats=true;want.live?.video(enabled);
         };
+        if(source==='archive')stop.layoutChanged=()=>{want.changed=true;want.baseline=false;want.stalls=0;};
         want.stop=stop;
         track?.addEventListener('ended',stop,{once:true});
         want.start();
@@ -101,6 +102,20 @@ export class ClassroomMedia {
                     const pc=w.live?.pc;
                     if(!pc||pc.connectionState!=='connected') continue;
                     const stats=await pc.getStats();
+                    if(w.source==='archive'&&w.live?.pc===pc){
+                        // A healthy ICE connection can still carry a frozen encoder.
+                        // Check only after a layout change, never on a static board.
+                        stats.forEach(row=>{
+                            if(row.type!=='outbound-rtp'||!Number.isFinite(row.framesSent))return;
+                            const last=previous.get(pc);
+                            previous.set(pc,{frames:row.framesSent});
+                            if(!w.changed)return;
+                            if(!last||!w.baseline){w.baseline=true;return;}
+                            if(row.framesSent>last.frames){w.changed=false;w.stalls=0;return;}
+                            w.stalls=(w.stalls||0)+1;
+                            if(w.stalls>=2){w.changed=false;w.stalls=0;w.stop.onStall?.();}
+                        });
+                    }
                     stats.forEach(row=>{
                         if(row.type==='candidate-pair'&&row.nominated&&row.currentRoundTripTime!=null){
                             measured=true;

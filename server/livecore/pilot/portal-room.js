@@ -632,9 +632,11 @@ function archiveBoard(){
     if(!staff||!recordSession||archiveStop)return;
     // Publish only complete compositions. An ending video can become
     // unavailable between checking readyState and calling drawImage.
-    const target=document.createElement('canvas'),stage=document.createElement('canvas');
+    let target=document.createElement('canvas');
+    const stage=document.createElement('canvas');
     target.width=stage.width=1280;target.height=stage.height=660;
-    const output=target.getContext('2d',{alpha:false}),g=stage.getContext('2d',{alpha:false});
+    let output=target.getContext('2d',{alpha:false});
+    const g=stage.getContext('2d',{alpha:false});
     const panel=(name,x,y,w,h)=>{
         g.fillStyle='#192941';g.fillRect(x,y,w,h);g.strokeStyle='#344966';g.strokeRect(x+.5,y+.5,w-1,h-1);
         g.fillStyle='#59d8cd';g.beginPath();g.arc(x+w-16,y+16,4,0,7);g.fill();
@@ -644,19 +646,21 @@ function archiveBoard(){
     };
     function fit(v,x,y,w,h){
         const scale=Math.min(w/v.videoWidth,h/v.videoHeight),a=v.videoWidth*scale,b=v.videoHeight*scale;
-        g.drawImage(v,x+(w-a)/2,y+(h-b)/2,a,b);
+        try{g.drawImage(v,x+(w-a)/2,y+(h-b)/2,a,b);return true;}
+        catch{return false;}
     }
     function board(x,y,w,h){
         const s=Math.min(w/1280,h/800),z=view.Zoom/100;
         g.save();try{g.translate(x+(w-1280*s)/2,y+(h-800*s)/2);g.scale(s,s);
         g.beginPath();g.rect(0,0,1280,800);g.clip();g.fillStyle='white';g.fillRect(0,0,1280,800);
         g.translate((1-z)*view.X*1.28,(1-z)*view.Y*.8);g.scale(z,z);
-        if(rendered&&(book==='official'||isDeck()))g.drawImage(paper,0,0,1280,800);
+        if(rendered&&(book==='official'||isDeck())){try{g.drawImage(paper,0,0,1280,800);}catch{/* keep ink */}}
         g.drawImage(canvas,0,0,1280,800);}finally{g.restore();}
     }
     function frame(){
         g.fillStyle='#101c30';g.fillRect(0,0,1280,660);g.font='bold 17px sans-serif';g.textAlign='right';g.direction='rtl';
         const {screen,cams}=movieSources();
+        let visible=0;
         if(!movieViews.board&&!screen&&!cams.length){
             movieViews.board=true;
             document.querySelector('[data-movie-view=board]')?.updateView();
@@ -665,12 +669,13 @@ function archiveBoard(){
         const show=movieViews.board;
         const main=show||screen,h=cams.length?468:660,w=show&&screen?634:1280;
         if(show)board(...panel('تختهٔ کلاس',1280-w,0,w,h));
-        if(screen)fit(screen,...panel('صفحهٔ مشترک',0,0,w,h));
+        if(screen&&fit(screen,...panel('صفحهٔ مشترک',0,0,w,h)))visible++;
         if(cams.length){
             const [x,y,a,b]=panel('وب‌کم‌ها',0,main?480:0,1280,main?180:660);
             const cols=Math.min(cams.length,Math.ceil(Math.sqrt(cams.length*a/b*.65))),rows=Math.ceil(cams.length/cols);
-            cams.forEach((v,i)=>fit(v,x+i%cols*a/cols,y+Math.floor(i/cols)*b/rows,a/cols,b/rows));
+            cams.forEach((v,i)=>{if(fit(v,x+i%cols*a/cols,y+Math.floor(i/cols)*b/rows,a/cols,b/rows))visible++;});
         }
+        if(!show&&!visible)throw Error('video unavailable');
         return !!(cams.length||screen||deck?.video);
     }
     let timer,track,stopped=false,failures=0,beat=false;
@@ -683,7 +688,7 @@ function archiveBoard(){
             output.drawImage(stage,0,0);
             // Keep sending fresh frames on a static board, even after a switch.
             beat=!beat;output.fillStyle=beat?'#344966':'#192941';output.fillRect(0,0,8,2);
-            track?.requestFrame?.();
+            if(track?.readyState!=='ended')track?.requestFrame?.();
             failures=0;
         }catch{
             if(++failures===10)info('تصویر ضبط به‌روز نشد؛ اتصال یا منبع تصویر را بررسی کنید.');
@@ -693,18 +698,24 @@ function archiveBoard(){
     }
     let stop;
     function publish(){
+        if(track){
+            target=document.createElement('canvas');target.width=1280;target.height=660;
+            output=target.getContext('2d',{alpha:false});output.drawImage(stage,0,0);
+        }
         const next=target.captureStream(12).getVideoTracks()[0];
         if(!next)throw Error('capture unavailable');
         track=next;
         stop=room.media.maintain('archive',track);
-        next.onended=()=>{
-            if(stopped||track!==next)return;
-            stop();
+        let recovering=false;
+        next.onended=stop.onStall=()=>{
+            if(stopped||track!==next||recovering)return;
+            recovering=true;stop();next.stop();
             try{publish();tick();}catch{info('اتصال تصویر ضبط برقرار نشد.');}
         };
     }
     try{
-        tick();publish();refreshArchive=tick;
+        tick();publish();
+        refreshArchive=()=>{stop.layoutChanged?.();tick();};
         document.addEventListener('visibilitychange',tick);
         archiveStop=()=>{
             stopped=true;refreshArchive=null;clearTimeout(timer);
