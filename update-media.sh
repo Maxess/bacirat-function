@@ -14,12 +14,50 @@ fail(){ echo "PION: $*" >&2;exit 1; }
 exec 9>/run/baci-install.lock
 flock -n 9 || fail 'Another update is running'
 movies=0
-case ${1:-} in --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--movies]';; esac
+case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
 rev=077b2ad12ab06ce8d933ce627596229159b992c5
 sha=7b79b80185ebbe1af2014f00c0cc0ad746b8a0b88c22f6c11db25df118e16682
 room=school-addon/upload/online-classroom
 portal=server/portal
+monitor_files(){
+  mkdir "$work/monitor"
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/89bc2c278368ac15ad1e8c8690a2af2131859896/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "4c1d261a1faa0920a6c86965709841ae10eada600393ff43aa3139866070124c  $work/monitor.tar.gz" | sha256sum -c -
+  tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
+  for f in "$work/monitor"/*.php;do php -l "$f";done
+}
+queue_status(){
+  runuser -u www-data -- php -r '
+    require "/opt/baci-portal/server/portal/bootstrap.php";
+    $total=0;
+    foreach(["active","pion_active","pion_pending","pion_movies"] as $b){
+      $n=iterator_count($s->scan($b));$total+=$n;echo "$b=$n ";
+    }
+    echo PHP_EOL;exit($total?20:0);'
+}
+if [[ ${1:-} == --monitor ]];then
+  [[ -z $(find "$base" \( -type l -o ! -user root -o -perm /022 \) -print -quit) ]] || fail 'Unsafe portal permissions'
+  work=$(mktemp -d);trap 'rm -rf "$work"' EXIT
+  monitor_files
+  if ! cmp -s "$work/monitor/dashboard.php" "$portal/dashboard.php";then
+    echo "2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41  $portal/dashboard.php"|sha256sum -c -
+  fi
+  targets=(server/portal/monitor.php server/portal/dashboard.php)
+  if [[ -f $state/movies ]];then
+    targets+=(server/portal/movie.php server/livecore/scripts/movie_queue.py)
+  fi
+  backup=$(mktemp -d /root/baci-monitor.XXXXXXXX);echo "Backup: $backup"
+  for f in "${targets[@]}";do
+    if [[ -f $f ]];then cp -p "$f" "$backup/";fi
+    install -m644 "$work/monitor/${f##*/}" "$f.next"
+    mv -fT "$f.next" "$f"
+  done
+  systemctl reload php8.3-fpm
+  echo 'PION: MONITOR OK /?monitor=1'
+  queue_status || { rc=$?; [[ $rc == 20 ]] || fail 'Could not read queues'; }
+  exit 0
+fi
 files=("$portal/live-adapter.php" "$room/index.php" "$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$portal/movie.php" server/livecore/scripts/{render,movie_queue,delivery}.py server/recorder/transport.py)
 if [[ -f $state/movies ]];then
  systemctl is-active --quiet baci-movies.timer || fail 'Check existing movie timer'
@@ -44,6 +82,9 @@ curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/
 echo "$sha  $work/update"|sha256sum -c -
 tar xzf "$work/update" -C "$work"
 cp -r "$work/server/." "$work/overlay/server/"
+monitor_files
+cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
+cp "$work/monitor/movie_queue.py" "$work/overlay/server/livecore/scripts/movie_queue.py"
 for f in "${files[@]}";do [[ -f $work/overlay/$f ]]; if [[ $f == *.php ]];then php -l "$work/overlay/$f";fi;done
 if ((movies));then
   echo 'ضبط انتخابی هر زنگ پس از تأخیر واقعاً به گروه مرتبط ارسال می‌شود. فقط از گروه آزمایشی مجاز استفاده کنید.'
@@ -57,7 +98,7 @@ PY
 fi
 read -rp 'فقط روی کپی آزمایشی با snapshot، پس از بستن دسترسی و پایان کلاس‌ها UPDATE را وارد کنید: ' answer </dev/tty
 [[ $answer == UPDATE ]] || fail 'Cancelled'
-runuser -u www-data -- php -r 'require "/opt/baci-portal/server/portal/bootstrap.php";foreach(["active","pion_active","pion_pending","pion_movies"] as $b)if($s->rows($b,1))exit(1);' || fail 'Active class or pending work'
+queue_status || { rc=$?; [[ $rc == 20 ]] || fail 'Could not read queues'; fail 'مانع ارتقا؛ در پنل مدیر بخش مانیتور را بررسی کنید. نصب مانیتور: bash /root/update-media.sh --monitor'; }
 backup=$(mktemp -d /root/baci-media.XXXXXXXX);echo "Backup: $backup"
 mkdir "$backup/overlay"
 cp --parents -p "${files[@]}" "$backup/overlay/"
