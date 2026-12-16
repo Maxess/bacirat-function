@@ -148,12 +148,13 @@ async function toggle(source,id,bit){
     }catch{if(local.get(source)===entry){stop(source);info('دسترسی به دستگاه فراهم نشد.');}}
 }
 function roster(){
+    if(!staff)recBadge.hidden=![...room.people.values()].some(m=>m.Staff&&(m.Sources&64));
     rights=room.people.get(identity)?.Rights||0;
     el('board-scroll').dataset.ink=rights&8?'yes':'no';penBox.hidden=!(rights&8);
     if(!(rights&8)&&points.length){points=[];paint();}
     for(const [name,id,bit] of controls){
         if(!(rights&bit))stop(name);
-        el(id).hidden=false;el(id).disabled=!(rights&bit);
+        el(id).hidden=name==='screen'&&typeof navigator.mediaDevices?.getDisplayMedia!=='function';el(id).disabled=!(rights&bit);
     }
     el('people-count').textContent=room.people.size.toLocaleString('fa-IR');
     el('people').replaceChildren();
@@ -221,12 +222,49 @@ const chooseFile=button('ارائه فایل',()=>deck?closeDeck():fileInput.cli
 chooseFile.id='present-file';
 const playFile=button('مکث',()=>{if(deck?.video){if(deck.video.paused)deck.video.play().catch(()=>info('پخش ممکن نشد.'));else deck.video.pause();}});
 playFile.hidden=true;
+const closeFile=button('×',()=>closeDeck()),fullFile=button('تمام‌صفحه',async()=>{
+    const board=el('board');
+    if(fullFile.textContent==='بازگشت'&&!document.fullscreenElement){expand.click();return;}
+    if(document.fullscreenElement===board){await document.exitFullscreen();return;}
+    if(!board.classList.contains('expanded'))expand.click();
+    try{await board.requestFullscreen();}catch{fullFile.textContent='بازگشت';}
+});
+fullFile.id='full-file';closeFile.id='close-file';closeFile.title='بستن فایل';closeFile.setAttribute('aria-label',closeFile.title);
+closeFile.style.cssText='position:absolute;inset-inline-end:10px;top:8px;z-index:3;background:#a42344;color:white;border-radius:50%;width:34px;height:34px;padding:0;font-size:22px';
+closeFile.hidden=fullFile.hidden=true;
+if(staff)el('board-scroll').after(closeFile);else bar.append(fullFile);
+let fileFullscreen=false;
+document.addEventListener('fullscreenchange',()=>{
+    if(document.fullscreenElement===el('board')){fileFullscreen=true;fullFile.textContent='بازگشت';}
+    else if(fileFullscreen){fileFullscreen=false;fullFile.textContent='تمام‌صفحه';if(el('board').classList.contains('expanded'))expand.click();}
+});
+const timeline=document.createElement('div'),seek=document.createElement('input'),elapsed=document.createElement('bdi');
+timeline.id='movie-timeline';timeline.hidden=true;timeline.dir='ltr';
+timeline.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 10px;font-size:12px;font-variant-numeric:tabular-nums';
+seek.type='range';seek.min=0;seek.step=0.1;seek.style.cssText='flex:1;min-width:40px';seek.setAttribute('aria-label','زمان پخش فیلم');
+const clock=t=>`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
+function navigate(seconds){const v=deck?.video;if(v&&Number.isFinite(v.duration))v.currentTime=Math.max(0,Math.min(v.duration,seconds));}
+seek.oninput=()=>navigate(Number(seek.value));
+timeline.append(button('−۱۰',()=>navigate(deck.video.currentTime-10)),seek,elapsed,button('+۱۰',()=>navigate(deck.video.currentTime+10)));
+if(staff)el('board').prepend(timeline);
+function videoControls(v){
+    timeline.hidden=false;
+    const sync=()=>{
+        if(deck?.video!==v||!Number.isFinite(v.duration))return;
+        seek.max=v.duration;seek.value=v.currentTime;elapsed.textContent=clock(v.currentTime)+' / '+clock(v.duration);
+    };
+    v.ontimeupdate=v.ondurationchange=sync;
+    v.onseeked=()=>{if(deck?.video===v)fitMedia(v,v.videoWidth,v.videoHeight);};sync();
+}
 function fitMedia(source,w,h){
     if(!w||!h)return;
     const g=paper.getContext('2d'),scale=Math.min(1280/w,800/h);
     g.fillStyle='white';g.fillRect(0,0,1280,800);g.drawImage(source,(1280-w*scale)/2,(800-h*scale)/2,w*scale,h*scale);
 }
 function routeDeck(){
+    fullFile.hidden=!isDeck();
+    if(!isDeck()&&fileFullscreen)document.exitFullscreen().catch(()=>{});
+    else if(!isDeck()&&fullFile.textContent==='بازگشت')expand.click();
     clearInterval(deckTimer);
     for(const [key,tile] of tiles){
         const [user,source]=JSON.parse(key);
@@ -241,7 +279,7 @@ function routeDeck(){
     el('screen-panel').hidden=!el('screen-panel').querySelector('figure:not([hidden])');
 }
 function closeDeck(reset=true){
-    const d=deck;if(!d)return;deck=null;
+    const d=deck;if(!d)return;deck=null;timeline.hidden=closeFile.hidden=true;
     clearInterval(d.timer);d.video?.pause();d.image?.close();d.pdf?.destroy();
     if(d.url)URL.revokeObjectURL(d.url);
     if(local.get('screen')?.deck)stop('screen');
@@ -270,7 +308,7 @@ fileInput.onchange=async()=>{
         else if(['video/mp4','video/webm'].includes(file.type)){
             const v=d.video=document.createElement('video');v.playsInline=true;v.src=d.url=URL.createObjectURL(file);
             v.onpause=()=>playFile.textContent='پخش';v.onplay=()=>playFile.textContent='مکث';
-            await v.play();playFile.hidden=false;
+            await v.play();playFile.hidden=false;videoControls(v);
         }else throw Error();
         if(closed||deck!==d||local.has('screen'))throw Error();
         await paintDeck(d,1);
@@ -286,7 +324,7 @@ fileInput.onchange=async()=>{
         },d.video?83:600);
         const entry={id:'screen-toggle',deck:true,stream,stops:[]};local.set('screen',entry);
         for(const t of stream.getTracks())entry.stops.push(room.media.maintain(t.kind==='audio'?'screenAudio':'screen',t));
-        chooseFile.textContent='بستن فایل';send({Op:'page',Page:{Book:d.id,Number:1}});
+        closeFile.hidden=false;chooseFile.textContent='بستن فایل';send({Op:'page',Page:{Book:d.id,Number:1}});
     }catch{if(deck===d)closeDeck(false);info('ارائه فایل ممکن نشد؛ نوع فایل و مرورگر را بررسی کنید.');}
 };
 async function pdfRuntime(){
@@ -377,8 +415,36 @@ if(staff){
 }else bar.append(shared);
 if(staff)bar.append(chooseFile,playFile);
 bar.append(expand);
-expand.onclick=()=>expand.setAttribute('aria-pressed',String(el('board').classList.toggle('expanded')));
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&el('board').classList.contains('expanded'))expand.click();});
+const toast=el('board-chat-toast'),preview=el('board-chat-preview'),detail=el('board-chat-detail'),joinToast=el('board-join-toast');
+let chatTimeout,joinTimeout,pendingChat;
+function dismissMessage(){
+    clearTimeout(chatTimeout);toast.hidden=true;detail.hidden=true;preview.hidden=false;
+    preview.setAttribute('aria-expanded','false');
+    if(pendingChat){const next=pendingChat;pendingChat=null;boardNotice(next);}
+}
+function boardNotice(e){
+    if(!staff||!el('board').classList.contains('expanded')||!e.Member.User.startsWith('student-'))return;
+    const name=displayName(e.Member.User);
+    if(e.Kind===1){
+        clearTimeout(joinTimeout);joinToast.textContent=name+' وارد کلاس شد';joinToast.hidden=false;
+        joinTimeout=setTimeout(()=>joinToast.hidden=true,4000);return;
+    }
+    if(!detail.hidden){pendingChat=e;return;}
+    const chars=Array.from(e.Text);
+    el('board-chat-snippet').textContent=name+' • '+chars.slice(0,100).join('')+(chars.length>100?'…':'');
+    el('board-chat-sender').textContent=name;el('board-chat-full').textContent=e.Text;
+    toast.hidden=false;clearTimeout(chatTimeout);chatTimeout=setTimeout(dismissMessage,4000);
+}
+preview.onclick=()=>{
+    clearTimeout(chatTimeout);preview.hidden=true;preview.setAttribute('aria-expanded','true');detail.hidden=false;
+    el('board-chat-full').scrollTop=0;el('board-chat-close').focus();
+};
+el('board-chat-close').onclick=dismissMessage;
+expand.onclick=()=>{
+    const open=el('board').classList.toggle('expanded');expand.setAttribute('aria-pressed',String(open));
+    if(!open){pendingChat=null;dismissMessage();joinToast.hidden=true;fullFile.textContent='تمام‌صفحه';if(fileFullscreen)document.exitFullscreen().catch(()=>{});}
+};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&el('board').classList.contains('expanded')){if(!detail.hidden)dismissMessage();else expand.click();}});
 const fitBoard=new ResizeObserver(([{contentRect:r}])=>{
     const w=Math.min(r.width,r.height*1.6);
     if(w>0){
@@ -427,6 +493,8 @@ function event({Snapshot:s,Event:e,error}){
         showMinutes();
     }
     if([1,2,3].includes(e.Kind))roster();
+    if(e.Kind===12&&e.Member.Staff&&!staff)recBadge.hidden=!(e.Member.Sources&64);
+    if(e.Kind===1||e.Kind===4)boardNotice(e);
     if(e.Kind===2&&e.Member.Staff)boardState(false);
     if(e.Kind===4){chat(e.Member.User,e.Text);if(e.Member.User===identity&&el('chat-text').value===e.Text)el('chat-text').value='';}
     const key=pageKey(book,page);
@@ -552,7 +620,7 @@ if(staff){
     attendance.append(teach,' ثبت حضور بینندگان تخته هنگام تدریس بدون رسانه');
     attendance.style.display='block';settings.append(heading,el('audio-only-label'),attendance);
     el('access-features').after(settings);
-    recordButton.hidden=true;recordButton.removeAttribute('aria-haspopup');recordButton.removeAttribute('aria-controls');
+    recordButton.hidden=!scheduled;recordButton.disabled=true;recordButton.title='ضبط سروری در نصب پرتال فعال نیست';recordButton.removeAttribute('aria-haspopup');recordButton.removeAttribute('aria-controls');
 
     el('close').hidden=false;el('close').onclick=endBell;
 }
@@ -560,34 +628,47 @@ window.addEventListener('pagehide',()=>finish('خروج از کلاس'));
 function connect(first){
     epoch=first?.epoch||null;
     room.connect(async signal=>{
-        if(first){const auth=first;first=null;return auth;}
+        if(first||recordingTicket){const auth=first||recordingTicket;first=recordingTicket=null;recordingState(auth.recording);return auth;}
         try{
             const auth=await request('pion-ticket',epoch?{epoch}:{},signal);
             if(auth.waiting||epoch&&auth.epoch!==epoch){finish('این زنگ پایان یافته است.');return null;}
-            if(!auth.ticket)throw Error('ticket');return auth;
+            if(!auth.ticket)throw Error('ticket');recordingState(auth.recording);return auth;
         }catch(e){
             if(e.permanent){finish(e.message);return null;}
             info('در حال تلاش مجدد برای ورود…');throw e;
         }
     });
 }
-const recording=document.createElement('input');recording.type='checkbox';
+let recordingTicket;
+const recBadge=document.createElement('strong');recBadge.textContent='● ضبط سروری';recBadge.style.color='#ff8795';recBadge.hidden=true;el('status-dot').after(recBadge);
+function recordingState(on){
+    recordSession=!!on;recBadge.hidden=!recordSession;
+    if(staff){recordButton.disabled=recordSession||root.dataset.movies!=='yes';recordButton.lastElementChild.textContent=recordSession?'ضبط تا پایان کلاس فعال است':'شروع ضبط کلاس';}
+}
 if(staff&&scheduled&&root.dataset.movies==='yes'){
-    const consent=document.createElement('label');
-    consent.append(recording,' ضبط سروری تخته، میکروفون، دوربین و اشتراک من با رضایت لازم؛ ارسال خودکار فیلم به گروه کلاس پس از تأخیر تنظیم‌شده.');
-    el('open').before(consent);
+    recordButton.hidden=false;recordButton.title='ضبط سروری کلاس';recordingState(false);
+    recordButton.onclick=async()=>{
+        if(!ready||recordSession||!confirm('با رضایت حاضران، تخته، میکروفون، دوربین و اشتراک شما از اکنون تا پایان کلاس ضبط و فیلم پس از تأخیر تنظیم‌شده به گروه کلاس فرستاده شود؟'))return;
+        recordButton.disabled=true;showMenu(false);
+        try{
+            const ticket=await request('pion-ticket',{epoch,record:true},AbortSignal.timeout(10000));
+            if(closed)return;
+            if(!ticket.recording||!ticket.ticket||ticket.epoch!==epoch)throw Error('مجوز ضبط دریافت نشد.');
+            recordingTicket=ticket;
+            // Re-admit the presenter with a capture-scoped ticket. Media intents survive rebind.
+            room.ws.close();
+        }catch(e){recordButton.disabled=false;info(e.message||'ضبط آغاز نشد.');}
+    };
 }
 async function enter(slot){
     if(opening||closed||room.recovery)return;
     opening=true;
     try{
-        const result=await request(slot?'pion-open':'pion-ticket',slot?{slot,record:recording.checked}:{},AbortSignal.timeout(10000));
+        const result=await request(slot?'pion-open':'pion-ticket',slot?{slot}:{},AbortSignal.timeout(10000));
         if(closed)return;
         if(result.ticket&&result.epoch){
             if(staff)el('staff-start').hidden=true;
             el('join').hidden=true;el('wait-message').textContent=result.period+' • '+result.subject;
-            recordSession=!!result.recording;
-            if(result.recording){const notice=document.createElement('strong');notice.textContent='● ضبط سروری دبیر';el('status-dot').after(notice);}
             connect(result);return;
         }
         el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'پس از شروع زنگ، ورود را بزنید.';

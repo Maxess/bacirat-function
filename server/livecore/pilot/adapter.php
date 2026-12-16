@@ -176,14 +176,6 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
                 'attendance_min_minutes'=>cl_attendance_minimum($cfg),'roster'=>cl_roster($s->db,$class),
                 'class'=>$class['id'],'start'=>$now,'end'=>$end,'key'=>$key];
             if ($repeat) $current['repeat_of']=$repeat;
-            if (($body['record']??false)===true) {
-                if (empty(pionLab($class['id'])['movies']) || !cl_rec_enabled($cfg) || !$slotId || !($target=cl_rec_link($s,$class))
-                    || (cl_rec_bot($target['provider'])['revision']??null)!==$target['bot']
-                    || !cl_rec_inventory($s->db,$target['provider'],$target['chat'])) {
-                    throw new ClassroomError(403,'ضبط یا گروه مقصد تنظیم نشده است.');
-                }
-                $current['movie']=['target'=>$target,'delay'=>cl_rec_delay($cfg)];
-            }
             $new=true;
         }
     }
@@ -191,10 +183,21 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
     if ($staff && ($current['host']!==$actor['identity'] || !cl_assigned($actor,$current['teacher']))) {
         throw new ClassroomError(403,'ورود به این زنگ برای شما مجاز نیست.');
     }
+    $startRecording=($body['record']??false)===true;
+    if ($startRecording) {
+        if ($action!=='pion-ticket'||!$requested||!$staff||isset($current['movie'])) throw new ClassroomError(403,'شروع ضبط مجاز نیست.');
+        $slotId=$current['slot'];
+        if (empty(pionLab($class['id'])['movies']) || !cl_rec_enabled($cfg) || !$slotId || !($target=cl_rec_link($s,$class))
+            || (cl_rec_bot($target['provider'])['revision']??null)!==$target['bot']
+            || !cl_rec_inventory($s->db,$target['provider'],$target['chat'])) {
+            throw new ClassroomError(403,'ضبط یا گروه مقصد تنظیم نشده است.');
+        }
+        $current['movie']=['target'=>$target,'delay'=>cl_rec_delay($cfg)];
+    }
     $reply=$control($staff&&isset($current['movie'])?'record-ticket':'ticket','bell-'.$id.'-'.$current['epoch'],['User'=>$actor['identity'],'SID'=>'PA_'.bin2hex(random_bytes(12)),
         'Name'=>cl_room_actor_name($actor+['name'=>'']),'Staff'=>$staff,'Deadline'=>$current['end']],true);
     if (!preg_match('/^[a-f0-9]{64}$/D',$reply['ticket'] ?? '')) throw new ClassroomError(503,'مجوز هسته دریافت نشد.');
-    if ($new) {
+    if ($new || $startRecording) {
         $s->db->beginTransaction();
         try {
             $s->put('pion_bell',$current['key'],$current);

@@ -262,6 +262,9 @@ func (st *state) flushMedia() {
 			online := st.teaching && p.watching
 			var sources Rights
 			for _, l := range p.links {
+				if l.connected && l.source == ArchiveBoard {
+					sources |= ArchiveBoard
+				}
 				if l.connected && l.source != ArchiveBoard {
 					online = true
 					if l.upstream == nil {

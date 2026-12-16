@@ -30,6 +30,8 @@ checkBell($run($teacher,$open,$t+1)['epoch']===$epoch);
 checkBell($run($student,$join+['Staff'=>true,'Deadline'=>PHP_INT_MAX],$t+2)['epoch']===$epoch);
 checkBell(!$calls[2][2]['Staff']&&$calls[2][2]['Deadline']===$t+1800);
 $deny($student,$join+['epoch'=>'old'],$t+3);
+$deny($student,$join+["record"=>true,"epoch"=>$epoch],$t+3);
+$deny($teacher,$join+["record"=>true],$t+3);
 $close=['action'=>'pion-close','epoch'=>$epoch];$deny($student,$close,$t+4);
 checkBell($run($teacher,$close,$t+5)['closed']);
 $deny($teacher,$open,$t+6);$deny($student,$join+['epoch'=>$epoch],$t+7);

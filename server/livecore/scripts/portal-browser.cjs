@@ -12,6 +12,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
         p.on('request',async req=>{
             const route=new URL(req.url()).pathname;
             const reply=(contentType,body)=>req.respond({contentType,body});
+            if(route==='/clip'&&process.env.TEST_WEBM)return reply('video/webm',fs.readFileSync(process.env.TEST_WEBM));
             if(route==='/pdf'&&process.env.PDF_CASE){
                 const file=new URL(req.url()).searchParams.get('name');
                 if(!['runtime/pdf.min.mjs','runtime/pdf.worker.min.mjs'].includes(file))return req.abort();
@@ -27,12 +28,13 @@ module.exports=async function test(browser,origin,ticket,fixture){
                 }
                 if(body.action==='pion-open'&&role==='teacher'&&body.slot==='11')started=true;
                 if(!started)return reply('application/json',JSON.stringify({ok:true,waiting:true}));
-                return reply('application/json',JSON.stringify({ok:true,recording:!!process.env.MOVIE_TEST,epoch:'test',period:'زنگ ۱',subject:'ریاضی',...await ticket(role==='student'?'student-1':role)}));
+                return reply('application/json',JSON.stringify({ok:true,recording:!!body.record,epoch:'test',period:'زنگ ۱',subject:'ریاضی',...await ticket(role==='student'?'student-1':role,body.record?'record-ticket':'ticket')}));
             }
             if(route==='/pion-room.js')return reply('application/javascript',read('assets/pion-room.js'));
             if(route==='/classroom.css')return reply('text/css',read('assets/classroom.css'));
             return reply('text/html; charset=utf-8',`<!doctype html><html dir="rtl" lang="fa"><link rel="stylesheet" href="/classroom.css"><script type="module" src="/pion-room.js"></script><main class="school-main room-main">${read(role+'.html')}</main></html>`);
         });
+        if(role==='student')await p.evaluateOnNewDocument(()=>Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:undefined}));
         await p.goto(origin);
         if(role==='teacher'){
             await p.waitForSelector('#staff-start:not([hidden])',{timeout:4000});
@@ -42,13 +44,24 @@ module.exports=async function test(browser,origin,ticket,fixture){
         return p;
     }
     try{
-        const a=await enter('teacher'), b=await enter('student');
+        const a=await enter('teacher');
+        await a.click('#board-expand');
+        const b=await enter('student');
+        await a.waitForSelector('#board-join-toast',{visible:true,timeout:4000});
+        assert.ok(await b.$eval('#screen-toggle',n=>n.hidden));
+        await b.evaluate(()=>{document.querySelector('#chat-text').value='سلام '.repeat(40);document.querySelector('#chat-form').requestSubmit();});
+        await a.waitForSelector('#board-chat-preview',{visible:true,timeout:3000});
+        await a.click('#board-chat-preview');
+        assert.ok(await a.$eval('#board-chat-full',n=>n.textContent.length>100));
+        await a.click('#board-chat-close');await a.click('#board-expand');
+        console.log('PASS fullscreen join and message preview, unsupported sharing hidden');
         await a.waitForFunction(()=>document.querySelectorAll('#people li').length===2);
         await a.evaluate(()=>{document.querySelector('#chat-text').value='سلام';document.querySelector('#chat-form').requestSubmit();});
         await b.waitForFunction(()=>document.querySelector('#chat-log').textContent.includes('سلام'));
         await a.evaluate(()=>document.querySelectorAll('.board-toolbar button')[1].click());
         await b.waitForFunction(()=>document.querySelector('.board-toolbar').textContent.includes('۲'));
         await a.evaluate(()=>document.querySelector('#board-ink').scrollIntoView({block:'center'}));
+        await a.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
         const box=await a.$eval('#board-ink',e=>e.getBoundingClientRect().toJSON());
         assert.ok(box.width>100&&box.height>60);
         await a.mouse.move(box.left+20,box.top+20);await a.mouse.down();
@@ -77,7 +90,23 @@ module.exports=async function test(browser,origin,ticket,fixture){
             document.querySelector('#present-file').click();HTMLInputElement.prototype.click=click;
         });
         await b.waitForFunction(()=>{const p=document.querySelector('#board-paper').getContext('2d').getImageData(640,400,1,1).data;return p[0]>180&&p[1]<80;},{timeout:8000});
-        await a.evaluate(()=>document.querySelector('#present-file').click());
+        await b.click('#full-file');
+        await b.waitForSelector('#board.expanded',{timeout:3000});
+        await a.click('#close-file');
+        await b.waitForSelector('#board:not(.expanded)',{timeout:3000});
+        if(process.env.TEST_WEBM){
+            await a.evaluate(async()=>{
+                const file=new File([await (await fetch('/clip')).blob()],'sample.webm',{type:'video/webm'});
+                const click=HTMLInputElement.prototype.click;
+                HTMLInputElement.prototype.click=function(){const dt=new DataTransfer();dt.items.add(file);this.files=dt.files;this.dispatchEvent(new Event('change'));};
+                document.querySelector('#present-file').click();HTMLInputElement.prototype.click=click;
+            });
+            await a.waitForSelector('#movie-timeline input',{visible:true,timeout:5000});
+            await a.evaluate(()=>{const n=document.querySelector('#movie-timeline input');n.value=12;n.dispatchEvent(new Event('input'));});
+            await a.waitForFunction(()=>document.querySelector('#movie-timeline bdi').textContent.startsWith('0:12'),{timeout:3000});
+            await a.click('#close-file');
+            console.log('PASS movie seek and pupil fullscreen');
+        }
         console.log('PASS remote file presentation');
         if(process.env.PDF_CASE){
             await a.evaluate(()=>document.querySelector('[title="کتاب درس"]').click());
@@ -92,11 +121,17 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>!document.querySelector('#microphone').disabled);
         await a.evaluate(()=>document.querySelector('#microphone').click());
         await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
+        if(process.env.MOVIE_TEST){
+            a.once('dialog',d=>d.accept());
+            await a.evaluate(()=>document.querySelector('#record-start').click());
+            await b.waitForFunction(()=>document.querySelector('.room-signal strong:not([hidden])'),{timeout:8000});
+            await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
+        }
         await a.evaluate(()=>document.querySelector('#camera').click());
         await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});
         await b.evaluate(()=>document.querySelector('#audio-only').click());
         await b.waitForFunction(()=>!document.querySelector('#camera-strip video')&&!!document.querySelector('#audio-tracks audio'));
-        assert.deepEqual(requests,['pion-ticket','pion-open','pion-ticket']);assert.deepEqual(errors,[]);
+        assert.deepEqual(requests,['pion-ticket','pion-open','pion-ticket',...(process.env.MOVIE_TEST?['pion-ticket']:[])]);assert.deepEqual(errors,[]);
         await new Promise(ok=>setTimeout(ok,1200));
         a.once('dialog',d=>d.accept());
         await a.evaluate(()=>document.querySelector('#close').click());
