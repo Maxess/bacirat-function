@@ -581,7 +581,16 @@ async function endBell(){
 // One low-rate private board track; the server writes compressed RTP, not a browser download.
 let archiveStop,recordSession=false;
 room.composite=true;
-let forceBoard=false;
+function movieSources(){
+    const cams=[];let screen;
+    for(const [id,tile] of tiles){
+        const [user,kind]=JSON.parse(id),v=tile.querySelector('video');
+        if(!v||tile.hidden||v.readyState<2||!v.videoWidth||!v.srcObject?.active||v.srcObject.getVideoTracks()[0]?.muted)continue;
+        if(kind==='screen'&&user===identity&&movieViews.screen)screen=v;
+        if(['camera','cameraLow'].includes(kind)&&(user===identity?movieViews.camera:user.startsWith('student-')&&movieViews.students))cams.push(v);
+    }
+    return {cams,screen};
+}
 const movieViews={board:true,screen:true,camera:true,students:false};
 function viewButton(key,host){
     if(!staff||root.dataset.movies!=='yes'||!host)return;
@@ -599,7 +608,13 @@ function viewButton(key,host){
         e.stopPropagation();
         if(key==='students'&&!movieViews.students&&!confirm('رضایت لازم برای ضبط و ارسال تصویر دانش‌آموزان حاضر و بعدی به گروه کلاس را دارید؟'))return;
         movieViews[key]=!movieViews[key];
-        if(key==='board')forceBoard=movieViews.board;
+        if(!movieViews.board){
+            const {screen,cams}=movieSources();
+            if(!screen&&!cams.length){
+                movieViews[key]=true;
+                return info('حداقل یک تصویر لازم است؛ ابتدا نمایش بخش دیگری را فعال کنید.');
+            }
+        }
         document.querySelectorAll(`[data-movie-view=${key}]`).forEach(n=>n.updateView());
         info(`${label} ${movieViews[key]?'در فیلم نمایش داده می‌شود':'از تصویر فیلم حذف شد'}؛ صدا تغییر نکرد.`);
     };
@@ -635,14 +650,13 @@ function archiveBoard(){
     }
     function frame(){
         g.fillStyle='#101c30';g.fillRect(0,0,1280,660);g.font='bold 17px sans-serif';g.textAlign='right';g.direction='rtl';
-        const cams=[];let screen;
-        for(const [id,tile] of tiles){
-            const [user,kind]=JSON.parse(id),v=tile.querySelector('video');
-            if(!v||tile.hidden||v.readyState<2||!v.videoWidth||!v.srcObject?.active||v.srcObject.getVideoTracks()[0]?.muted)continue;
-            if(kind==='screen'&&user===identity&&movieViews.screen)screen=v;
-            if(['camera','cameraLow'].includes(kind)&&(user===identity?movieViews.camera:user.startsWith('student-')&&movieViews.students))cams.push(v);
+        const {screen,cams}=movieSources();
+        if(!movieViews.board&&!screen&&!cams.length){
+            movieViews.board=true;
+            document.querySelector('[data-movie-view=board]')?.updateView();
+            info('آخرین تصویر قطع شد؛ تخته دوباره در ضبط فعال شد.');
         }
-        const show=movieViews.board&&(forceBoard||book==='official'||isDeck()||points.length||pages.get(pageKey(book,page))?.length||(!screen&&!cams.length));
+        const show=movieViews.board;
         const main=show||screen,h=cams.length?468:660,w=show&&screen?634:1280;
         if(show)board(...panel('تختهٔ کلاس',1280-w,0,w,h));
         if(screen)fit(screen,...panel('صفحهٔ مشترک',0,0,w,h));
@@ -651,7 +665,6 @@ function archiveBoard(){
             const cols=Math.min(cams.length,Math.ceil(Math.sqrt(cams.length*a/b*.65))),rows=Math.ceil(cams.length/cols);
             cams.forEach((v,i)=>fit(v,x+i%cols*a/cols,y+Math.floor(i/cols)*b/rows,a/cols,b/rows));
         }
-        if(!main&&!cams.length){g.fillStyle='#cfdaea';g.textAlign='center';g.fillText('کلاس مجازی • بدون تصویر',640,330);}
         return !!(cams.length||screen||deck?.video);
     }
     try{

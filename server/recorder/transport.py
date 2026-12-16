@@ -11,6 +11,12 @@ from urllib.parse import urlsplit
 
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z', re.I)
 PART_LIMIT = 45_000_000
+# Decimal bytes. Rubika uses the existing conservative local ceiling until
+# the provider's bot-specific maximum can be independently verified.
+BOT_CEILINGS = {'bale': 50_000_000, 'rubika': 45_000_000}
+
+def movie_limit(provider, default=PART_LIMIT):
+    return BOT_CEILINGS[provider]*95//100 if provider in BOT_CEILINGS else default
 CONTEXT = ssl.create_default_context()
 
 
@@ -157,7 +163,8 @@ class School:
 
 
 def multipart(url, fields, key, file):
-    if file.is_symlink() or not file.is_file() or not 0 < (size := file.stat().st_size) <= PART_LIMIT:
+    limit = movie_limit('bale') if safe_url(url).hostname == 'tapi.bale.ai' else PART_LIMIT
+    if file.is_symlink() or not file.is_file() or not 0 < (size := file.stat().st_size) <= limit:
         raise ProtocolError()
     boundary = 'baci-' + secrets.token_hex(24)
     head = b''.join((f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode()

@@ -7,6 +7,12 @@ import delivery
 
 
 class Queue(unittest.TestCase):
+    def test_movie_part_budget(self):
+        from transport import movie_limit
+        self.assertEqual(movie_limit('bale'),47_500_000)
+        self.assertEqual(movie_limit('rubika'),42_750_000)
+        self.assertEqual(movie_limit('telegram'),delivery.PART_LIMIT)
+
     def test_capture_failure_never_requests_permit(self):
         epoch='c'*24
         events=[]

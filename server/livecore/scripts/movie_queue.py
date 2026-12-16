@@ -35,7 +35,7 @@ def media(epoch, permit=None):
     # Only this private render group is stopped. Never interrupt an upload.
     with subprocess.Popen(['/usr/sbin/runuser','-u','baci-live','--',*command],
                           start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        proc.stdin.write(json.dumps({'prepare':True,'labels':plan.get('labels',[]),'retry_id':plan.get('retry_id','')}).encode())
+        proc.stdin.write(json.dumps({'prepare':True,'provider':plan.get('provider'),'labels':plan.get('labels',[]),'retry_id':plan.get('retry_id','')}).encode())
         proc.stdin.close()
         deadline=time.monotonic()+10800
         try:
@@ -85,12 +85,57 @@ def dispatch(control=portal, worker=media):
                     print('Movie progress unavailable',file=sys.stderr)
 
 
+def split_movie(film, parts, limit):
+    """Pack consecutive GOPs by interleaved file offsets, not average bitrate."""
+    import tempfile
+    probe = subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0',
+        '-show_entries','packet=pos,flags','-of','csv=p=0',str(film)])
+    keys = []
+    for frame,row in enumerate(probe.splitlines()):
+        pos,flags = row.split(b',')[:2]
+        if b'K' in flags:
+            keys.append((frame,int(pos)))
+    if not keys or keys[0][0]!=0:
+        return False
+    # MP4 remuxing adds fresh sample tables. Measure actual output and
+    # reduce the packing budget if any part would exceed the hard rail.
+    budget = limit
+    for _ in range(6):
+        cuts=[]
+        start=keys[0][1]
+        for j,(_,pos) in enumerate(keys[1:]+[(None,film.stat().st_size)],1):
+            if pos-start>budget:
+                frame,boundary=keys[j-1]
+                if boundary==start:
+                    return False
+                cuts.append(str(frame))
+                start=boundary
+        if not cuts and len(keys)>1:
+            cuts.append(str(keys[-1][0]))
+        if not cuts:
+            return False
+        with tempfile.TemporaryDirectory(dir=film.parent) as temp:
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(film),'-map','0','-c','copy',
+                '-f','segment','-segment_frames',','.join(cuts),'-reset_timestamps','1',
+                str(Path(temp)/'%06d.mp4')],check=True)
+            sizes=[p.stat().st_size for p in Path(temp).glob('*.mp4')]
+            if len(sizes)!=len(cuts)+1 or not min(sizes):
+                return False
+            if max(sizes)<=limit:
+                Path(temp).rename(parts)
+                return True
+            budget-=max(sizes)-limit+4096
+    return False
+
+
 def process(epoch, permit=None):
     # Only the unprivileged service user accesses the private capture directory.
     import fcntl
     import time
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from delivery import render, send_video, PART_LIMIT
+    from transport import movie_limit
+    limit = movie_limit((permit or {}).get('provider'), PART_LIMIT)
     retry = (permit or {}).get('retry_id','')
     if retry and not re.fullmatch('[0-9a-f]{24}',retry): raise ValueError('Invalid retry ID')
     labels=(permit or {}).get('labels')
@@ -131,19 +176,15 @@ def process(epoch, permit=None):
         if film.is_symlink() or not film.stat().st_size:
             return dict(result='size')
         videos = [film]
-        if film.stat().st_size > PART_LIMIT:
+        # Reuse the original boundaries across retries, including legacy jobs.
+        if parts.exists() or film.stat().st_size > limit:
             if not parts.exists():
                 if permit or shutil.disk_usage(job).free < film.stat().st_size + 1024**3:
                     return dict(result='waiting')
-                import tempfile
-                with tempfile.TemporaryDirectory(dir=job) as temp:
-                    # Capped bitrate and five-second GOP: copy at keyframes without reencoding.
-                    subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(film),'-map','0','-c','copy',
-                                    '-f','segment','-segment_time','360','-reset_timestamps','1',
-                                    str(Path(temp)/'%04d.mp4')], check=True)
-                    Path(temp).rename(parts)
+                if not split_movie(film, parts, limit):
+                    return dict(result='size')
             videos = sorted(parts.glob('*.mp4'))
-            if not videos or any(p.is_symlink() or not 0 < p.stat().st_size <= PART_LIMIT for p in videos):
+            if not videos or any(p.is_symlink() or not 0 < p.stat().st_size <= limit for p in videos):
                 return dict(result='size')
         if not permit:
             return dict(result='ready')

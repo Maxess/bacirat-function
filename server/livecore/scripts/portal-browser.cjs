@@ -122,6 +122,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.evaluate(()=>document.querySelector('#microphone').click());
         await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
         if(process.env.MOVIE_TEST){
+            assert.equal(await a.$eval('[data-movie-view=board]',n=>{n.click();return n.getAttribute('aria-pressed')}),'true');
             a.once('dialog',d=>d.accept());
             await a.evaluate(()=>document.querySelector('#record-start').click());
             await b.waitForFunction(()=>document.querySelector('#status-dot[data-recording=yes]'),{timeout:8000});
