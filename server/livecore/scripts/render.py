@@ -164,7 +164,10 @@ def _render(directory, output, labels, scratch):
         for j,(source,i,delay) in enumerate(video):
             x,y,w,h=boxes[source]
             filters.append(f'[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,setsar=1,setpts=PTS-STARTPTS+{delay}/1000/TB[v{i}]')
-            filters.append(f'[base{j}][v{i}]overlay={x}+({w}-w)/2:{y}+({h}-h)/2:eof_action=pass:repeatlast=0[base{j+1}]')
+            # A composite is the whole scene, not a camera tile. Hold the last
+            # complete scene through packet gaps until the next scene or EOF.
+            eof = 'repeat:repeatlast=1' if source==128 else 'pass:repeatlast=0'
+            filters.append(f'[base{j}][v{i}]overlay={x}+({w}-w)/2:{y}+({h}-h)/2:eof_action={eof}[base{j+1}]')
         result=Path(tmp)/'film.mp4'
         # A VP8 size change can reinitialize a shared filter graph and
         # restart its audio clock. Finish AAC independently, then copy it.
@@ -172,7 +175,7 @@ def _render(directory, output, labels, scratch):
         subprocess.run(sound + ['-filter_complex',';'.join(mix),'-map','[a]',
                        '-t',str(min(duration,10800)),'-c:a','aac','-b:a','64k',str(track)],check=True)
         command += ['-i',str(track),'-filter_complex',';'.join(filters),'-map',f'[base{len(video)}]','-map',f'{len(video)}:a:0',
-                    '-shortest','-t','10800','-c:v','libx264','-pix_fmt','yuv420p','-preset','veryfast',
+                    '-t',str(min(duration,10800)),'-c:v','libx264','-pix_fmt','yuv420p','-preset','veryfast',
                     '-threads','1','-crf','25','-maxrate','700k','-bufsize','1400k','-g','75','-c:a','copy','-movflags','+faststart',str(result)]
         subprocess.run(command, check=True)
         os.link(result,output)

@@ -65,3 +65,18 @@ class AudioClock(unittest.TestCase):
             self.assertEqual(share.stat().st_size,32)
             board.unlink()
             with self.assertRaises(ValueError): render(root,root/'empty.mp4')
+
+    @unittest.skipUnless(shutil.which(os.getenv('FFMPEG','ffmpeg')), 'ffmpeg required')
+    def test_composite_survives_gap_and_resumes(self):
+        cmd=[os.getenv('FFMPEG','ffmpeg'),'-nostdin','-v','error','-xerror']
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for delay,color in [(0,'white'),(2000,'red')]:
+                subprocess.run(cmd+['-f','lavfi','-i',f'color={color}:s=160x100:r=5:d=0.6','-c:v','libvpx',str(root/f'{1700000000000+delay}-128-1.ivf')],check=True)
+            subprocess.run(cmd+['-f','lavfi','-i','sine=duration=4','-c:a','libopus',str(root/'1700000000000-1-2.ogg')],check=True)
+            film=root/'film.mp4'
+            render(root,film)
+            for second,expected in [('1.5',(255,255,255)),('3.5',(255,0,0))]:
+                raw=subprocess.check_output(cmd+['-i',str(film),'-ss',second,'-vf','crop=2:2:800:450','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-'])
+                self.assertEqual(len(raw),12)
+                for actual,want in zip(raw,expected): self.assertLess(abs(actual-want),15)
