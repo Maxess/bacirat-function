@@ -16,14 +16,14 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
-rev=2e6dd38c71a793ce063d9abc9fc301a1ff7a2429
-sha=c27f19fe652258dd72af25573d125b3533f1582eb564060d7a0e319c7433a4fd
+rev=30cc916470dd8931a854dbc87599306c85f6e195
+sha=66b8ca44a10ccf90f7be17763aa86289eee82d896582e4005907e64223b4d58a
 room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/33c73b1de5d3675765986a7b0f681f3650c4d056/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "be5f3286707009a3d1eb566db4fe3273810a5cf224b2a647dd33e64ae3ee4790  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/30cc916470dd8931a854dbc87599306c85f6e195/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "e347f3cda1bc7dec2571732a101947132c5f0b9941a541411bb54aab211fbf75  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -42,7 +42,7 @@ if [[ ${1:-} == --monitor ]];then
   monitor_files
   if ! cmp -s "$work/monitor/dashboard.php" "$portal/dashboard.php";then
     case $(sha256sum "$portal/dashboard.php" | cut -d' ' -f1) in
-      2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
+      cc58ebc67867c040f2eca589fc5bbc41c3c107da9899eb7e8430af87174dd799|2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
       *) fail 'Unexpected dashboard';;
     esac
   fi
@@ -52,7 +52,7 @@ if [[ ${1:-} == --monitor ]];then
     targets+=(server/livecore/scripts/render.py server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
   fi
   if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
-    sed 's/ui=class[345678]/ui=class9/' "$room/index.php" >"$work/monitor/index.php"
+    sed 's/ui=class[3456789]/ui=class10/' "$room/index.php" >"$work/monitor/index.php"
     php -l "$work/monitor/index.php"
     targets+=("$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$room/index.php")
   fi
@@ -86,7 +86,7 @@ if [[ -f $state/movies ]];then
 fi
 if [[ -f $state/media && $(cat "$state/media") == "$sha" && $movies == 0 ]];then echo 'PION: already installed';exit;fi
 case $(sha256sum "$bin"|cut -d' ' -f1) in
- ec47fe5e1ce7f31b34552e82b7247bfbe98c1a40cda3092c1824f1fed2d07bb2|c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
+ 9efa533afe36e09cdb02bf6e1bb7ce2cf19c1ac98534737cefc9cb65beff693d|ec47fe5e1ce7f31b34552e82b7247bfbe98c1a40cda3092c1824f1fed2d07bb2|c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
  *) fail 'Unexpected engine';; esac
 [[ -z $(find "$base" \( -type l -o ! -user root -o -perm /022 \) -print -quit) ]] || fail 'Unsafe portal permissions'
 for f in "${files[@]}"; do [[ -f $f ]] || fail "Missing $f"; done
@@ -106,7 +106,7 @@ monitor_files
 cp "$work/monitor/transport.py" "$work/overlay/server/recorder/transport.py"
 cp "$work/monitor/pion-room.js" "$work/overlay/$room/assets/"
 cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
-sed -i 's/ui=class[345678]/ui=class9/' "$work/overlay/$room/index.php"
+sed -i 's/ui=class[3456789]/ui=class10/' "$work/overlay/$room/index.php"
 cp "$work/monitor/dashboard.php" "$work/overlay/server/portal/dashboard.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
 cp "$work/monitor/movie_queue.py" "$work/overlay/server/livecore/scripts/movie_queue.py"
