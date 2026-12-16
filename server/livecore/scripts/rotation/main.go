@@ -25,7 +25,7 @@ type M = map[string]any
 var gal bool
 var timeline = os.Getenv("TIMELINE") == "1"
 var classroom = os.Getenv("CLASSROOM") == "1"
-var strokes, pages, previews atomic.Int64
+var strokes, pages, previews, chats atomic.Int64
 
 func camera(i int) bool { return i == 0 || classroom && i == 7 }
 
@@ -171,6 +171,9 @@ func (c *client) read() {
 		}
 		if classroom && m.Event.Kind == 0 && m.Event.XY != "" {
 			previews.Add(1)
+		}
+		if classroom && m.Event.Kind == 4 {
+			chats.Add(1)
 		}
 		if classroom && m.Event.Kind == 5 {
 			strokes.Add(1)
@@ -417,6 +420,9 @@ func main() {
 	for r := 0; r < n; r++ {
 		var room []*client
 		size := 33
+		if os.Getenv("PUPILS300") == "1" {
+			size++
+		}
 		if r < 3 {
 			size++
 		}
@@ -583,6 +589,14 @@ func main() {
 	}
 	for i := 0; i < seconds*50; i++ {
 		time.Sleep(time.Until(epoch.Add(time.Duration(i) * 20 * time.Millisecond)))
+		if meter && i%50 == 0 {
+			fmt.Println("traffic", i/50, sentBytes.Load(), receivedBytes.Load(), time.Since(epoch).Milliseconds())
+		}
+		if classroom && !gal && i%250 == 0 && os.Getenv("PUPILS300") == "1" {
+			for _, room := range rooms {
+				room[8+i/250%(len(room)-8)].send(M{"Op": "post", "Text": "تمرین صفحهٔ کتاب"})
+			}
+		}
 		if classroom && !gal && i%5 == 0 {
 			start := i - i%25
 			page := M{"Book": "official", "Number": 1 + start/125%120}
@@ -655,7 +669,7 @@ func main() {
 	for i := range hist {
 		hist[i] = int(delays[i].Load())
 	}
-	res, _ := json.Marshal(M{"previewReceipts": previews.Load(), "drawReceipts": strokes.Load(), "pageReceipts": pages.Load(), "video": video.Load(), "audio": audio.Load(), "payload": total.Load(), "seqGaps": gaps.Load(), "late": duplicate.Load(), "recoveredAudio": recoveredAudio.Load(), "recoveredVideo": recoveredVideo.Load(), "events": disco.Load(), "errors": errN.Load(), "minV": minV, "minA": minA, "zeroV": zeroV, "zeroA": zeroA, "missed": missed.Load(), "hist": hist, "grants": grants.Load(), "revokes": revokes.Load(), "closed": closed.Load(), "rejoins": rejoins.Load(), "connections": con.Load(), "injectedDrops": drops.Load(), "impaired": impaired.Load()})
+	res, _ := json.Marshal(M{"sentBytes": sentBytes.Load(), "receivedBytes": receivedBytes.Load(), "chatReceipts": chats.Load(), "previewReceipts": previews.Load(), "drawReceipts": strokes.Load(), "pageReceipts": pages.Load(), "video": video.Load(), "audio": audio.Load(), "payload": total.Load(), "seqGaps": gaps.Load(), "late": duplicate.Load(), "recoveredAudio": recoveredAudio.Load(), "recoveredVideo": recoveredVideo.Load(), "events": disco.Load(), "errors": errN.Load(), "minV": minV, "minA": minA, "zeroV": zeroV, "zeroA": zeroA, "missed": missed.Load(), "hist": hist, "grants": grants.Load(), "revokes": revokes.Load(), "closed": closed.Load(), "rejoins": rejoins.Load(), "connections": con.Load(), "injectedDrops": drops.Load(), "impaired": impaired.Load()})
 	if classroom && !gal {
 		for r := range rooms {
 			ep := fmt.Sprintf("%024x", r+1)

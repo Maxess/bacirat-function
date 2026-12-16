@@ -102,10 +102,15 @@ function cl_bridge_exchange(ClassroomStore $s,array $cfg,string $body,string $ma
                 $s->put('lesson',$id,$lesson);
                 if ($providers) $s->put('host-pending',$id,['providers'=>$providers]);
                 $s->put('bridge-received',$id,['at'=>$now]);
-                $s->put('bridge','last-attendance',['at'=>$now]);
+                $s->put('bridge','last-attendance',['at'=>$now,'lesson'=>$id,'providers'=>$providers]);
             });
         });
         $result=['accepted'=>$id];
+        // Schedule only after authentication and commit. A replay with a new
+        // nonce may wake an existing queue, but never recreate consumed work.
+        if ($s->get('host-pending',$id) && function_exists('mpm_classroom_delivery_after_response')) {
+            mpm_classroom_delivery_after_response();
+        }
     } else throw new ClassroomError(400,'');
     $json=json_encode($result,JSON_THROW_ON_ERROR);
     return ['body'=>$json,'mac'=>bridgeMac($key,$nonce.$json)];

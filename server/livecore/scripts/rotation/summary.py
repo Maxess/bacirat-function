@@ -9,7 +9,7 @@ def percentile(values, q):
     return sorted(values)[math.ceil(len(values)*q)-1]
 
 
-def summarize(name):
+def summarize(name, seconds=300):
     rows = [row for row in map(json.loads, Path(name+'.stats').read_text().splitlines()) if row[1]]
     lines = Path(name+'.jsonl').read_text().splitlines()
     result = json.loads(lines[-1])
@@ -25,7 +25,16 @@ def summarize(name):
             max_fd=max(r[j+2] for r in rows),max_threads=max(r[j+3] for r in rows))
     times = [ms for ms,n in enumerate(result.pop('hist')) for _ in range(n)]
     result['first_packet_ms'] = dict(n=len(times),median=percentile(times,.5),p95=percentile(times,.95),p99=percentile(times,.99),maximum=max(times))
-    result['payload_mbps'] = result['payload']*8/300e6
+    result['payload_mbps'] = result['payload']*8/(seconds*1e6)
+    traffic = [list(map(int, line.split()[1:])) for line in lines if line.startswith('traffic ')]
+    if traffic:
+        assert len(traffic)==seconds
+        result['driver_lag_ms_p95']=percentile([ms-t*1000 for t,_,_,ms in traffic],.95)
+        for column, key, direction in [(1,'sentBytes','ingress'),(2,'receivedBytes','egress')]:
+            # Average consecutive ten-second windows using real tick times.
+            rates=[(b[column]-a[column])*.008/(b[3]-a[3]) for a,b in zip(traffic,traffic[10:]) if b[3]>a[3]]
+            result[direction+'_mbps']=dict(mean=result[key]*8/(seconds*1e6),
+                p95_10s=percentile(rates,.95),max_10s=max(rates))
     return result
 
 

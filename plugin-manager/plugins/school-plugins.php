@@ -4,7 +4,7 @@ declare(strict_types=1);
 use BaciClassroom\Calendar;
 
 // School plugin runtime and gateway. Settings are exposed by the reviewed host overlay.
-    const MPM_VERSION = '0.1.61';
+    const MPM_VERSION = '0.1.62';
 const MPM_VPS_PAIR_MIN = '0.4.24';
 const MPM_VPS_PAIR_LIMIT = 4096;
 const MPM_CLASSROOM_NATIVE = '0.4.0';
@@ -65,6 +65,7 @@ const MPM_CATALOG = [
         '0.4.41' => '4f7b4662aac13f0247d558d9034da72b8a565eaba93766c8ade949b8e2f18bda',
         '0.4.42' => 'ce15cd964521244a3bf174bf6193f0af45392cbd4f779dc501b58e04889e8396',
         '0.4.43' => '598157b0d677b762ddb39077c4f05668cf1ade182b8890db83d85151560d3cc8',
+        '0.5.4' => 'c7d22b39f17cfd1b595af40339866946a5c9f236dbace47a08af472cc9f6b1a8',
         '0.5.3' => 'd372062c7f077c382d9ca87b00bb9fb5dbd514ca226b00aec05938e421b14171',
         '0.5.2' => '72de5b05b1362f11a49eeb9c1703bc064e31ab30952aa5f43ac6d8f8a6a465c9',
         '0.5.1' => '9997955439cb4fc13033b5de931b88ae5da5d3a1372aacf3b1b95d11dcfbc61d',
@@ -1575,6 +1576,20 @@ function mpm_bridge_form(PDO $db,array $row,array $values,string $base,string $a
         if (!empty($status['locked'])) echo '<p role="alert">'.(int)$status['locked'].' حساب فاقد هش رمز معتبر است. رمز را در مدرسه تنظیم و دوباره همگام‌سازی کنید.</p>';
         echo '<p>'.$label.': <bdi>'.($at ? gmdate('Y-m-d H:i',(int)$at).' UTC' : 'هنوز ثبت نشده').'</bdi></p>';
     }
+    $last=mpm_store_json_row($db,$store,'bridge','last-attendance')['value'];
+    if (isset($last['lesson'])) {
+        $counts=mpm_store_json_row($db,$store,'delivery',$last['lesson'])['value'];
+        if (empty($last['providers'])) echo '<p role="alert">هنگام دریافت آخرین گزارش هیچ رباتی برای حضور انتخاب نشده بود.</p>';
+        else printf('<p>آخرین گزارش · پیام تأییدشده توسط ربات: %d · رد شده یا بدون اتصال: %d · ناموفق: %d · نامشخص: %d</p>',
+            $counts['sent']??0,$counts['skipped']??0,$counts['failed']??0,$counts['uncertain']??0);
+    }
+    foreach (['host-pending'=>'گزارش در انتظار پردازش','host-outbox'=>'پیام در صف'] as $bucket=>$label) {
+        $n=(int)mpm_query($db,"SELECT COUNT(*) FROM `$store` WHERE bucket=?",[$bucket])->fetchColumn();
+        echo '<p>'.$label.': '.$n.'</p>';
+    }
+    echo '<p>دریافت گزارش به معنی ارسال نیست. زمان‌بندی classroom-job باید هر دقیقه اجرا شود. گزینه‌های حضور و غیبت پرتال را هم پیش از شروع کلاس بررسی کنید.</p>';
+    if (!is_file(mpm_host_root().'/includes/classroom-school-bots.php')) echo '<p role="alert">رابط ربات مدرسه نصب نیست.</p>';
+    if (!is_file(mpm_host_root().'/includes/classroom-rubika-bridge.php')) echo '<p>رابط اختصاصی پیام خصوصی روبیکا موجود نیست؛ ارسال فیلم به گروه جداست.</p>';
     echo '<form method="post" action="'.$action.'">';
     mpm_hidden($csrf,'bridge-save',$slug);
     echo '<fieldset><legend>ارتباط و اعلان‌ها</legend><label>نشانی پرتال کلاس (نام دامنه با یا بدون https://) <input required type="text" dir="ltr" name="portal_origin" placeholder="class.example.ir" value="'.mpm_html($values['portal_origin'] ?? '').'"></label>'
@@ -2204,7 +2219,7 @@ function mpm_run(): void
 function mpm_classroom_delivery_after_response(): void
 {
     static $scheduled = false;
-    if ($scheduled || !function_exists('fastcgi_finish_request') || !function_exists('get_setting')) return;
+    if ($scheduled || !function_exists('fastcgi_finish_request')) return;
     $scheduled = true;
     register_shutdown_function(static function (): void {
         if (!fastcgi_finish_request()) return;
@@ -2213,6 +2228,10 @@ function mpm_classroom_delivery_after_response(): void
             $db = mpm_database();
             $site = mpm_site($db);
             if ($site && $site['origin'] === mpm_https_origin() && (mpm_row($db, 'school-classroom')['state'] ?? '') === 'enabled') {
+                // Machine requests bypass auth.php; initialise the same helpers as CLI.
+                require_once mpm_host_root() . '/includes/functions.php';
+                if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+                if (!function_exists('get_setting')) throw new RuntimeException();
                 mpm_dispatch($db, $site, 'school-classroom', 'job', 'after-response');
             }
         } catch (Throwable $error) {

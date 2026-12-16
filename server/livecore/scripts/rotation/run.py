@@ -28,7 +28,8 @@ for mode in sys.argv[1:]:
                     done.wait(1)
             t=threading.Thread(target=sample);t.start()
             for line in load.stdout:
-                print(mode,line.strip()[:120],flush=True);print(line.strip(),file=out,flush=True)
+                if not line.startswith("traffic "): print(mode,line.strip()[:120],flush=True)
+                print(line.strip(),file=out,flush=True)
                 if line.startswith('READY'):
                     ready.set()
                     if mode=='baci' and os.getenv('CLASSROOM')=='1':

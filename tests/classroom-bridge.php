@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require __DIR__.'/../plugin-manager/plugins/school-plugins.php';
 function ok(bool $value):void { if (!$value) throw new RuntimeException('bridge assertion failed'); }
-[$manifest,$raw,$files]=mpm_read_package(__DIR__.'/../artifacts/school-classroom-plugin-v0.5.3.zip');
+[$manifest,$raw,$files]=mpm_read_package(__DIR__.'/../artifacts/school-classroom-plugin-v0.5.4.zip');
 ok($manifest['id']==='school-classroom' && isset($manifest['routes']['bridge']) && !isset($manifest['routes']['api']));
 $dir=sys_get_temp_dir().'/school-'.bin2hex(random_bytes(6));
 mkdir($dir,0700);
@@ -76,6 +76,45 @@ cl_delivery_job($s,$cfg,$bot);
 $request('attendance',$lesson);
 cl_delivery_job($s,$cfg,$bot);
 ok(count($sent)===1 && str_contains($sent[0],'۳ دقیقه حضور'));
+// Exercise the Pion selector, signed bridge and bounded school worker together.
+require __DIR__.'/../server/livecore/pilot/adapter.php';
+$insert=$db->prepare("INSERT INTO students (id,first_name,last_name,class_name,academic_year,status) VALUES (?,'آزمون','نمونه','هفتم','1405-1406','active')");
+$next=101;
+$batches=[];
+for ($room=0;$room<9;$room++) {
+    $row=array_replace($lesson,['id'=>bin2hex(random_bytes(16)),'year'=>cl_current_year($db),
+        'roster'=>[],'seconds'=>[],'first_seen'=>[],'pion_recovered'=>false]);
+    for ($i=0;$i<33+($room<3?1:0);$i++) {
+        $insert->execute([$next]);
+        $who='student-'.$next++;
+        $row['roster'][$who]='نمونه';
+        if ($i>0) {
+            $row['seconds'][$who]=180;
+            $row['first_seen'][$who]=$time-180;
+        }
+    }
+    $batch=pionNoticeBatch($row,['notice_present'=>true,'notice_absent'=>true]);
+    $request('attendance',$batch);
+    $batches[]=$batch;
+    ok($s->get('host-pending',$row['id'])['providers']===['bale']);
+}
+$delivered=[];
+$mock=static function ($provider) use (&$delivered) {
+    ok($provider==='bale');
+    return ['revision'=>'test','active'=>fn()=>true,'links'=>fn($id)=>[(string)$id],
+        'private'=>fn()=>true,'send'=>static function ($id,$chat,$text) use (&$delivered) {
+            ok((string)$id===$chat && !isset($delivered[$id]));
+            $delivered[$id]=$text;
+            return true;
+        }];
+};
+for ($i=0;$i<8;$i++) cl_delivery_job($s,$cfg,$mock);
+foreach ($batches as $batch) $request('attendance',$batch);
+cl_delivery_job($s,$cfg,$mock);
+ok(count($delivered)===300 && !$s->rows('host-outbox',1) && !$s->rows('host-pending',1));
+ok(count(array_filter($delivered,fn($text)=>str_contains($text,'غایب بوده')) )===9);
+ok($s->get('bridge','last-attendance')['lesson']===$batch['id']);
+echo "PASS Pion signed bridge: 291 present, 9 absent, 300 unique mock sends across 8 batches\n";
 foreach (array_keys($files) as $file) unlink($dir.'/'.$file);
 rmdir($dir);
 echo "PASS packaged plugin, settings, signed sync, replay rejection, legacy report, one Bale delivery\n";
