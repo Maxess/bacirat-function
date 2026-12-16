@@ -23,11 +23,18 @@ import (
 type M = map[string]any
 
 var gal bool
+var recoveredAudio, recoveredVideo atomic.Int64
 var con, errN, video, audio, total, gaps, duplicate, disco atomic.Int64
 var api = w.NewAPI()
 var epoch time.Time
 var measuring atomic.Bool
-var delays = make(chan int, 100000)
+var delays [2000]atomic.Int64
+var recording = os.Getenv("RECORD") == "1"
+var churn = os.Getenv("CHURN") == "1"
+var switches = os.Getenv("SWITCH") == "1"
+var grants, revokes, closed, rejoins atomic.Int64
+var activePair [9]atomic.Int32
+var boot = time.Now()
 var hc = http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 	return net.Dial("unix", "/tmp/bench/control.sock")
 }}}
@@ -39,12 +46,14 @@ func must(e error) {
 }
 
 type client struct {
-	id, room   string
-	ws         *websocket.Conn
-	mu         sync.Mutex
-	pcs        map[string]*w.PeerConnection
-	gotA, gotV atomic.Int64
-	up         *w.TrackLocalStaticSample
+	id, room    string
+	ws          *websocket.Conn
+	mu          sync.Mutex
+	pcs         map[string]*w.PeerConnection
+	gotA, gotV  atomic.Int64
+	up, archive *w.TrackLocalStaticSample
+	leaving     atomic.Bool
+	allowed     atomic.Bool
 }
 
 func (c *client) send(m M) { c.mu.Lock(); defer c.mu.Unlock(); must(c.ws.WriteJSON(m)) }
@@ -65,6 +74,7 @@ func (c *client) peer(id string) *w.PeerConnection {
 	p.OnTrack(func(t *w.TrackRemote, _ *w.RTPReceiver) {
 		v := t.Kind() == w.RTPCodecTypeVideo
 		var last uint16
+		var missing uint64
 		first := true
 		prev := -1
 		for {
@@ -79,8 +89,18 @@ func (c *client) peer(id string) *w.PeerConnection {
 				d := int16(pkt.SequenceNumber - last)
 				if d <= 0 {
 					duplicate.Add(1)
+					bit := uint64(1) << uint(-int(d))
+					if missing&bit != 0 {
+						missing &^= bit
+						if v {
+							recoveredVideo.Add(1)
+						} else {
+							recoveredAudio.Add(1)
+						}
+					}
 					continue
 				}
+				missing = missing<<uint(d) | ((uint64(1) << uint(d)) - 2)
 				gaps.Add(int64(d - 1))
 			}
 			first = false
@@ -95,7 +115,7 @@ func (c *client) peer(id string) *w.PeerConnection {
 				ms := int(time.Since(epoch).Milliseconds())
 				if ms/2000 != prev {
 					prev = ms / 2000
-					delays <- ms % 2000
+					delays[ms%2000].Add(1)
 				}
 			}
 		}
@@ -113,10 +133,29 @@ func (c *client) read() {
 		var m struct {
 			Type, ID, SDP, Error string
 			Candidate            w.ICECandidateInit
+			Event                struct {
+				Kind   int
+				Member struct {
+					User   string
+					Rights int
+				}
+			}
 		}
 		if e := c.ws.ReadJSON(&m); e != nil {
+			if c.leaving.Load() {
+				return
+			}
 			disco.Add(1)
 			return
+		}
+		if m.Event.Kind == 3 && m.Event.Member.User == c.id {
+			on := m.Event.Member.Rights&1 != 0
+			c.allowed.Store(on)
+			if on {
+				grants.Add(1)
+			} else {
+				revokes.Add(1)
+			}
 		}
 		if m.Error != "" || m.Type == "abort" || m.Type == "close" {
 			if errN.Add(1) < 6 {
@@ -174,8 +213,18 @@ func join(r, i int) *client {
 		}
 		c.send(M{"type": "request", "request": M{"": []string{"audio", "video"}}})
 	} else {
-		b, _ := json.Marshal(M{"Lesson": "pion:" + c.room, "Epoch": "one", "User": c.id, "SID": "s" + c.id, "Staff": i == 0, "Deadline": epoch.Unix() + 900})
-		resp, e := hc.Post("http://local/ticket", "application/json", bytes.NewReader(b))
+		route := "ticket"
+		lesson := "pion:" + c.room
+		ep := "one"
+		if recording {
+			ep = fmt.Sprintf("%024x", r+1)
+			lesson = fmt.Sprintf("pion:bell-%d-%s", r+1, ep)
+			if i == 0 || i == 1 {
+				route = "record-ticket"
+			}
+		}
+		b, _ := json.Marshal(M{"Lesson": lesson, "Epoch": ep, "User": c.id, "SID": "s" + c.id, "Staff": i == 0 || recording && i == 1, "Deadline": boot.Unix() + 10000})
+		resp, e := hc.Post("http://local/"+route, "application/json", bytes.NewReader(b))
 		must(e)
 		must(json.NewDecoder(resp.Body).Decode(&m))
 		resp.Body.Close()
@@ -188,11 +237,15 @@ func join(r, i int) *client {
 	go c.read()
 	return c
 }
-func (c *client) open(src *client, v bool) {
+func (c *client) open(src *client, v bool, archive ...bool) {
 	id := src.id
 	kind, mime, right := w.RTPCodecTypeAudio, w.MimeTypeOpus, 1
 	if v {
 		kind, mime, right = w.RTPCodecTypeVideo, w.MimeTypeVP8, 2
+	}
+	if len(archive) > 0 {
+		id = "archive"
+		right = 64
 	}
 	p := c.peer(id)
 	op := "subscribe"
@@ -200,7 +253,11 @@ func (c *client) open(src *client, v bool) {
 		op = "publish"
 		t, e := w.NewTrackLocalStaticSample(w.RTPCodecCapability{MimeType: mime}, "media", "test")
 		must(e)
-		c.up = t
+		if len(archive) > 0 {
+			c.archive = t
+		} else {
+			c.up = t
+		}
 		s, e := p.AddTrack(t)
 		must(e)
 		go func() {
@@ -220,13 +277,20 @@ func (c *client) open(src *client, v bool) {
 	if gal {
 		c.send(M{"type": "offer", "source": id, "username": id, "id": id, "label": "camera", "sdp": sdp})
 	} else {
-		c.send(M{"Op": op, "ID": id, "User": map[bool]string{true: "", false: id}[c == src], "SID": "s" + id, "Rights": right, "SDP": sdp})
+		c.send(M{"Composite": recording, "Op": op, "ID": id, "User": map[bool]string{true: "", false: id}[c == src], "SID": "s" + id, "Rights": right, "SDP": sdp})
 	}
 }
 func main() {
 	gal = os.Args[1] == "gal"
+	configureLoss()
 	n, _ := strconv.Atoi(os.Args[2])
 	seconds, _ := strconv.Atoi(os.Args[3])
+	if n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording || churn) {
+		panic("invalid test options")
+	}
+	for i := range activePair {
+		activePair[i].Store(1)
+	}
 	epoch = time.Now()
 	var a, v [][]byte
 	f, _ := os.Open("clip.ivf")
@@ -251,6 +315,10 @@ func main() {
 			a = append(a, b)
 		}
 	}
+	pubs := 5
+	if switches || recording {
+		pubs = 3
+	}
 	var rooms [][]*client
 	var users []*client
 	for r := 0; r < n; r++ {
@@ -263,18 +331,21 @@ func main() {
 			c := join(r, i)
 			room = append(room, c)
 			users = append(users, c)
-			if !gal && i > 0 && i <= 4 {
+			if !gal && i > 0 && i < pubs && !(recording && i == 1) {
 				room[0].send(M{"Op": "grant", "User": c.id, "SID": "s" + c.id, "Rights": 1})
 			}
 		}
 		rooms = append(rooms, room)
 		time.Sleep(60 * time.Millisecond)
-		for i, c := range room[:5] {
+		for i, c := range room[:pubs] {
 			c.open(c, i == 0)
+		}
+		if recording {
+			room[0].open(room[0], true, true)
 		}
 		time.Sleep(150 * time.Millisecond)
 		for j := 0; j < 10; j++ {
-			for _, c := range room[1:5] {
+			for _, c := range room[1:pubs] {
 				must(c.up.WriteSample(media.Sample{Data: a[j], Duration: 20 * time.Millisecond}))
 			}
 			if j%5 == 0 {
@@ -284,7 +355,7 @@ func main() {
 		}
 		if !gal {
 			for _, c := range room {
-				for j, s := range room[:5] {
+				for j, s := range room[:pubs] {
 					if s != c {
 						c.open(s, j == 0)
 					}
@@ -294,12 +365,29 @@ func main() {
 		}
 		fmt.Println("room", r, con.Load(), errN.Load())
 	}
+	pair := 1
+	var changing atomic.Bool
+	var missed atomic.Int64
 	step := func(i int) {
-		for _, room := range rooms {
+		for r, room := range rooms {
 			if i%5 == 0 {
-				must(room[0].up.WriteSample(media.Sample{Data: v[i/5%len(v)], Duration: 100 * time.Millisecond}))
+				sample := media.Sample{Data: v[i/5%len(v)], Duration: 100 * time.Millisecond}
+				must(room[0].up.WriteSample(sample))
+				if recording {
+					must(room[0].archive.WriteSample(sample))
+				}
 			}
-			for j := 1 + (i/100%2)*2; j <= 2+(i/100%2)*2; j++ {
+			first := 1 + (i/100%2)*2
+			if switches {
+				first = int(activePair[r].Load())
+				if first == 0 {
+					continue
+				}
+			}
+			if recording {
+				first = 1
+			}
+			for j := first; j < first+2; j++ {
 				must(room[j].up.WriteSample(media.Sample{Data: a[(i+j)%len(a)], Duration: 20 * time.Millisecond}))
 			}
 		}
@@ -307,7 +395,7 @@ func main() {
 	for i := 0; i < 1500; i++ {
 		step(i)
 		time.Sleep(20 * time.Millisecond)
-		if i >= 399 && con.Load() >= int64(len(users)*5) {
+		if i >= 399 && con.Load() >= int64(len(users)*pubs) {
 			break
 		}
 		if i%250 == 0 {
@@ -320,9 +408,30 @@ func main() {
 	measuring.Store(true)
 	for i := 0; i < seconds*50; i++ {
 		time.Sleep(time.Until(epoch.Add(time.Duration(i) * 20 * time.Millisecond)))
+		if switches && i > 0 && i%100 == 0 {
+			if changing.CompareAndSwap(false, true) {
+				next := 4 - pair
+				go func() { switchPair(rooms, pair, next); pair = next; changing.Store(false) }()
+			} else {
+				missed.Add(1)
+			}
+		}
+		if churn && i > 0 && i%3000 == 0 {
+			for r, room := range rooms {
+				j := 5 + (i/3000)%(len(room)-5)
+				old := room[j]
+				old.leave()
+				c := join(r, j)
+				room[j] = c
+				for k, p := range room[:pubs] {
+					c.open(p, k == 0)
+				}
+				rejoins.Add(1)
+			}
+		}
 		step(i)
 		if i%1500 == 1499 {
-			fmt.Println("progress", (i+1)/50, video.Load(), audio.Load(), gaps.Load(), disco.Load())
+			fmt.Println("progress", (i+1)/50, video.Load(), audio.Load(), gaps.Load(), disco.Load(), "rejoins", rejoins.Load(), "con", con.Load(), "errors", errN.Load())
 		}
 	}
 	time.Sleep(time.Until(epoch.Add(time.Duration(seconds) * time.Second)))
@@ -344,9 +453,73 @@ func main() {
 		}
 	}
 	hist := make([]int, 2000)
-	for len(delays) > 0 {
-		hist[<-delays]++
+	for i := range hist {
+		hist[i] = int(delays[i].Load())
 	}
-	res, _ := json.Marshal(M{"video": video.Load(), "audio": audio.Load(), "payload": total.Load(), "seqGaps": gaps.Load(), "late": duplicate.Load(), "events": disco.Load(), "errors": errN.Load(), "minV": minV, "minA": minA, "zeroV": zeroV, "zeroA": zeroA, "hist": hist})
+	res, _ := json.Marshal(M{"video": video.Load(), "audio": audio.Load(), "payload": total.Load(), "seqGaps": gaps.Load(), "late": duplicate.Load(), "recoveredAudio": recoveredAudio.Load(), "recoveredVideo": recoveredVideo.Load(), "events": disco.Load(), "errors": errN.Load(), "minV": minV, "minA": minA, "zeroV": zeroV, "zeroA": zeroA, "missed": missed.Load(), "hist": hist, "grants": grants.Load(), "revokes": revokes.Load(), "closed": closed.Load(), "rejoins": rejoins.Load(), "connections": con.Load(), "injectedDrops": drops.Load(), "impaired": impaired.Load()})
 	fmt.Println(string(res))
+}
+
+func (c *client) leave() {
+	c.leaving.Store(true)
+	c.ws.Close()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.pcs {
+		p.Close()
+	}
+}
+func switchPair(rooms [][]*client, old, next int) {
+	var wg sync.WaitGroup
+	for index, r := range rooms {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			activePair[index].Store(0)
+			for _, s := range r[old : old+2] {
+				r[0].send(M{"Op": "grant", "User": s.id, "SID": "s" + s.id, "Rights": 0})
+			}
+			for _, s := range r[next : next+2] {
+				r[0].send(M{"Op": "grant", "User": s.id, "SID": "s" + s.id, "Rights": 1})
+			}
+			for _, s := range r[old : old+2] {
+				for _, c := range r {
+					c.mu.Lock()
+					pc := c.pcs[s.id]
+					delete(c.pcs, s.id)
+					c.mu.Unlock()
+					if pc != nil {
+						go pc.Close()
+						closed.Add(1)
+					}
+				}
+			}
+			for _, s := range r[next : next+2] {
+				deadline := time.Now().Add(time.Second)
+				for !s.allowed.Load() && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				s.open(s, false)
+			}
+			// Wait for the publisher SDP answer, not an arbitrary signalling delay.
+			activePair[index].Store(int32(next))
+			deadline := time.Now().Add(1200 * time.Millisecond)
+			for _, s := range r[next : next+2] {
+				s.mu.Lock()
+				p := s.pcs[s.id]
+				s.mu.Unlock()
+				for p.RemoteDescription() == nil && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+			}
+			for _, c := range r {
+				for _, s := range r[next : next+2] {
+					if c != s {
+						c.open(s, false)
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

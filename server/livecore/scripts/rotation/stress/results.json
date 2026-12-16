@@ -1,0 +1,310 @@
+{
+  "baseline": {
+    "audio": 1280757,
+    "errors": 0,
+    "events": 0,
+    "late": 6847,
+    "minA": 3290,
+    "minV": 928,
+    "payload": 377127498,
+    "seqGaps": 35590,
+    "video": 270767,
+    "zeroA": 0,
+    "zeroV": 0,
+    "first_ms_p50_p95": [
+      28,
+      369
+    ],
+    "ready": "READY 300 1500 0 0",
+    "process_sample_span": 43.8,
+    "server": {
+      "cpu": 47.3,
+      "mean_mib": 433.46,
+      "peak_mib": 482.28
+    },
+    "generator": {
+      "cpu": 68.63,
+      "mean_mib": 723.38,
+      "peak_mib": 789.54
+    },
+    "host_RcvbufErrors": 1634
+  },
+  "lean": {
+    "audio": 1309500,
+    "closed": 0,
+    "connections": 1500,
+    "errors": 0,
+    "events": 0,
+    "grants": 36,
+    "impaired": 0,
+    "injectedDrops": 0,
+    "late": 0,
+    "minA": 3350,
+    "minV": 954,
+    "missed": 0,
+    "payload": 386467206,
+    "rejoins": 0,
+    "revokes": 0,
+    "seqGaps": 0,
+    "video": 277614,
+    "zeroA": 0,
+    "zeroV": 0,
+    "first_ms_p50_p95": [
+      25,
+      292
+    ],
+    "ready": "READY 300 1500 0 0",
+    "process_sample_span": 43.99,
+    "server": {
+      "cpu": 52.85,
+      "mean_mib": 413.26,
+      "peak_mib": 464.05
+    },
+    "generator": {
+      "cpu": 80.22,
+      "mean_mib": 714.03,
+      "peak_mib": 751.74
+    },
+    "host_RcvbufErrors": 0
+  },
+  "grant1": {
+    "audio": 62590,
+    "closed": 612,
+    "connections": 714,
+    "errors": 0,
+    "events": 0,
+    "grants": 20,
+    "impaired": 0,
+    "injectedDrops": 0,
+    "late": 0,
+    "minA": 1468,
+    "minV": 425,
+    "payload": 19126208,
+    "rejoins": 0,
+    "revokes": 18,
+    "seqGaps": 0,
+    "video": 14025,
+    "zeroA": 0,
+    "zeroV": 0,
+    "first_ms_p50_p95": [
+      161,
+      229
+    ],
+    "ready": "READY 34 102 0 0",
+    "process_sample_span": 19.02,
+    "server": {
+      "cpu": 13.51,
+      "mean_mib": 44.74,
+      "peak_mib": 48.07
+    },
+    "generator": {
+      "cpu": 19.19,
+      "mean_mib": 60.57,
+      "peak_mib": 63.89
+    },
+    "host_RcvbufErrors": 0
+  },
+  "grant9": {
+    "audio": 309459,
+    "closed": 8400,
+    "connections": 9070,
+    "errors": 5,
+    "events": 0,
+    "grants": 270,
+    "impaired": 0,
+    "injectedDrops": 0,
+    "late": 9603,
+    "minA": 684,
+    "minV": 602,
+    "missed": 0,
+    "payload": 190205525,
+    "rejoins": 0,
+    "revokes": 252,
+    "seqGaps": 14037,
+    "video": 175182,
+    "zeroA": 0,
+    "zeroV": 0,
+    "first_ms_p50_p95": [
+      1387,
+      1910
+    ],
+    "ready": "READY 300 900 0 0",
+    "process_sample_span": 29.2,
+    "server": {
+      "cpu": 76.37,
+      "mean_mib": 291.13,
+      "peak_mib": 314.95
+    },
+    "generator": {
+      "cpu": 91.23,
+      "mean_mib": 423.89,
+      "peak_mib": 451.21
+    },
+    "host_RcvbufErrors": 14643
+  },
+  "grantReady": {
+    "audio": 305937,
+    "closed": 8400,
+    "connections": 8716,
+    "errors": 0,
+    "events": 0,
+    "grants": 270,
+    "impaired": 0,
+    "injectedDrops": 0,
+    "late": 11574,
+    "minA": 701,
+    "minV": 583,
+    "missed": 0,
+    "payload": 187441068,
+    "rejoins": 0,
+    "revokes": 252,
+    "seqGaps": 19263,
+    "video": 173211,
+    "zeroA": 0,
+    "zeroV": 0,
+    "first_ms_p50_p95": [
+      1365,
+      1893
+    ],
+    "ready": "READY 300 900 0 0",
+    "process_sample_span": 28.18,
+    "server": {
+      "cpu": 77.03,
+      "mean_mib": 297.97,
+      "peak_mib": 328.71
+    },
+    "generator": {
+      "cpu": 91.4,
+      "mean_mib": 418.42,
+      "peak_mib": 466.56
+    },
+    "host_RcvbufErrors": 18693
+  },
+  "rec": {
+    "audio": 1746000,
+    "closed": 0,
+    "connections": 909,
+    "errors": 0,
+    "events": 0,
+    "grants": 9,
+    "impaired": 0,
+    "injectedDrops": 0,
+    "late": 0,
+    "minA": 3000,
+    "minV": 1275,
+    "missed": 0,
+    "payload": 515719221,
+    "rejoins": 0,
+    "revokes": 0,
+    "seqGaps": 0,
+    "video": 371025,
+    "zeroA": 0,
+    "zeroV": 0,
+    "first_ms_p50_p95": [
+      16,
+      48
+    ],
+    "ready": "READY 300 909 0 0",
+    "process_sample_span": 59.51,
+    "server": {
+      "cpu": 41.62,
+      "mean_mib": 310.72,
+      "peak_mib": 331.53
+    },
+    "generator": {
+      "cpu": 65.83,
+      "mean_mib": 468.3,
+      "peak_mib": 493.91
+    },
+    "host_RcvbufErrors": 0
+  },
+  "weak": {
+    "audio": 935534,
+    "closed": 0,
+    "connections": 1500,
+    "errors": 0,
+    "events": 0,
+    "grants": 36,
+    "impaired": 96277,
+    "injectedDrops": 2859,
+    "late": 431150,
+    "minA": 2374,
+    "minV": 597,
+    "missed": 0,
+    "payload": 235905696,
+    "rejoins": 0,
+    "revokes": 0,
+    "seqGaps": 466957,
+    "video": 181084,
+    "zeroA": 0,
+    "zeroV": 0,
+    "first_ms_p50_p95": [
+      64,
+      226
+    ],
+    "ready": "READY 300 1500 0 0",
+    "process_sample_span": 43.21,
+    "server": {
+      "cpu": 62.02,
+      "mean_mib": 433.76,
+      "peak_mib": 467.22
+    },
+    "generator": {
+      "cpu": 79.12,
+      "mean_mib": 608.43,
+      "peak_mib": 636.7
+    },
+    "host_RcvbufErrors": 9
+  },
+  "weak2": {
+    "audio": 925681,
+    "closed": 0,
+    "connections": 1500,
+    "errors": 0,
+    "events": 0,
+    "grants": 36,
+    "impaired": 92809,
+    "injectedDrops": 2773,
+    "late": 440831,
+    "minA": 2338,
+    "minV": 604,
+    "missed": 0,
+    "payload": 232005046,
+    "recoveredAudio": 341642,
+    "recoveredVideo": 98354,
+    "rejoins": 0,
+    "revokes": 0,
+    "seqGaps": 479945,
+    "video": 178616,
+    "zeroA": 0,
+    "zeroV": 0,
+    "first_ms_p50_p95": [
+      60,
+      274
+    ],
+    "ready": "READY 300 1500 0 0",
+    "process_sample_span": 44.27,
+    "server": {
+      "cpu": 63.0,
+      "mean_mib": 437.57,
+      "peak_mib": 468.16
+    },
+    "generator": {
+      "cpu": 81.23,
+      "mean_mib": 624.36,
+      "peak_mib": 655.59
+    },
+    "host_RcvbufErrors": 160
+  },
+  "mp4_bytes": [
+    6498425,
+    6464739,
+    6438978,
+    6510060,
+    6520658,
+    6430586,
+    6452411,
+    6524804,
+    6503664
+  ]
+}

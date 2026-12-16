@@ -11,7 +11,7 @@ import (
 // Subscribers only receive RTP. Preserve sender reports and video retransmission,
 // but do not allocate inbound loss trackers, TWCC generators or stats collectors
 // for every listener. Publisher feedback remains on the full Pion stack.
-func downstreamAPI(se webrtc.SettingEngine) (*webrtc.API, error) {
+func downstreamAPI(se webrtc.SettingEngine, video bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterCodec(webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1"}, PayloadType: 111}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
@@ -25,6 +25,11 @@ func downstreamAPI(se webrtc.SettingEngine) (*webrtc.API, error) {
 		return nil, err
 	}
 	r.Add(sr)
+	// Opus-only subscriptions never negotiate NACK. Avoid the per-PC
+	// responder and its retention state; AV bundles still need both.
+	if !video {
+		return webrtc.NewAPI(webrtc.WithSettingEngine(se), webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(r)), nil
+	}
 	responder, err := nack.NewResponderInterceptor(nack.ResponderSize(128), nack.DisableCopy())
 	if err != nil {
 		return nil, err

@@ -1,0 +1,28 @@
+File: probe
+Build ID: 92523f7359d0387a9fd513fb574b499c5268ebd2
+Type: inuse_space
+Time: 2026-12-16 09:37:08 UTC
+Showing nodes accounting for 171.08MB, 90.96% of 188.09MB total
+Dropped 102 nodes (cum <= 0.94MB)
+Showing top 60 nodes out of 182
+      flat  flat%   sum%        cum   cum%
+   18.14MB  9.65%  9.65%    20.14MB 10.71%  github.com/pion/srtp/v3.(*session).start.func1
+   15.12MB  8.04% 17.68%    15.12MB  8.04%  github.com/pion/dtls/v3.init.func1
+   13.03MB  6.93% 24.61%    13.03MB  6.93%  github.com/pion/transport/v5/packetio.(*Buffer).grow
+   12.60MB  6.70% 31.31%    12.60MB  6.70%  github.com/pion/ice/v4.init.func1
+   10.51MB  5.59% 36.89%    10.51MB  5.59%  crypto/internal/fips140/aes/gcm.New (inline)
+       9MB  4.79% 41.68%        9MB  4.79%  runtime.malg
+    5.50MB  2.92% 44.60%    10.50MB  5.58%  baci/livecore.(*videoHeader).BindLocalStream.videoHeader.BindLocalStream.func1
+    5.02MB  2.67% 47.27%     5.02MB  2.67%  encoding/json.(*decodeState).literalStore
+    5.01MB  2.67% 49.94%     5.01MB  2.67%  syscall.NetlinkRIB
+    5.01MB  2.66% 52.60%     5.01MB  2.66%  github.com/pion/sdp/v3.(*unmarshalCache).cloneMediaAttributes (inline)
+       5MB  2.66% 55.26%        5MB  2.66%  github.com/pion/interceptor/internal/rtpbuffer.(*PacketFactoryNoOp).NewPacket
+    4.51MB  2.40% 57.66%     4.51MB  2.40%  strings.(*Builder).grow
+    4.01MB  2.13% 59.79%    11.02MB  5.86%  github.com/pion/webrtc/v4/internal/mux.(*Mux).readLoop
+    3.53MB  1.88% 61.66%     3.53MB  1.88%  github.com/pion/ice/v4.newBufferHolder (inline)
+       3MB  1.60% 63.26%     4.50MB  2.39%  github.com/pion/logging.NewDefaultLeveledLoggerForScope
+    2.53MB  1.35% 64.61%     2.53MB  1.35%  baci/livecore.(*Core).join.(*Room).join.func1
+    2.52MB  1.34% 65.95%     3.02MB  1.61%  github.com/pion/interceptor/pkg/nack.(*ResponderInterceptorFactory).NewInterceptor
+    2.51MB  1.33% 67.28%     2.51MB  1.33%  bufio.NewReaderSize
+    2.50MB  1.33% 68.61%        4MB  2.13%  crypto/x509.parseCertificate
+    2.50MB  1.33% 69.94%     2.50MB  1.33%  github.com/pion/webrtc/v4.(*TrackRemote).ReadRTP

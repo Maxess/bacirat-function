@@ -22,9 +22,9 @@ type Network struct {
 	RelayOnly      bool
 }
 type pionNetwork struct {
-	api, down *webrtc.API
-	cfg       Network
-	mux       ice.UDPMux
+	api, down, audio *webrtc.API
+	cfg              Network
+	mux              ice.UDPMux
 }
 
 func (g *Gateway) ConfigureNetwork(n Network) error {
@@ -68,14 +68,18 @@ func (g *Gateway) ConfigureNetwork(n Network) error {
 		se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 		se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	}
-	down, err := downstreamAPI(se)
+	down, err := downstreamAPI(se, true)
+	var audio *webrtc.API
+	if err == nil {
+		audio, err = downstreamAPI(se, false)
+	}
 	if err != nil {
 		if mux != nil {
 			mux.Close()
 		}
 		return err
 	}
-	g.network = &pionNetwork{webrtc.NewAPI(webrtc.WithSettingEngine(se)), down, n, mux}
+	g.network = &pionNetwork{webrtc.NewAPI(webrtc.WithSettingEngine(se)), down, audio, n, mux}
 	return nil
 }
 func (n Network) ice(until time.Time) []webrtc.ICEServer {

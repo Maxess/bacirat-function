@@ -120,6 +120,9 @@ func (s *Session) offer(c command) (string, error) {
 		makePC = s.network.api.NewPeerConnection
 		if !pub {
 			makePC = s.network.down.NewPeerConnection
+			if !bundle && (c.Rights == Mic || c.Rights == ScreenSound) {
+				makePC = s.network.audio.NewPeerConnection
+			}
 		}
 	}
 	pc, err := makePC(webrtc.Configuration{})

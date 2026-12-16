@@ -1,0 +1,28 @@
+File: probe
+Build ID: 483f4c281c2052ad7721cd9cf1caaa85fc65c18c
+Type: inuse_space
+Time: 2026-12-16 09:34:59 UTC
+Showing nodes accounting for 173.63MB, 85.89% of 202.17MB total
+Dropped 167 nodes (cum <= 1.01MB)
+Showing top 60 nodes out of 167
+      flat  flat%   sum%        cum   cum%
+   20.66MB 10.22% 10.22%    24.17MB 11.95%  github.com/pion/srtp/v3.(*session).start.func1
+   13.61MB  6.73% 16.95%    15.11MB  7.47%  github.com/pion/interceptor/pkg/nack.(*ResponderInterceptorFactory).NewInterceptor
+   13.53MB  6.69% 23.64%    13.53MB  6.69%  github.com/pion/transport/v5/packetio.(*Buffer).grow
+   12.09MB  5.98% 29.62%    12.09MB  5.98%  github.com/pion/dtls/v3.init.func1
+      10MB  4.95% 34.57%       10MB  4.95%  log.New
+    9.51MB  4.70% 39.27%     9.51MB  4.70%  crypto/internal/fips140/aes/gcm.New (inline)
+    9.07MB  4.49% 43.76%     9.07MB  4.49%  github.com/pion/ice/v4.init.func1
+    7.50MB  3.71% 47.47%     7.50MB  3.71%  runtime.malg
+    5.01MB  2.48% 49.95%     5.01MB  2.48%  syscall.NetlinkRIB
+    5.01MB  2.48% 52.43%     5.01MB  2.48%  github.com/pion/sdp/v3.(*unmarshalCache).cloneMediaAttributes (inline)
+       5MB  2.47% 54.90%        5MB  2.47%  github.com/pion/interceptor/internal/rtpbuffer.(*PacketFactoryNoOp).NewPacket
+    4.56MB  2.25% 57.16%     4.56MB  2.25%  baci/livecore.(*Core).join.(*Room).join.func1
+    3.02MB  1.50% 58.65%     3.02MB  1.50%  github.com/pion/ice/v4.newBufferHolder
+       3MB  1.48% 60.14%        3MB  1.48%  context.(*cancelCtx).Done
+       3MB  1.48% 61.62%        3MB  1.48%  github.com/pion/transport/v5/deadline.New (inline)
+    2.50MB  1.24% 62.86%     4.50MB  2.23%  github.com/pion/ice/v4.createAgentBase
+    2.01MB  0.99% 63.85%     2.01MB  0.99%  bufio.NewReaderSize (inline)
+    2.01MB  0.99% 64.85%     2.01MB  0.99%  encoding/json.(*decodeState).literalStore
+       2MB  0.99% 65.84%        2MB  0.99%  strings.(*Builder).grow
+       2MB  0.99% 66.83%     4.50MB  2.23%  github.com/pion/dtls/v3.createConn
