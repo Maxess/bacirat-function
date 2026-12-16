@@ -3,9 +3,11 @@
 package livecore
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -102,6 +104,7 @@ const (
 )
 
 type Event struct {
+	boardFrame []byte
 	Supervised *bool     `json:",omitempty"`
 	Presence   *Presence `json:",omitempty"`
 	View       *View     `json:",omitempty"`
@@ -118,6 +121,8 @@ type Event struct {
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
+	compactBoard  atomic.Bool
+	lastPreview   time.Time
 	watching      bool
 	online        bool
 	network       *pionNetwork
@@ -371,9 +376,18 @@ func (st *state) emit(e Event) {
 			}
 			return
 		}
+		var frame []byte
 		for _, s := range st.people {
 			out := e
-			out.Points = append([]Point(nil), e.Points...)
+			if e.Kind == Drawn && s.compactBoard.Load() {
+				if frame == nil {
+					frame = encodeBoard(e)
+				}
+				out.Points = nil
+				out.boardFrame = frame
+			} else {
+				out.Points = append([]Point(nil), e.Points...)
+			}
 			select {
 			case s.events <- out:
 			default:
@@ -560,6 +574,49 @@ func (s *Session) End() error {
 			return ErrDenied
 		}
 		st.end()
+		return nil
+	})
+}
+
+// One immutable WebSocket payload per stroke. Keep the journal and snapshots
+// independent of transport negotiation. JSON encodes the byte slice as base64.
+func encodeBoard(e Event) []byte {
+	data := make([]byte, 0, 4*len(e.Points))
+	for _, p := range e.Points {
+		data = append(data, byte(p.X>>8), byte(p.X), byte(p.Y>>8), byte(p.Y))
+	}
+	type member struct{ User string }
+	type stroke struct {
+		Seq    uint64
+		Kind   Kind
+		Member member
+		Ink    uint8
+		XY     []byte
+	}
+	b, _ := json.Marshal(struct{ Event stroke }{stroke{e.Seq, e.Kind, member{e.Member.User}, e.Ink, data}})
+	return b
+}
+
+// Previews have no sequence number and are never journalled. Reserve queue
+// capacity for durable commands. Each preview replaces the previous path.
+func (s *Session) preview(c command) error {
+	if !s.compactBoard.Load() || len(c.Points) < 2 || len(c.Points) > MaxPoints || c.Ink > 5 {
+		return ErrInvalid
+	}
+	return s.apply(func(st *state) error {
+		if s.member.Rights&Write == 0 || st.page != c.Page || st.now.Sub(s.lastPreview) < 80*time.Millisecond {
+			return nil
+		}
+		s.lastPreview = st.now
+		frame := encodeBoard(Event{Member: s.member, Ink: c.Ink, Points: c.Points})
+		for _, p := range st.people {
+			if p != s && p.compactBoard.Load() && len(p.events) < cap(p.events)/2 {
+				select {
+				case p.events <- Event{boardFrame: frame}:
+				default:
+				}
+			}
+		}
 		return nil
 	})
 }

@@ -18,9 +18,9 @@ for mode in sys.argv[1:]:
         cmd+=['-journal','journal']
     pathlib.Path('control.sock').unlink(missing_ok=True)
     with open(mode+'.log','w') as log,open(mode+'.jsonl','w') as out,open(mode+'.stats','w') as statsfile:
-        server=sp.Popen(cmd,stderr=log,stdout=log);load=None;done=threading.Event();ready=threading.Event()
+        server=sp.Popen(([] if not os.getenv("PIN_CORES") else ["taskset","-c","0"])+cmd,stderr=log,stdout=log);load=None;done=threading.Event();ready=threading.Event()
         try:
-            time.sleep(.5);load=sp.Popen(['/tmp/load',mode,os.getenv('ROOMS','9'),os.getenv('SECONDS_TEST','300')],stdout=sp.PIPE,text=True)
+            time.sleep(.5);load=sp.Popen(([] if not os.getenv('PIN_CORES') else ['taskset','-c','1'])+['/tmp/load',mode,os.getenv('ROOMS','9'),os.getenv('SECONDS_TEST','300')],stdout=sp.PIPE,text=True)
             def sample():
                 while not done.is_set():
                     try:print(json.dumps([time.monotonic(),ready.is_set(),*stats(server.pid),*stats(load.pid),*udp()]),file=statsfile,flush=True)

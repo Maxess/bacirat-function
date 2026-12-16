@@ -294,6 +294,12 @@ export class PionRoom {
                 return;
             }
             const e=Array.isArray(packet)?{Seq:packet[0],Kind:4,Member:{User:packet[1]},Text:packet[2]}:packet.Event;
+            if(e?.XY){
+                const bytes=atob(e.XY);e.Points=[];
+                for(let i=0;i<bytes.length;i+=4)e.Points.push({X:bytes.charCodeAt(i)*256+bytes.charCodeAt(i+1),Y:bytes.charCodeAt(i+2)*256+bytes.charCodeAt(i+3)});
+                delete e.XY;
+                if(e.Kind===0)return this.onEvent({Preview:e});
+            }
             if (!e || e.Seq!==this.seq+1) return this.ws.close();
             this.seq=e.Seq;
             if ([1,2,3,12].includes(e.Kind)) {
@@ -335,7 +341,7 @@ export class PionRoom {
                 r.deadline=setTimeout(()=>ws.close(),12000);
                 ws.onopen=()=>{
                     if (!current()||this.ws!==ws) return ws.close();
-                    ws.send(JSON.stringify({ticket:auth.ticket,ChatWire:1}));
+                    ws.send(JSON.stringify({ticket:auth.ticket,ChatWire:1,BoardWire:1}));
                 };
                 ws.onclose=()=>{if (this.ws===ws) retry();};
             } catch (err) {

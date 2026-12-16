@@ -5,9 +5,9 @@ from pathlib import Path
 from summary import summarize
 
 
-def report():
+def report(names=("baci","gal")):
     results={}
-    for name in ['baci','gal']:
+    for name in names:
         r=summarize(name)
         samples=[row for row in map(json.loads,Path(name+'.stats').read_text().splitlines()) if row[1]]
         r['host_udp_errors']=samples[-1][-1]-samples[0][-1]

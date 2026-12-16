@@ -56,3 +56,6 @@ CLASSROOM=1 python3 "$runner/run.py" baci gal
 python3 "$runner/classroom_results.py" > results.json
 ```
 For the separate one-room recording probe configure Movies as above, then `TIMELINE=1 CLASSROOM=1 ROOMS=1 SECONDS_TEST=12 python3 "$runner/run.py" baci` and render after shutdown. Do not set RECORD or MARKERS in these modes.
+
+### Board wire and receive queue (board11/)
+Repeat the interactive scenario in fresh directories with Linux CPU IDs 0,1 available, `net.core.rmem_max` at least 4194304 and no change to default socket sizes. `PIN_CORES=1 CLASSROOM=1 python3 "$runner/run.py" baci` pins the engine and driver to separate cores on ONE host. Add `PREVIEW=1` for three intermediate paths per half-second stroke. Count non-durable previews separately from commits. Summarize with `PYTHONPATH="$runner" python3 -c 'import json,classroom_results as c;print(json.dumps(c.report(["baci"]),indent=2))'`. The first run used the compact encoder before adding preview support, the second the packaged binary. No TURN, WAN or remote generator in these runs.

@@ -25,7 +25,7 @@ type M = map[string]any
 var gal bool
 var timeline = os.Getenv("TIMELINE") == "1"
 var classroom = os.Getenv("CLASSROOM") == "1"
-var strokes, pages atomic.Int64
+var strokes, pages, previews atomic.Int64
 
 func camera(i int) bool { return i == 0 || classroom && i == 7 }
 
@@ -154,6 +154,7 @@ func (c *client) read() {
 			Type, ID, SDP, Error string
 			Candidate            w.ICECandidateInit
 			Event                struct {
+				XY     string
 				Kind   int
 				Member struct {
 					User   string
@@ -167,6 +168,9 @@ func (c *client) read() {
 			}
 			disco.Add(1)
 			return
+		}
+		if classroom && m.Event.Kind == 0 && m.Event.XY != "" {
+			previews.Add(1)
 		}
 		if classroom && m.Event.Kind == 5 {
 			strokes.Add(1)
@@ -267,6 +271,9 @@ func join(r, i int) *client {
 		must(e)
 		must(json.NewDecoder(resp.Body).Decode(&m))
 		resp.Body.Close()
+		if classroom {
+			m["BoardWire"] = 1
+		}
 		c.send(m)
 		must(c.ws.ReadJSON(&m))
 		if m["Snapshot"] == nil {
@@ -576,17 +583,28 @@ func main() {
 	}
 	for i := 0; i < seconds*50; i++ {
 		time.Sleep(time.Until(epoch.Add(time.Duration(i) * 20 * time.Millisecond)))
-		if classroom && !gal && i%25 == 0 {
-			page := M{"Book": "official", "Number": 1 + i/125%120}
-			points := make([]M, 48)
-			for j := range points {
-				points[j] = M{"X": j * 1100, "Y": (i*13 + j*j*3) % 65000}
-			}
-			for _, room := range rooms {
-				if i%125 == 0 {
+		if classroom && !gal && i%5 == 0 {
+			start := i - i%25
+			page := M{"Book": "official", "Number": 1 + start/125%120}
+			if i%125 == 0 {
+				for _, room := range rooms {
 					room[0].send(M{"Op": "page", "Page": page})
 				}
-				room[0].send(M{"Op": "draw", "Points": points, "Ink": i / 25 % 5, "Page": page})
+			}
+			preview := os.Getenv("PREVIEW") == "1"
+			phase := i % 25
+			if !preview && phase == 0 || preview && phase != 0 {
+				op, n := "draw", 48
+				if preview && phase < 20 {
+					op, n = "preview", 48*phase/20
+				}
+				points := make([]M, n)
+				for j := range points {
+					points[j] = M{"X": j * 1100, "Y": (start*13 + j*j*3) % 65000}
+				}
+				for _, room := range rooms {
+					room[0].send(M{"Op": op, "Points": points, "Ink": start / 25 % 5, "Page": page})
+				}
 			}
 		}
 		if switches && i > 0 && i%100 == 0 {
@@ -637,7 +655,7 @@ func main() {
 	for i := range hist {
 		hist[i] = int(delays[i].Load())
 	}
-	res, _ := json.Marshal(M{"drawReceipts": strokes.Load(), "pageReceipts": pages.Load(), "video": video.Load(), "audio": audio.Load(), "payload": total.Load(), "seqGaps": gaps.Load(), "late": duplicate.Load(), "recoveredAudio": recoveredAudio.Load(), "recoveredVideo": recoveredVideo.Load(), "events": disco.Load(), "errors": errN.Load(), "minV": minV, "minA": minA, "zeroV": zeroV, "zeroA": zeroA, "missed": missed.Load(), "hist": hist, "grants": grants.Load(), "revokes": revokes.Load(), "closed": closed.Load(), "rejoins": rejoins.Load(), "connections": con.Load(), "injectedDrops": drops.Load(), "impaired": impaired.Load()})
+	res, _ := json.Marshal(M{"previewReceipts": previews.Load(), "drawReceipts": strokes.Load(), "pageReceipts": pages.Load(), "video": video.Load(), "audio": audio.Load(), "payload": total.Load(), "seqGaps": gaps.Load(), "late": duplicate.Load(), "recoveredAudio": recoveredAudio.Load(), "recoveredVideo": recoveredVideo.Load(), "events": disco.Load(), "errors": errN.Load(), "minV": minV, "minA": minA, "zeroV": zeroV, "zeroA": zeroA, "missed": missed.Load(), "hist": hist, "grants": grants.Load(), "revokes": revokes.Load(), "closed": closed.Load(), "rejoins": rejoins.Load(), "connections": con.Load(), "injectedDrops": drops.Load(), "impaired": impaired.Load()})
 	if classroom && !gal {
 		for r := range rooms {
 			ep := fmt.Sprintf("%024x", r+1)

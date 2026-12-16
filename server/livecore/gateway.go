@@ -220,6 +220,8 @@ func (g *Gateway) execute(s *Session, c command) error {
 		return s.SetView(c.Page, c.View)
 	case "page":
 		return s.Show(c.Page)
+	case "preview":
+		return s.preview(c)
 	case "draw":
 		if strings.HasPrefix(s.room.key.Lesson, "pion:bell-") {
 			return s.ink(c.Points, c.Ink, &c.Page)
@@ -274,8 +276,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(8192)
 	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var hello struct {
-		Ticket   string
-		ChatWire int
+		Ticket    string
+		ChatWire  int
+		BoardWire int
 	}
 	if ws.ReadJSON(&hello) != nil {
 		return
@@ -285,6 +288,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.Leave()
+	s.compactBoard.Store(hello.BoardWire == 1)
 	pionRoom := strings.HasPrefix(s.room.key.Lesson, "pion:")
 	if pionRoom {
 		ws.SetReadLimit(49152)
@@ -385,6 +389,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case e, ok := <-s.Events():
 			if !ok {
 				return
+			}
+			if e.boardFrame != nil {
+				ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if ws.WriteMessage(websocket.TextMessage, e.boardFrame) != nil {
+					return
+				}
+				continue
 			}
 			if hello.ChatWire == 1 && e.Kind == Posted {
 				if send(ws, [4]any{e.Seq, e.Member.User, e.Text, e.At.UnixMilli()}) != nil {
