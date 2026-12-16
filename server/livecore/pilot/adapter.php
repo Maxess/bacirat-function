@@ -225,7 +225,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
             throw $e;
         }
     }
-    return ['ticket'=>$reply['ticket'],'owner'=>$owner,'recording'=>isset($current['movie']),'epoch'=>$current['epoch'],'subject'=>$current['subject'],'period'=>$current['period']];
+    return ['ticket'=>$reply['ticket'],'owner'=>$owner,'endsAt'=>$current['end'],'recording'=>isset($current['movie']),'epoch'=>$current['epoch'],'subject'=>$current['subject'],'period'=>$current['period']];
 }
 
 // Durable handoff. A failed import cannot reserve the classroom or overwrite
@@ -348,7 +348,18 @@ function pionBook(ClassroomStore $s,array $class,array $actor,array $body): neve
     $path=cl_portal_book_path($book['edition']);
     if (is_link($path) || !is_file($path) || filesize($path)>CL_BOOK_LIMIT) throw new ClassroomError(404,'نسخهٔ محلی در دسترس نیست.');
     header('Content-Type: application/pdf');header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');
-    readfile($path);exit;
+    if (!isset($body['offset'])) {readfile($path);exit;}
+    $size=filesize($path);
+    $offset=$body['offset'];$length=$body['length']??null;
+    $edition=hash('sha256',basename($path));
+    if (($body['edition']??$edition)!==$edition || !is_int($offset) || !is_int($length)
+        || $offset<0 || $offset>=$size || $length<1 || $length>1048576) {http_response_code(416);exit;}
+    $length=min($length,$size-$offset);
+    $fp=fopen($path,'rb');
+    if (!$fp || fseek($fp,$offset)!==0) {http_response_code(503);exit;}
+    header('X-Book-Size: '.$size);header('X-Book-Edition: '.$edition);
+    header('Content-Length: '.$length);
+    stream_copy_to_stream($fp,fopen('php://output','wb'),$length);fclose($fp);exit;
 }
 
 // School is the source of truth. Never wait for the remote bridge under the

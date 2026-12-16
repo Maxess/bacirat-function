@@ -5,6 +5,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
     const read=name=>fs.readFileSync(path.join(fixture,name),'utf8');
     const errors=[],requests=[];
     let started=false;
+    const bookBytes={teacher:0,student:0};
     async function enter(role){
         const p=await browser.newPage();
         p.on('pageerror',err=>errors.push(err));
@@ -20,7 +21,12 @@ module.exports=async function test(browser,origin,ticket,fixture){
             }
             if(route==='/ticket'){
                 const body=JSON.parse(req.postData());
-                if(body.action==='pion-document'&&process.env.PDF_CASE)return reply('application/pdf',fs.readFileSync(path.join(process.env.PDF_CASE,'sample.pdf')));
+                if(body.action==='pion-document'&&process.env.PDF_CASE){
+                    const bytes=fs.readFileSync(path.join(process.env.PDF_CASE,'sample.pdf'));
+                    assert.ok(body.length<=1048576&&body.offset>=0);
+                    bookBytes[role]+=bytes.subarray(body.offset,body.offset+body.length).byteLength;
+                    return req.respond({contentType:'application/pdf',headers:{'X-Book-Size':String(bytes.length),'X-Book-Edition':'test'},body:bytes.subarray(body.offset,body.offset+body.length)});
+                }
                 requests.push(body.action);
                 if(body.action==='pion-close'){
                     assert.equal(role,'teacher');assert.equal(body.epoch,'test');
@@ -62,21 +68,37 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.waitForFunction(()=>document.querySelectorAll('#people li').length===2);
         await a.evaluate(()=>{document.querySelector('#chat-text').value='سلام';document.querySelector('#chat-form').requestSubmit();});
         await b.waitForFunction(()=>document.querySelector('#chat-log').textContent.includes('سلام'));
-        await a.evaluate(()=>document.querySelectorAll('.board-toolbar button')[1].click());
+        async function jump(value){
+            await a.$eval('#board-page-number',(n,v)=>{n.value=v;n.form.requestSubmit();},value);
+        }
+        await jump('۱۰۰');
+        await b.waitForFunction(()=>document.querySelector('.board-toolbar').textContent.includes('۱۰۰'));
+        await jump('2');
         await b.waitForFunction(()=>document.querySelector('.board-toolbar').textContent.includes('۲'));
         await a.evaluate(()=>document.querySelector('#board-ink').scrollIntoView({block:'center'}));
         await a.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
         const box=await a.$eval('#board-ink',e=>e.getBoundingClientRect().toJSON());
         assert.ok(box.width>100&&box.height>60);
-        await a.mouse.move(box.left+20,box.top+20);await a.mouse.down();
+        await a.mouse.move(box.left+20,box.top+20);
+        await b.waitForSelector('.ink-tip',{timeout:3000});
+        assert.ok(!await b.$eval('#board-ink',c=>c.getContext('2d').getImageData(0,0,1280,800).data.some(v=>v)));
+        await a.mouse.down();
         await new Promise(resolve=>setTimeout(resolve,130));
         await a.mouse.move(box.left+80,box.top+50,{steps:5});
         await b.waitForFunction(()=>document.querySelector(".ink-writer")?.textContent==="مدرس",{polling:30,timeout:2500});
         await b.waitForFunction(()=>document.querySelector("#board-ink + canvas")?.getContext("2d").getImageData(0,0,1280,800).data.some(v=>v),{polling:30,timeout:2500});
-        assert.equal(await a.$$eval('.board-toolbar button[data-ink]',nodes=>nodes.length),6);
+        assert.equal(await a.$$eval('.board-toolbar button[data-ink]',nodes=>nodes.length),5);
         console.log('PASS live preview with author and swatches before pointer up');
         await a.mouse.up();
         await b.waitForFunction(()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
+        await a.evaluate(()=>document.querySelector('#board-eraser').click());
+        await a.mouse.click(box.left+50,box.top+35);
+        const hasInk=()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v);
+        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
+        await a.evaluate(()=>document.querySelector('[title="بازگشت قلم"]').click());
+        await b.waitForFunction(hasInk,{timeout:3000});
+        await a.click('#board-colors');await a.click('button[data-ink="2"]');
+        assert.equal(await a.$eval('#board-colors',n=>n.getAttribute('aria-expanded')),'false');
         await a.evaluate(()=>[...document.querySelectorAll('.board-toolbar button')].find(b=>b.textContent==='بازگشت قلم').click());
         await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
         console.log('PASS real pointer stroke and remote undo');
@@ -121,9 +143,22 @@ module.exports=async function test(browser,origin,ticket,fixture){
         if(process.env.PDF_CASE){
             await a.evaluate(()=>document.querySelector('[title="کتاب درس"]').click());
             await b.waitForFunction(()=>document.querySelector('#board-stage.has-document')&&document.querySelector('.board-toolbar').textContent.includes('کتاب'),{timeout:6000});
+            if(process.env.LONG_BOOK){
+                console.log('book first page bytes',bookBytes,fs.statSync(path.join(process.env.PDF_CASE,'sample.pdf')).size);
+                await jump('۱۰۰');
+                await b.waitForFunction(()=>document.querySelector('#board-stage.has-document')&&document.querySelector('.board-toolbar').textContent.includes('۱۰۰'),{timeout:6000});
+            }
             await a.evaluate(()=>document.querySelector('[title="بستن کتاب"]').click());
             await b.waitForSelector('#board-stage:not(.has-document)',{timeout:4000});
-            console.log('PASS PDF.js textbook');
+            if(process.env.LONG_BOOK){
+                const [file]=await Promise.all([a.waitForFileChooser(),a.click("#present-file")]);
+                await file.accept([path.join(process.env.PDF_CASE,"sample.pdf")]);
+                await a.waitForFunction(()=>document.querySelector('.board-toolbar').textContent.includes('فایل •'),{timeout:7000});
+                await jump('100');
+                await b.waitForFunction(()=>document.querySelector('.board-toolbar').textContent.includes('فایل • ۱۰۰'),{timeout:7000});
+                await a.click('#close-file');
+            }
+            console.log('PASS PDF.js textbook and navigation');
         }
         await a.click('#toggle-access');
         await a.waitForSelector('#all-mic-give',{visible:true,timeout:3000});

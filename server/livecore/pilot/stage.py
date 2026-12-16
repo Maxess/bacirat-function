@@ -80,7 +80,7 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
     }
     if ($action === 'book-import')""")
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
-    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class12') ?>"></script>
+    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class13') ?>"></script>
     <?php elseif ($roomPage): ?>''')
 patch(room/'room-view.php','<section data-pilot=', '''<section data-movies="<?= !empty($pionLab['movies']) ? 'yes' : 'no' ?>" data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
@@ -148,4 +148,6 @@ patch(room/'api.php',"        if (($lab['schedule'] ?? false)===true) return cl_
         }""")
 patch(portal/'public/index.php', "'attendance_min_minutes'=>cl_attendance_minimum($_POST)",
       "'notice_present'=>isset($_POST['notice_present']),'notice_absent'=>isset($_POST['notice_absent']),\n            'attendance_min_minutes'=>cl_attendance_minimum($_POST)")
+for name in ['book-import.php','textbooks-view.php']:
+    changes[room/name]=(src.parents[2]/'school-addon/upload/online-classroom'/name).read_text()
 for path,text in changes.items():path.write_text(text)

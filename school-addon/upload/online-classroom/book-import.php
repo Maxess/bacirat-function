@@ -227,8 +227,10 @@ function cl_portal_book_copy(array $edition,$out,callable $needed): int
 function cl_portal_book_warm(ClassroomStore $s,string $version,?callable $fetch=null): void
 {
     $progress=$s->get('portal','book-cache') ?? [];
-    if (($progress['version'] ?? null)!==$version) $progress=['version'=>$version,'failures'=>[]];
-    if (!empty($progress['done']) || $s->rows('active',1)) return;
+    $token=$s->get('portal','book-request')['token'] ?? '';
+    if (($progress['version'] ?? null)!==$version || ($progress['token']??null)!==$token)
+        $progress=['version'=>$version,'token'=>$token,'failures'=>[]];
+    if (!empty($progress['done']) || $s->rows('active',1) || $s->rows('pion_active',1)) return;
     $year=cl_current_year($s->db);
     $editions=iterator_to_array($s->scan('textbook:'.$year));
     foreach (cl_classes($s->db,$year) as $class) {
@@ -237,12 +239,19 @@ function cl_portal_book_warm(ClassroomStore $s,string $version,?callable $fetch=
             if (str_starts_with($key,$grade.':')) $editions[$key] ??= $edition;
         }
     }
+    $progress['ready']=0;
     foreach ($editions as $edition) {
         if (($edition['year'] ?? '')!==$year || !cl_book_url($edition['pdf'] ?? '')) continue;
         $path=cl_portal_book_path($edition);
         $key=basename($path);
-        if (is_file($path) || ($progress['failures'][$key] ?? 0)>=3) continue;
-        if (disk_free_space(dirname($path)) < CL_BOOK_LIMIT*4) return;
+        if (is_file($path) && !is_link($path) && filesize($path)>0) { $progress['ready']++; continue; }
+        if (($progress['failures'][$key] ?? 0)>=3) continue;
+        if (disk_free_space(dirname($path)) < CL_BOOK_LIMIT*4) {
+            $progress['blocked']='disk';
+            $s->put('portal','book-cache',$progress);
+            return;
+        }
+        unset($progress['blocked']);
         $tmp=$path.'.part';
         @unlink($tmp); // protected by tick.lock
         $fp=@fopen($tmp,'x+b');
@@ -252,6 +261,7 @@ function cl_portal_book_warm(ClassroomStore $s,string $version,?callable $fetch=
             $bytes=($fetch ?? 'cl_book_download')($edition,$fp);
             cl_book_validate_bytes($fp,$bytes);
             if (!rename($tmp,$path)) throw new ClassroomError(503,'ذخیره کتاب کامل نشد.');
+            $progress['ready']++;
             unset($progress['failures'][$key]);
         } catch (ClassroomError $error) {
             $progress['failures'][$key]=1+($progress['failures'][$key] ?? 0);

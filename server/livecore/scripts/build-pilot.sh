@@ -24,7 +24,7 @@ node --check "$work/lab/school-addon/upload/online-classroom/assets/classroom.js
  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/baci-live" ./cmd/livecore
 )
 node server/livecore/scripts/pilot-test.cjs "$work/baci-live" "$work/lab/school-addon/upload/online-classroom/assets/classroom.js"
-(cd "$work/lab"; bash server/portal/prepare-assets.sh "$work/lab"; cp -R --parents server/portal/{bootstrap.php,cli.php,movie.php,live-adapter.php,public/index.php,static-livepilot1} school-addon/upload/online-classroom/{reports.php,store.php,lesson.php,api.php,events.php,index.php,room-view.php,assets/classroom.js,assets/pion-room.js} "$work/overlay")
+(cd "$work/lab"; bash server/portal/prepare-assets.sh "$work/lab"; cp -R --parents server/portal/{bootstrap.php,cli.php,movie.php,live-adapter.php,public/index.php,static-livepilot1} school-addon/upload/online-classroom/{book-import.php,textbooks-view.php,reports.php,store.php,lesson.php,api.php,events.php,index.php,room-view.php,assets/classroom.js,assets/pion-room.js} "$work/overlay")
 cp server/livecore/pilot/{baci-live.service,baci-movies.service,baci-movies.timer,LAB-fa.md} "$work/"
 cp server/livecore/pilot/pion-client.mjs "$work/"
 mkdir -p "$work/server/livecore/scripts" "$work/server/recorder"

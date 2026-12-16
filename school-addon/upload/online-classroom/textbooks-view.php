@@ -28,7 +28,10 @@ try {
         $op = $get('op');
         $grade = cl_id($get('grade'));
         $redirect = ['view'=>'textbooks','year'=>$editYear,'saved'=>$op];
-        if ($op === 'class-grade' && $class !== null) {
+        if ($op === 'sync-local' && !empty(cl_context()['portal']) && $editYear === $activeYear) {
+            // A generation survives a concurrent tick finishing its previous job.
+            $s->put('portal','book-request',['token'=>bin2hex(random_bytes(12))]);
+        } elseif ($op === 'class-grade' && $class !== null) {
             $key = cl_book_class_key($class);
             if ($get('grade') === 'auto') $s->delete('textbook-grades',$key);
             elseif ($get('grade') === '0' || isset(CL_BOOK_GRADES[$grade])) $s->put('textbook-grades',$key,['grade'=>$grade]);
@@ -60,7 +63,9 @@ try {
         } elseif ($op !== 'year') throw new ClassroomError(422,'عملیات معتبر نیست.');
         if ($op !== 'probe') { header('Location: ' . cl_href($redirect),true,303); return; }
     } elseif (!in_array($method,['GET','HEAD'],true)) throw new ClassroomError(405,'نوع درخواست مجاز نیست.');
-    if ($method !== 'POST' && $get('saved') !== '' && $get('saved') !== 'year') $notice = 'تغییر ذخیره شد؛ شروع زنگ‌های بعدی با تنظیم جدید انجام می‌شود.';
+    if ($method !== 'POST' && $get('saved') !== '' && $get('saved') !== 'year') $notice = $get('saved') === 'sync-local'
+        ? 'همگام‌سازی کتاب‌های سال جاری در صف قرار گرفت. برای مشاهدهٔ پیشرفت، وضعیت را به‌روزرسانی کنید.'
+        : 'تغییر ذخیره شد؛ شروع زنگ‌های بعدی با تنظیم جدید انجام می‌شود.';
 } catch (ClassroomError $error) {
     http_response_code($error->status);
     $errorMessage = $error->getMessage();
@@ -140,6 +145,23 @@ if ($editYear !== '') {
             <?php foreach ($bindings as $bind): ?><li><?= cl_html((CL_BOOK_GRADES[$bind['grade']] ?? '') . ' · ' . $bind['subject'] . (isset($bind['class']) ? ' · ' . $bind['class'] : '')) ?> ← <bdi><?= cl_html($bind['book'] ?: 'انتخاب دستی') ?></bdi></li><?php endforeach; ?>
         </ul></details><?php endif; ?>
     </section>
+    <?php if (!empty(cl_context()['portal']) && $editYear === $activeYear):
+        $cache = $s->get('portal','book-cache') ?? [];
+        $requested = $s->get('portal','book-request')['token'] ?? '';
+        $pending = $requested !== ($cache['token'] ?? '') || empty($cache['done']); ?>
+    <section class="card">
+        <h2>نسخهٔ محلی کتاب‌های سال جاری</h2>
+        <p>کتاب‌های موجود نگه داشته می‌شوند. نسخه‌های جدید و ناموفق از پایگاه رسمی در پس‌زمینه، خارج از زمان کلاس، دریافت می‌شوند.</p>
+        <form method="post" action="<?= cl_html($action) ?>" class="actions">
+            <input type="hidden" name="csrf" value="<?= cl_html($csrf) ?>">
+            <input type="hidden" name="year" value="<?= cl_html($editYear) ?>">
+            <button name="op" value="sync-local">همگام‌سازی کتاب‌ها</button>
+            <a href="<?= cl_html($action) ?>">به‌روزرسانی وضعیت</a>
+        </form>
+        <?php if (($cache['blocked']??'')==='disk'): ?><p role="alert">فضای آزاد سرور برای دریافت کتاب کافی نیست.</p><?php endif; ?>
+        <p role="status"><?= $pending ? 'در صف یا در حال دریافت' : 'بررسی انجام شد' ?> · آماده: <?= (int)($cache['ready']??0) ?> · دارای خطا: <?= count($cache['failures']??[]) ?></p>
+    </section>
+    <?php endif; ?>
     <section class="card" id="edition">
         <h2>۳. نسخهٔ رسمی سال <?= cl_persian_digits($editYear) ?></h2>
         <p>عنوان، کد، پایه و سال را در صفحهٔ رسمی بررسی کن؛ سپس لینک مستقیم PDF را ثبت کن. در صورت تغییر لینک یا کد، همین شناسه را نگه دار. ترجیحاً HTTPS و در صورت دسترسی، SHA-256 معتبر را وارد کن؛ HTTP اصالت محتوا را در مسیر تضمین نمی‌کند.</p>
