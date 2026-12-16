@@ -110,12 +110,27 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     header('Location: /?monitor=1',true,303);exit;
 }
 // The endpoint is served behind the same active super-admin check as actions.
-function monitorHealth(ClassroomStore $s): array
+function monitorHealth(ClassroomStore $s,array $config): array
 {
     $read=static fn($file)=>(string)@file_get_contents($file);
     $root='/sys/fs/cgroup/system.slice/baci-live.service/';
     $cpu=preg_match('/^usage_usec (\d+)/m',$read($root.'cpu.stat'),$m)?(int)$m[1]:null;
     $memory=trim($read($root.'memory.current'));
+    $stat=$read('/proc/stat');
+    $cores=preg_match_all('/^cpu\d+ /m',$stat);
+    $ticks=preg_split('/\s+/',trim(explode("\n",$stat)[0]));
+    $total=count($ticks)>=9?array_sum(array_slice($ticks,1,8)):null;
+    $idle=isset($ticks[4])?(int)$ticks[4]:null;
+    $mem=$read('/proc/meminfo');
+    $ram=preg_match('/^MemTotal:\s+(\d+)/m',$mem,$m)?1024*(int)$m[1]:null;
+    $free=preg_match('/^MemAvailable:\s+(\d+)/m',$mem,$m)?1024*(int)$m[1]:null;
+    $max=trim($read($root.'memory.max'));
+    $quota=preg_split('/\s+/',trim($read($root.'cpu.max')));
+    $cpuLimit=is_numeric($quota[0])&&($quota[1]??0)>0?min($cores,$quota[0]/$quota[1]):$cores;
+    $seatLimit=max(1,min(60,(int)($config['max_participants']??60)));
+    $bytes=is_numeric($memory)?(int)$memory:null;
+    $memFree=$ram&&$free!==null?$free-.2*$ram:null;
+    if(is_numeric($max)&&$bytes!==null&&$memFree!==null)$memFree=min($memFree,.8*$max-$bytes);
     $net=[];
     foreach(explode("\n",$read('/proc/net/dev')) as $line){
         if(!str_contains($line,':'))continue;
@@ -139,14 +154,14 @@ function monitorHealth(ClassroomStore $s): array
         $rooms[]=['name'=>(string)($row['class_name']??'—'),'recording'=>isset($row['movie'])]+$h;
     }
     $disk=@disk_free_space('/var/lib/baci-live');
-    return ['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
+    return compact('total','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
         'disk'=>$disk===false?null:$disk,'udp'=>$errors,'connected'=>is_array($live),'rooms'=>$rooms,
         'rx'=>$net?array_sum(array_column($net,0)):null,'tx'=>$net?array_sum(array_column($net,1)):null,
         'movies'=>iterator_count($s->scan('pion_movies')),'notices'=>iterator_count($s->scan('portal-outbox'))];
 }
 if(($_GET['pulse']??'')==='1'){
     header('Cache-Control: private, no-store');header('Content-Type: application/json');
-    echo json_encode(monitorHealth($s),JSON_THROW_ON_ERROR);exit;
+    echo json_encode(monitorHealth($s,$config),JSON_THROW_ON_ERROR);exit;
 }
 if(($_GET['pulse']??'')==='js'){
     header('Cache-Control: private, no-store');header('Content-Type: application/javascript'); ?>
@@ -154,6 +169,50 @@ if(($_GET['pulse']??'')==='js'){
     const box=document.getElementById('health'),status=document.getElementById('pulse');
     let last;
     const fmt=(n,u='')=>Number.isFinite(n)?n.toLocaleString('fa-IR',{maximumFractionDigits:1})+' '+u:'—';
+    const history=[];
+    const speed=document.getElementById('port-speed');
+    const storageKey='baci.capacity.mbps';
+    if(speed){
+        try{speed.value=localStorage.getItem(storageKey)||'';}catch{}
+        speed.oninput=()=>{
+            try{localStorage.setItem(storageKey,speed.value);}catch{}
+            if(last)estimate(last);
+        };
+    }
+    function estimate(d){
+        const value=document.getElementById('extra'),note=document.getElementById('estimate-note');
+        const list=document.getElementById('limits');
+        list.replaceChildren();value.textContent='—';
+        if(!d.connected||d.rooms.some(r=>!Number.isInteger(r.Online))){note.textContent='آمار زندهٔ کلاس‌ها کامل نیست.';return;}
+        const users=d.rooms.reduce((sum,r)=>sum+r.Online,0);
+        if(!users){note.textContent='برای محاسبهٔ میانگین، منتظر اتصال کاربران هستیم.';return;}
+        if(history.length<3){note.textContent='در حال نمونه‌گیری از مصرف کاربران؛ حدود ۱۵ ثانیه صبر کنید.';return;}
+        const mean=k=>history.reduce((a,v)=>a+v[k],0)/history.length;
+        const latest=history.at(-1);
+        const available=(k)=>Math.min(latest[k],mean(k));
+        const limits=[];
+        function limit(label,n){
+            const item=document.createElement('div'),number=document.createElement('bdi');
+            item.textContent=label;
+            if(Number.isFinite(n)){
+                n=Math.max(0,Math.floor(n+1e-9));limits.push({label,n});
+                number.textContent=fmt(n,'نفر');
+            }else number.textContent='نامشخص';
+            item.append(number);list.append(item);
+        }
+        limit('پردازنده',available('cpuFree')/Math.max(.0025,mean('core')));
+        limit('حافظه',available('memFree')/Math.max(3*2**20,mean('ram')));
+        const mbps=Number(speed.value);
+        const known=mbps>0&&Number.isFinite(mbps)&&Number.isFinite(mean('traffic'));
+        limit('خروجی شبکه',known?(mbps*.8-Math.max(latest.tx,mean('tx')))/Math.max(.45,mean('traffic')):NaN);
+        limit('جای خالی کلاس‌ها',d.rooms.reduce((a,r)=>a+Math.max(0,d.seatLimit-r.Online),0));
+        if(limits.length<(known?4:3)){note.textContent='دادهٔ کافی از پردازنده یا حافظهٔ سرور در دسترس نیست.';return;}
+        const lowest=limits.sort((a,b)=>a.n-b.n)[0];
+        const drops=history.some(v=>v.udp>0);
+        value.textContent=fmt(drops?0:lowest.n);
+        note.textContent=(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
+            (known?'':' سقف شبکه محاسبه نشده است.')+' برآورد برای کلاس‌های باز با الگوی مصرف فعلی است.';
+    }
     async function poll(){
         try{
             if(document.hidden)return;
@@ -168,7 +227,7 @@ if(($_GET['pulse']??'')==='js'){
             if(d.disk!=null&&d.disk<5*2**30)alerts.push('کمبود فضای ضبط');
             if(d.rooms.some(r=>r.Poor))alerts.push('ارتباط ضعیف در کلاس');
             status.textContent=new Date().toLocaleTimeString('fa-IR')+' · '+(alerts.join(' · ')||'دریافت آمار');
-            status.style.color=alerts.length?'#c2410c':'';
+            status.style.color=alerts.length?'#ffadb7':'';
             const fragment=document.createDocumentFragment();
             function card(label,...lines){
                 const item=document.createElement('section'),title=document.createElement('strong');
@@ -182,8 +241,19 @@ if(($_GET['pulse']??'')==='js'){
             card('شبکهٔ میزبان','ورودی: '+fmt(delta('rx')*8e-6/dt,'Mbps')+' · خروجی: '+fmt(delta('tx')*8e-6/dt,'Mbps'),'خطای بافر UDP از نمونهٔ قبل: '+fmt(udp));
             card('فضای آزاد ضبط: '+fmt((d.disk??NaN)/2**30,'GiB'),'فیلم در صف: '+fmt(d.movies),'گزارش در انتظار مدرسه: '+fmt(d.notices));
             for(const r of d.rooms)card(r.name+(r.recording?' · ضبط':''),'متصل: '+fmt(r.Online)+' · میکروفون: '+fmt(r.Mics)+' · دوربین: '+fmt(r.Cameras)+' · صفحه: '+fmt(r.Screens),'گزارش کیفیت: '+fmt(r.Samples)+' · ضعیف: '+fmt(r.Poor),'بیشترین زمان رفت‌وبرگشت: '+fmt(r.Samples?r.MaxRTT:NaN,'ms')+' · افت: '+fmt(r.Samples?r.MaxLoss/10:NaN,'%'));
+            if(speed){
+                const users=total('Online'),tx=delta('tx')*8e-6/dt;
+                if(!d.connected||!users||!(dt>0&&dt<20)||!Number.isFinite(cpu)||!Number.isFinite(d.memory)||
+                    !Number.isFinite(d.memFree)||!(delta('total')>0)||!Number.isFinite(delta('idle'))||!d.cores) history.length=0;
+                else{
+                    const cpuFree=Math.min(.8*d.cpuLimit-cpu/100,d.cores*(delta('idle')/delta('total')-.2));
+                    history.push({core:cpu/100/users,ram:d.memory/users,traffic:tx/users,tx,udp,cpuFree,memFree:d.memFree});
+                    if(history.length>12)history.shift();
+                }
+                estimate(d);
+            }
             box.replaceChildren(fragment);last=d;
-        }catch{status.textContent='آمار زنده در دسترس نیست؛ صفحه را تازه کنید.';box.replaceChildren();last=null;}
+        }catch{status.textContent='آمار زنده در دسترس نیست؛ صفحه را تازه کنید.';box.replaceChildren();last=null;history.length=0;if(speed)estimate({connected:false});}
         finally{setTimeout(poll,5000);}
     }
     poll();
@@ -196,10 +266,20 @@ foreach(MONITOR_QUEUES as $bucket=>$label){
 }
 $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 ?>
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=514">
-<main class="panel"><header><strong>مانیتور</strong><nav><a href="/?monitor=1">تازه‌سازی</a> · <a href="/">پنل مدیر</a></nav></header>
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=516">
+<main class="panel"><header><strong><b>ب</b> مانیتور</strong><nav><a href="/">پنل مدیر</a><a href="/?app=room&amp;view=classes">کلاس‌ها</a><a href="/?app=room&amp;view=reports">حضور و غیاب</a><a href="/?app=room&amp;view=textbooks">کتاب‌های درسی</a><a href="/?app=room&amp;view=recordings">گروه‌ها و ضبط</a><a href="/?monitor=1">تازه‌سازی</a></nav></header>
 <?php if(isset($_SESSION['monitorNotice'])): ?><p role="status"><?=cl_html($_SESSION['monitorNotice'])?></p><?php unset($_SESSION['monitorNotice']);endif ?>
 <h2>وضعیت زندهٔ کلاس‌ها</h2><p id="pulse" role="status">در حال دریافت آمار…</p>
+<section class="capacity" aria-labelledby="estimate-title">
+<div><h2 id="estimate-title">تخمین ظرفیت</h2>
+<div class="big-count"><bdi id="extra">—</bdi> دانش‌آموز دیگر</div>
+<p id="estimate-note">منتظر دریافت آمار زنده…</p></div>
+<div><div id="limits"></div>
+<label for="port-speed">سرعت تضمینی خروجی سرور (مگابیت‌ بر ثانیه)</label>
+<input type="number" min="0.1" step="any" id="port-speed" dir="ltr" placeholder="مثلاً 500">
+<small>فقط در همین مرورگر ذخیره می‌شود. بدون این عدد، تخمین شبکه لحاظ نمی‌شود.</small></div>
+<small>حداکثر ۱۲ نمونهٔ اخیر، با ۲۰٪ ذخیرهٔ منابع. این عدد مجوز ورود نیست و با تغییر تعداد دوربین‌ها یا اشتراک صفحه تغییر می‌کند.</small>
+</section>
 <div class="grid" id="health"></div>
 <small>هر ۵ ثانیه · تعداد میکروفون‌ها و تصویرها نشان‌دهندهٔ منابع متصل است، نه تعداد گویندگان. کیفیت از گزارش مرورگرها در ۳۰ ثانیهٔ اخیر است، نه معیار حضور. خط تیره یعنی داده در دسترس نیست. وضعیت ارسال نهایی پیام در پنل مدرسه است.</small>
 <script defer src="/?monitor=1&amp;pulse=js"></script>

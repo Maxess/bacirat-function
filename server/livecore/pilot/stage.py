@@ -150,4 +150,16 @@ patch(portal/'public/index.php', "'attendance_min_minutes'=>cl_attendance_minimu
       "'notice_present'=>isset($_POST['notice_present']),'notice_absent'=>isset($_POST['notice_absent']),\n            'attendance_min_minutes'=>cl_attendance_minimum($_POST)")
 for name in ['book-import.php','textbooks-view.php']:
     changes[room/name]=(src.parents[2]/'school-addon/upload/online-classroom'/name).read_text()
+# The teaching canvas keeps its own layout; administrative pages share the portal theme.
+changes[portal/'public/portal.css']=(src.parents[1]/'portal/public/portal.css').read_text()
+style='<link rel="stylesheet" href="/portal.css?v=516">'
+for name in ['index.php','recordings-view.php','textbooks-view.php']:
+    theme=style if name!='index.php' else '<?php if (!$roomPage): ?>'+style+'<?php endif ?>'
+    patch(room/name,'</head>',theme+'\n</head>')
+    if name=='index.php':
+        links='<?php if ($bookAdmin): ?><a href="/?app=room&amp;view=recordings">گروه‌ها و ضبط</a><a href="/?monitor=1">مانیتور</a><?php endif ?>'
+    else:
+        other='<a href="/?app=room&amp;view=textbooks">کتاب‌های درسی</a>' if name=='recordings-view.php' else '<a href="/">پنل مدیر</a><a href="/?app=room&amp;view=recordings">گروه‌ها و ضبط</a>'
+        links=other+'<a href="/?app=room&amp;view=reports">حضور و غیاب</a><a href="/?monitor=1">مانیتور</a>'
+    patch(room/name,'</nav>',links+'</nav>')
 for path,text in changes.items():path.write_text(text)

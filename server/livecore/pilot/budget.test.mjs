@@ -42,7 +42,7 @@ test('admin monitor uses counter deltas and does not interpret room names as mar
  const status={style:{}},box={replaceChildren(n){this.tree=n;}};
  const node=()=>({children:[],append(n){this.children.push(n)}});
  let poll,at=0;
- const document={getElementById:k=>k==='pulse'?status:box,createDocumentFragment:node,createElement:node};
+ const document={getElementById:k=>k==='pulse'?status:k==='health'?box:null,createDocumentFragment:node,createElement:node};
  vm.runInNewContext(script,{document,setTimeout:f=>poll=f,AbortSignal,fetch:async()=>({ok:true,json:async()=>({
     at:++at,cpu:at*500000,rx:at*125000,tx:at*250000,udp:at,connected:true,
     rooms:[{name:'<test>',Online:33,Samples:3,Poor:1}]
@@ -51,4 +51,25 @@ test('admin monitor uses counter deltas and does not interpret room names as mar
  const cards=box.tree.children;
  assert.ok(status.textContent.includes('UDP'));assert.equal(cards[4].children[0].textContent,'<test>');
  assert.match(cards[1].children[1].textContent,/۵۰/);assert.match(cards[2].children[1].textContent,/۱ Mbps.*۲ Mbps/);
+});
+
+test('capacity waits for samples, applies 20% reserve, seats, network, UDP and stale guard',async()=>{
+ const php=readFileSync(new URL('monitor.php',import.meta.url),'utf8');
+ const script=php.slice(php.indexOf('(()=>{'),php.indexOf('<?php exit; }'));
+ const node=()=>({style:{},append(){},replaceChildren(){}});
+ const ids=Object.fromEntries(['health','pulse','port-speed','extra','estimate-note','limits'].map(k=>[k,node()]));
+ const document={getElementById:id=>ids[id],createDocumentFragment:node,createElement:node};
+ let poll,i=0,udp=0,connected=true,memFree=1024**3,idle=0,idleStep=300;
+ vm.runInNewContext(script,{document,setTimeout:f=>poll=f,AbortSignal,fetch:async()=>({ok:true,json:async()=>({
+    at:++i*5,cpu:i*500000,total:i*500,idle:idle+=idleStep,cpuLimit:1,cores:1,memory:100*2**20,
+    memFree,rx:0,tx:i*6250000,udp,connected,seatLimit:40,rooms:[{Online:20}]
+ })})});
+ await new Promise(setImmediate);await poll();await poll();
+ const result=()=>ids.extra.textContent.trim();assert.equal(result(),'—');
+ await poll();assert.equal(result(),'۲۰');assert.match(ids['estimate-note'].textContent,/محاسبه نشده/);
+ const speed=ids['port-speed'];speed.value='15';speed.oninput();assert.equal(result(),'۴');
+ speed.value='100';memFree=10*2**20;await poll();assert.equal(result(),'۲');
+ idleStep=50;await poll();assert.equal(result(),'۰');
+ udp++;await poll();assert.match(ids['estimate-note'].textContent,/UDP/);
+ connected=false;await poll();assert.equal(result(),'—');
 });
