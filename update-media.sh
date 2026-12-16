@@ -22,8 +22,8 @@ room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/89bc2c278368ac15ad1e8c8690a2af2131859896/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "4c1d261a1faa0920a6c86965709841ae10eada600393ff43aa3139866070124c  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/7cc3be10c771b7b0cc96383dcd262b6d169d4f75/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "22e7aabeb1a5845dc7b7b21c2d428e11ccac1ff95bd47e9e8cb688fa89e75ec9  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -45,11 +45,17 @@ if [[ ${1:-} == --monitor ]];then
   fi
   targets=(server/portal/monitor.php server/portal/dashboard.php)
   if [[ -f $state/movies ]];then
-    targets+=(server/portal/movie.php server/livecore/scripts/movie_queue.py)
+    systemctl is-active --quiet baci-movies.service && fail 'Movie worker busy; retry after it finishes'
+    targets+=(server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
+  fi
+  if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
+    sed 's/ui=class3/ui=class4/' "$room/index.php" >"$work/monitor/index.php"
+    php -l "$work/monitor/index.php"
+    targets+=("$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$room/index.php")
   fi
   backup=$(mktemp -d /root/baci-monitor.XXXXXXXX);echo "Backup: $backup"
   for f in "${targets[@]}";do
-    if [[ -f $f ]];then cp -p "$f" "$backup/";fi
+    if [[ -f $f ]];then cp --parents -p "$f" "$backup/";fi
     install -m644 "$work/monitor/${f##*/}" "$f.next"
     mv -fT "$f.next" "$f"
   done
@@ -83,6 +89,10 @@ echo "$sha  $work/update"|sha256sum -c -
 tar xzf "$work/update" -C "$work"
 cp -r "$work/server/." "$work/overlay/server/"
 monitor_files
+cp "$work/monitor/transport.py" "$work/overlay/server/recorder/transport.py"
+cp "$work/monitor/pion-room.js" "$work/overlay/$room/assets/"
+cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
+sed -i 's/ui=class3/ui=class4/' "$work/overlay/$room/index.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
 cp "$work/monitor/movie_queue.py" "$work/overlay/server/livecore/scripts/movie_queue.py"
 for f in "${files[@]}";do [[ -f $work/overlay/$f ]]; if [[ $f == *.php ]];then php -l "$work/overlay/$f";fi;done
