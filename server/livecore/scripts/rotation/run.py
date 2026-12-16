@@ -2,6 +2,11 @@
 import subprocess as sp,sys,os,resource,time,json,threading,pathlib
 resource.setrlimit(resource.RLIMIT_NOFILE,(65535,resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
 os.environ['GOMAXPROCS']='2'
+def udp():
+    sock = sum(int(line.split()[-1]) for line in pathlib.Path("/proc/net/udp").read_text().splitlines() if ":4AEF " in line)
+    keys, values = [line.split() for line in pathlib.Path("/proc/net/snmp").read_text().splitlines() if line.startswith("Udp:")]
+    return sock, int(values[keys.index("RcvbufErrors")])
+
 def stats(pid):
     p=pathlib.Path('/proc')/str(pid)
     s=(p/'stat').read_text().split()
@@ -15,7 +20,7 @@ for mode in sys.argv[1:]:
             time.sleep(.5);load=sp.Popen(['/tmp/load',mode,os.getenv('ROOMS','9'),os.getenv('SECONDS_TEST','300')],stdout=sp.PIPE,text=True)
             def sample():
                 while not done.is_set():
-                    try:print(json.dumps([time.monotonic(),ready.is_set(),*stats(server.pid),*stats(load.pid)]),file=statsfile,flush=True)
+                    try:print(json.dumps([time.monotonic(),ready.is_set(),*stats(server.pid),*stats(load.pid),*udp()]),file=statsfile,flush=True)
                     except OSError:return
                     done.wait(1)
             t=threading.Thread(target=sample);t.start()

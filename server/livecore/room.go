@@ -46,6 +46,7 @@ type Admission struct {
 	Name      string
 }
 type Member struct {
+	MicSlot   int    `json:",omitempty"`
 	Name      string `json:",omitempty"`
 	Sources   Rights `json:",omitempty"`
 	User, SID string
@@ -138,6 +139,7 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
+	lanes       [2]audioLane
 	view        View
 	teaching    bool
 	dirty       map[*Session]struct{}
@@ -261,7 +263,15 @@ func (st *state) flushMedia() {
 			}
 			online := st.teaching && p.watching
 			var sources Rights
+			slot := 0
 			for _, l := range p.links {
+				if l.listen != nil {
+					src := l.listen.owner.Load()
+					if l.connected && src != nil && src.connected && src.peer != p {
+						online = true
+					}
+					continue
+				}
 				if l.connected && l.source == ArchiveBoard {
 					sources |= ArchiveBoard
 				}
@@ -269,10 +279,14 @@ func (st *state) flushMedia() {
 					online = true
 					if l.upstream == nil {
 						sources |= l.source
+						if l.source == Mic {
+							slot = l.slot
+						}
 					}
 				}
 			}
-			if sources != p.member.Sources {
+			if sources != p.member.Sources || slot != p.member.MicSlot {
+				p.member.MicSlot = slot
 				p.member.Sources = sources
 				st.emit(Event{Kind: SourcesChanged, Member: p.member})
 			}
@@ -437,7 +451,7 @@ func (s *Session) Leave() error {
 func (st *state) setRights(p *Session, r Rights) {
 	if p.member.Rights != r {
 		for _, l := range p.links {
-			if l.upstream == nil && l.required()&r == 0 {
+			if l.listen == nil && l.upstream == nil && l.required()&r == 0 {
 				st.detach(l)
 			}
 		}

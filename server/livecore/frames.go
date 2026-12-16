@@ -8,6 +8,7 @@ import (
 // Isolate the recorder from reordered RTP, padding and retransmissions. Never
 // feed fragments of a damaged reference frame into the IVF writer.
 type frameGate struct {
+	ordered         bool // ingress has already waited for retransmissions
 	pending         map[uint16]*rtp.Packet
 	next            uint16
 	started, synced bool
@@ -30,7 +31,7 @@ func (g *frameGate) drain(w sink, flush bool) error {
 	for len(g.pending) > 0 {
 		p := g.pending[g.next]
 		if p == nil {
-			if !flush && len(g.pending) < 32 {
+			if !g.ordered && !flush && len(g.pending) < 32 {
 				return nil
 			}
 			var gap uint16 = 65535

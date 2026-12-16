@@ -62,7 +62,7 @@ func (c *Capture) start(k Key, l *link, composite bool) chan *rtp.Packet {
 
 		// Reserve room for the journal/DB. A partial file prevents delivery.
 		nextCheck := time.Now()
-		gate := frameGate{request: l.keyframe}
+		gate := frameGate{request: l.keyframe, ordered: true}
 		for p := range q {
 			if time.Now().After(nextCheck) {
 				if !captureSpace(c.Directory) {

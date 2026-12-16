@@ -53,3 +53,17 @@ test('bundle pauses video only, restores camera and falls back on revocation',()
  assert.deepEqual(calls,['av',false,true,'stop av','mic']);
  m.Sources=3;room.sync(m.User);assert.equal(calls.at(-1),'camera');
 });
+
+test('speaker changes reuse one Opus receiver; idle and self never play',()=>{
+ const live=[],seen=[];
+ const room=new PionRoom('me',(m,k,t)=>seen.push([m.User,!!t]));
+ room.stableAudio=true;
+ room.media={maintain(name,track,m,cb){assert.equal(m.Slot,1);live.push(cb);return ()=>live.pop()}};
+ for(const user of ['a','b','me','a']){
+    const m={User:user,SID:user,Sources:1,MicSlot:1};room.people.set(user,m);room.sync(user);
+    if(!seen.length)live[0]({kind:'audio'});
+    room.people.delete(user);room.sync(user);
+ }
+ assert.equal(live.length,1);assert.deepEqual(seen,[['a',true],['a',false],['b',true],['b',false],['a',true],['a',false]]);
+ room.clearReceivers();assert.equal(live.length,0);
+});

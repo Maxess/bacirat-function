@@ -31,6 +31,7 @@ var measuring atomic.Bool
 var delays [2000]atomic.Int64
 var recording = os.Getenv("RECORD") == "1"
 var churn = os.Getenv("CHURN") == "1"
+var stable = os.Getenv("STABLE") == "1"
 var switches = os.Getenv("SWITCH") == "1"
 var grants, revokes, closed, rejoins atomic.Int64
 var activePair [9]atomic.Int32
@@ -239,6 +240,11 @@ func join(r, i int) *client {
 }
 func (c *client) open(src *client, v bool, archive ...bool) {
 	id := src.id
+	slot := 0
+	if stable && !v && c != src {
+		slot, _ = strconv.Atoi(src.id)
+		id = fmt.Sprintf("lane%d", slot)
+	}
 	kind, mime, right := w.RTPCodecTypeAudio, w.MimeTypeOpus, 1
 	if v {
 		kind, mime, right = w.RTPCodecTypeVideo, w.MimeTypeVP8, 2
@@ -274,7 +280,9 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 	s, e := p.CreateOffer(nil)
 	must(e)
 	sdp := local(p, s)
-	if gal {
+	if slot != 0 {
+		c.send(M{"Op": "subscribe", "ID": id, "Slot": slot, "Rights": 1, "SDP": sdp})
+	} else if gal {
 		c.send(M{"type": "offer", "source": id, "username": id, "id": id, "label": "camera", "sdp": sdp})
 	} else {
 		c.send(M{"Composite": recording, "Op": op, "ID": id, "User": map[bool]string{true: "", false: id}[c == src], "SID": "s" + id, "Rights": right, "SDP": sdp})
@@ -285,7 +293,7 @@ func main() {
 	configureLoss()
 	n, _ := strconv.Atoi(os.Args[2])
 	seconds, _ := strconv.Atoi(os.Args[3])
-	if n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording || churn) {
+	if stable && !switches || n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording || churn) {
 		panic("invalid test options")
 	}
 	for i := range activePair {
@@ -355,7 +363,15 @@ func main() {
 		}
 		if !gal {
 			for _, c := range room {
+				if stable {
+					for _, id := range []string{"1", "2"} {
+						c.open(&client{id: id}, false)
+					}
+				}
 				for j, s := range room[:pubs] {
+					if stable && j > 0 {
+						continue
+					}
 					if s != c {
 						c.open(s, j == 0)
 					}
@@ -499,6 +515,9 @@ func switchPair(rooms [][]*client, old, next int) {
 				for !s.allowed.Load() && time.Now().Before(deadline) {
 					time.Sleep(time.Millisecond)
 				}
+				if !s.allowed.Load() {
+					panic("microphone grant timed out")
+				}
 				s.open(s, false)
 			}
 			// Wait for the publisher SDP answer, not an arbitrary signalling delay.
@@ -511,6 +530,9 @@ func switchPair(rooms [][]*client, old, next int) {
 				for p.RemoteDescription() == nil && time.Now().Before(deadline) {
 					time.Sleep(time.Millisecond)
 				}
+			}
+			if stable {
+				return
 			}
 			for _, c := range r {
 				for _, s := range r[next : next+2] {

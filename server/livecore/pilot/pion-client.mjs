@@ -187,7 +187,7 @@ export class ClassroomMedia {
     async open(source, track, member, onTrack) {
         const Rights = {av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32, archive:64}[source];
         const kind = Rights === 3 || Rights === 1 || Rights === 16 ? 'audio' : 'video';
-        if (!Rights || (source==='av'&&track) || (track ? track.kind !== kind : !member?.SID)) throw Error('invalid media source');
+        if (!Rights || (source==='av'&&track) || (track ? track.kind !== kind : !member?.SID&&!member?.Slot)) throw Error('invalid media source');
         const ID = crypto.randomUUID();
         const pc = new RTCPeerConnection(this.config);
         const entry = {pc};
@@ -219,7 +219,7 @@ export class ClassroomMedia {
             const sdp = await new Promise((resolve,reject) => {
                 Object.assign(entry,{resolve,reject});
                 this.socket.send(JSON.stringify({ID,Rights,SDP:pc.localDescription.sdp,
-                    ...(track ? {Op:'publish',...(this.composite?{Composite:true}:{})} : {Op:'subscribe',User:member.User,SID:member.SID})}));
+                    ...(track ? {Op:'publish',...(this.composite?{Composite:true}:{})} : member.Slot?{Op:'subscribe',Slot:member.Slot}:{Op:'subscribe',User:member.User,SID:member.SID})}));
             });
             await pc.setRemoteDescription({type:'answer',sdp});
             if (track) await this.limit(pc,source);
@@ -246,10 +246,15 @@ export class PionRoom {
         this.onTrack=onTrack;
         this.onEvent=onEvent;
         this.receivers=new Map();
+        this.lanes=new Map();
         this.people=new Map();
         this.small=new Set();
         this.hidden=new Set();
         this.clearReceivers=()=>{
+            for(const lane of this.lanes.values()){
+                lane.stop();if(lane.member)this.onTrack(lane.member,'mic',null);
+            }
+            this.lanes.clear();
             for (const entry of this.receivers.values()) {
                 entry.stop();
                 for(const name of entry.name==='av'?['mic','camera']:[entry.name])this.onTrack(entry.member,name,null);
@@ -269,6 +274,7 @@ export class PionRoom {
                     clearTimeout(this.recovery.deadline);
                     this.recovery.tries=0;
                 }
+                this.stableAudio=packet.audioSlots===2;
                 this.bundleAV=packet.bundleAV===true;
                 this.seq=s.Seq;
                 this.people=new Map(s.People.map(m=>[m.User,m]));
@@ -356,9 +362,35 @@ export class PionRoom {
         if (small) this.small.add(user); else this.small.delete(user);
         this.sync(user);
     }
+    syncVoice(user,m){
+        const slot=(m?.Sources&1)&&m.MicSlot;
+        for(const [k,lane] of this.lanes){
+            if(lane.member?.User===user&&(k!==slot||lane.member.SID!==m?.SID)){
+                this.onTrack(lane.member,'mic',null);lane.member=null;
+            }
+        }
+        if(!slot)return false;
+        let lane=this.lanes.get(slot);
+        if(!lane){
+            lane={};this.lanes.set(slot,lane);
+            lane.stop=this.media.maintain('mic',null,{Slot:slot},t=>{
+                if(this.lanes.get(slot)!==lane)return;
+                lane.track=t;
+                if(lane.member)this.onTrack(lane.member,'mic',t);
+            });
+        }
+        if(lane.member?.SID!==m.SID){
+            if(lane.member)this.onTrack(lane.member,'mic',null);
+            lane.member=m;
+            if(lane.track)this.onTrack(m,'mic',lane.track);
+        }
+        return true;
+    }
     sync(user) {
         if (user===this.identity || !this.media) return;
-        const m=this.people.get(user),mask=m?.Sources||0;
+        const m=this.people.get(user);
+        const routed=this.stableAudio&&this.syncVoice(user,m);
+        const mask=(m?.Sources||0)&(routed?~1:~0);
         const low=(this.small.has(user)||this.media.weak)&&!!(mask&32);
         const avKey=JSON.stringify([user,'av']);
         let av=this.receivers.get(avKey);

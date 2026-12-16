@@ -166,6 +166,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	Slot                int
 	Composite           bool
 	View                View
 	Enabled             bool
@@ -274,6 +275,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	welcome := map[string]any{"Snapshot": snap}
 	if pionRoom {
 		welcome["bundleAV"] = true
+		welcome["audioSlots"] = 2
 		s.network = g.network
 		if s.capture == nil {
 			s.capture = g.Capture

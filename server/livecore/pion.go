@@ -12,16 +12,21 @@ import (
 // Links belong to the room actor. Packet readers use only the atomic gate;
 // neither ICE nor RTP blocks the classroom command loop.
 type link struct {
-	connected   bool
-	pc          *webrtc.PeerConnection
-	track       *webrtc.TrackLocalStaticRTP
-	upstream    *link
-	camera      *link // second dependency for a bundled mic + camera subscription
-	videoSender *webrtc.RTPSender
-	source      Rights
-	stopped     atomic.Bool
-	ssrc        atomic.Uint32
-	lastPLI     atomic.Int64
+	generation      uint64
+	voiceSeq        uint16
+	listen, publish *audioLane
+	slot            int
+	peer            *Session
+	connected       bool
+	pc              *webrtc.PeerConnection
+	track           *webrtc.TrackLocalStaticRTP
+	upstream        *link
+	camera          *link // second dependency for a bundled mic + camera subscription
+	videoSender     *webrtc.RTPSender
+	source          Rights
+	stopped         atomic.Bool
+	ssrc            atomic.Uint32
+	lastPLI         atomic.Int64
 }
 
 const (
@@ -49,6 +54,12 @@ func (l *link) stop() {
 }
 func (st *state) detach(l *link) {
 	l.stop()
+	if a := l.publish; a != nil && a.owner.CompareAndSwap(l, nil) {
+		a.update(st)
+	}
+	if l.listen != nil {
+		l.listen.update(st)
+	}
 	for _, p := range st.people {
 		for id, v := range p.links {
 			if v == l || v.upstream == l || v.camera == l {
@@ -112,6 +123,9 @@ func (s *Session) offer(c command) (string, error) {
 		return "", ErrInvalid
 	}
 	pub := c.Op == "publish"
+	if c.Slot != 0 && (pub || c.Slot < 1 || c.Slot > 2 || c.Rights != Mic || c.User != "" || c.SID != "") {
+		return "", ErrInvalid
+	}
 	if pub && c.User != "" || !pub && c.Op != "subscribe" {
 		return "", ErrInvalid
 	}
@@ -130,7 +144,7 @@ func (s *Session) offer(c command) (string, error) {
 		return "", err
 	}
 	l := &link{pc: pc, source: c.Rights}
-	if pub {
+	if pub || c.Slot != 0 {
 		l.track, err = webrtc.NewTrackLocalStaticRTP(codec, c.ID, "class")
 		if err != nil {
 			pc.Close()
@@ -149,7 +163,18 @@ func (s *Session) offer(c command) (string, error) {
 				return ErrDenied
 			}
 			for _, v := range s.links {
-				if v.upstream == nil && v.source == c.Rights {
+				if v.listen == nil && v.upstream == nil && v.source == c.Rights {
+					return ErrDenied
+				}
+			}
+			if l.source == Mic {
+				st.attachMic(s, l)
+			}
+		} else if c.Slot != 0 {
+			l.listen = &st.lanes[c.Slot-1]
+			l.peer = s
+			for _, v := range s.links {
+				if v.listen == l.listen {
 					return ErrDenied
 				}
 			}
@@ -159,6 +184,9 @@ func (s *Session) offer(c command) (string, error) {
 				return ErrDenied
 			}
 			for _, v := range p.links {
+				if v.listen != nil {
+					continue
+				}
 				if bundle && v.upstream == nil && v.source == Camera {
 					l.camera = v
 				}
@@ -175,6 +203,9 @@ func (s *Session) offer(c command) (string, error) {
 			s.links = map[string]*link{}
 		}
 		s.links[c.ID] = l
+		if l.listen != nil {
+			l.listen.update(st)
+		}
 		return nil
 	})
 	if err != nil {
@@ -203,6 +234,9 @@ func (s *Session) offer(c command) (string, error) {
 			connected := v == webrtc.PeerConnectionStateConnected
 			if connected != l.connected {
 				l.connected = connected
+				if l.publish != nil {
+					l.publish.update(st)
+				}
 				st.markMedia(s)
 			}
 			return nil
@@ -210,7 +244,7 @@ func (s *Session) offer(c command) (string, error) {
 		if v == webrtc.PeerConnectionStateFailed {
 			cleanup()
 		}
-		if v == webrtc.PeerConnectionStateConnected && !pub {
+		if v == webrtc.PeerConnectionStateConnected && !pub && l.listen == nil {
 			l.upstream.keyframe()
 			if l.camera != nil {
 				l.camera.keyframe()
@@ -227,26 +261,8 @@ func (s *Session) offer(c command) (string, error) {
 			if q != nil {
 				defer close(q)
 			}
-			for {
-				pkt, _, err := t.ReadRTP()
-				if err != nil || l.stopped.Load() {
-					return
-				}
-				if q != nil {
-					select {
-					case q <- pkt.Clone():
-					default:
-					}
-				}
-				// Header extensions (including transport sequence numbers) belong
-				// to the publisher's transport, not to the downstream session.
-				pkt.Extension = false
-				pkt.ExtensionProfile = 0
-				pkt.Extensions = nil
-				if l.source != ArchiveBoard {
-					_ = l.track.WriteRTP(pkt)
-				}
-			}
+			l.receive(t, q)
+
 		})
 	} else {
 		sender, e := pc.AddTrack(l.track)
@@ -294,7 +310,7 @@ func handleFeedback(sender *webrtc.RTPSender, source *link) {
 		if err != nil {
 			return
 		}
-		if source.audio() {
+		if source == nil || source.audio() {
 			continue
 		}
 		packets, err := attrs.GetRTCPPackets(buf[:n])

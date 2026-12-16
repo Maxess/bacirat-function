@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/pion/ice/v4"
+	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
 	"net/netip"
 	"strings"
@@ -55,7 +56,11 @@ func (g *Gateway) ConfigureNetwork(n Network) error {
 		if n.SharedUDP < 1024 || n.MinUDP != 0 || n.MaxUDP != 0 {
 			return ErrInvalid
 		}
-		shared, err := ice.NewMultiUDPMuxFromPort(int(n.SharedUDP), ice.UDPMuxFromPortWithNetworks(ice.NetworkTypeUDP4), ice.UDPMuxFromPortWithReadBufferSize(2<<20), ice.UDPMuxFromPortWithWriteBufferSize(2<<20))
+		native, err := stdnet.NewNet()
+		if err != nil {
+			return err
+		}
+		shared, err := ice.NewMultiUDPMuxFromPort(int(n.SharedUDP), ice.UDPMuxFromPortWithNetworks(ice.NetworkTypeUDP4), ice.UDPMuxFromPortWithNet(bufferedNet{native}))
 		if err != nil {
 			return err
 		}
