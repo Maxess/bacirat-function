@@ -16,14 +16,19 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--movies]';; esac
 cd "$base"
-rev=085fca853bbbabad08ed006538a52f2bc0abdbb6
-sha=61a2719826ab7ecb9099539e528de5083c0d9371351ee0a117307661b0c981ae
+rev=077b2ad12ab06ce8d933ce627596229159b992c5
+sha=7b79b80185ebbe1af2014f00c0cc0ad746b8a0b88c22f6c11db25df118e16682
 room=school-addon/upload/online-classroom
 portal=server/portal
 files=("$portal/live-adapter.php" "$room/index.php" "$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$portal/movie.php" server/livecore/scripts/{render,movie_queue,delivery}.py server/recorder/transport.py)
-if [[ -f $state/media && ( $movies == 0 || -f $state/movies ) ]];then echo 'PION: already installed';exit;fi
+if [[ -f $state/movies ]];then
+ systemctl is-active --quiet baci-movies.timer || fail 'Check existing movie timer'
+ systemctl is-active --quiet baci-movies.service && fail 'Movie processing in progress'
+ movies=0
+fi
+if [[ -f $state/media && $(cat "$state/media") == "$sha" && $movies == 0 ]];then echo 'PION: already installed';exit;fi
 case $(sha256sum "$bin"|cut -d' ' -f1) in
- 9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
+ 9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
  *) fail 'Unexpected engine';; esac
 [[ -z $(find "$base" \( -type l -o ! -user root -o -perm /022 \) -print -quit) ]] || fail 'Unsafe portal permissions'
 for f in "${files[@]}"; do [[ -f $f ]] || fail "Missing $f"; done
@@ -38,9 +43,6 @@ work=$(mktemp -d);trap 'rm -rf "$work"' EXIT
 curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/$rev/artifacts/pion-media.tar.gz" -o "$work/update"
 echo "$sha  $work/update"|sha256sum -c -
 tar xzf "$work/update" -C "$work"
-adapter="$work/overlay/server/portal/live-adapter.php"
-curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/fa52324b9c7d5068ee21813cbc731cce1978812f/server/livecore/pilot/adapter.php" -o "$adapter"
-echo "73afa47a3a7b7cd8ad7947d2db34ffd1ff04578b4ba608d5082aecc758420d1f  $adapter" | sha256sum -c -
 cp -r "$work/server/." "$work/overlay/server/"
 for f in "${files[@]}";do [[ -f $work/overlay/$f ]]; if [[ $f == *.php ]];then php -l "$work/overlay/$f";fi;done
 if ((movies));then
