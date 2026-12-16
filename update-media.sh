@@ -16,14 +16,14 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
-rev=41d32f6d7968f8afab9bb3e651c9b7cee71f9a91
-sha=92c90ee325555d389e4ba93be40b1dd0907051c0e107023a8df9bd9910b86221
+rev=33c73b1de5d3675765986a7b0f681f3650c4d056
+sha=b68cf3548f980b2ca7ecc9f095397dadba54b086f5e36a20bb3278891b2c78fd
 room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/cc34d615a064daec697da452e35f6bb5051f0a43/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "7c70787e43f414f91787c93974d287b37d201522042cf1b599dd89eb5d2d6221  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/33c73b1de5d3675765986a7b0f681f3650c4d056/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "be5f3286707009a3d1eb566db4fe3273810a5cf224b2a647dd33e64ae3ee4790  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -41,7 +41,10 @@ if [[ ${1:-} == --monitor ]];then
   work=$(mktemp -d);trap 'rm -rf "$work"' EXIT
   monitor_files
   if ! cmp -s "$work/monitor/dashboard.php" "$portal/dashboard.php";then
-    echo "2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41  $portal/dashboard.php"|sha256sum -c -
+    case $(sha256sum "$portal/dashboard.php" | cut -d' ' -f1) in
+      2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
+      *) fail 'Unexpected dashboard';;
+    esac
   fi
   targets=(server/portal/monitor.php server/portal/dashboard.php)
   if [[ -f $state/movies ]];then
@@ -49,7 +52,7 @@ if [[ ${1:-} == --monitor ]];then
     targets+=(server/livecore/scripts/render.py server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
   fi
   if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
-    sed 's/ui=class[34567]/ui=class8/' "$room/index.php" >"$work/monitor/index.php"
+    sed 's/ui=class[345678]/ui=class9/' "$room/index.php" >"$work/monitor/index.php"
     php -l "$work/monitor/index.php"
     targets+=("$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$room/index.php")
   fi
@@ -74,7 +77,8 @@ if [[ ${1:-} == --monitor ]];then
   queue_status || { rc=$?; [[ $rc == 20 ]] || fail 'Could not read queues'; }
   exit 0
 fi
-files=("$portal/live-adapter.php" "$room/index.php" "$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$portal/movie.php" server/livecore/scripts/{render,movie_queue,delivery}.py server/recorder/transport.py)
+[[ -f $portal/monitor.php ]] || fail 'Install the monitor first: bash /root/update-media.sh --monitor'
+files=("$portal/dashboard.php" "$portal/public/index.php" "$portal/live-adapter.php" "$room/index.php" "$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$portal/movie.php" server/livecore/scripts/{render,movie_queue,delivery}.py server/recorder/transport.py)
 if [[ -f $state/movies ]];then
  systemctl is-active --quiet baci-movies.timer || fail 'Check existing movie timer'
  systemctl is-active --quiet baci-movies.service && fail 'Movie processing in progress'
@@ -82,7 +86,7 @@ if [[ -f $state/movies ]];then
 fi
 if [[ -f $state/media && $(cat "$state/media") == "$sha" && $movies == 0 ]];then echo 'PION: already installed';exit;fi
 case $(sha256sum "$bin"|cut -d' ' -f1) in
- 9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
+ c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
  *) fail 'Unexpected engine';; esac
 [[ -z $(find "$base" \( -type l -o ! -user root -o -perm /022 \) -print -quit) ]] || fail 'Unsafe portal permissions'
 for f in "${files[@]}"; do [[ -f $f ]] || fail "Missing $f"; done
@@ -102,7 +106,8 @@ monitor_files
 cp "$work/monitor/transport.py" "$work/overlay/server/recorder/transport.py"
 cp "$work/monitor/pion-room.js" "$work/overlay/$room/assets/"
 cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
-sed -i 's/ui=class[34567]/ui=class8/' "$work/overlay/$room/index.php"
+sed -i 's/ui=class[345678]/ui=class9/' "$work/overlay/$room/index.php"
+cp "$work/monitor/dashboard.php" "$work/overlay/server/portal/dashboard.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
 cp "$work/monitor/movie_queue.py" "$work/overlay/server/livecore/scripts/movie_queue.py"
 cp "$work/monitor/render.py" "$work/overlay/server/livecore/scripts/render.py"
