@@ -3,6 +3,8 @@ import json
 import os
 import re
 import subprocess
+import signal
+import time
 import shutil
 import sys
 from pathlib import Path
@@ -24,7 +26,33 @@ def portal(action, **fields):
 
 
 def media(epoch, permit=None):
-    return invoke('baci-live', ['/usr/bin/python3', '-I', str(Path(__file__).resolve()), epoch], permit)
+    command = ['/usr/bin/python3', '-I', str(Path(__file__).resolve()), epoch]
+    if permit is not None:
+        return invoke('baci-live', command, permit)
+    if not portal('render',epoch=epoch):
+        return dict(result='waiting')
+    # Only this private render group is stopped. Never interrupt an upload.
+    with subprocess.Popen(['/usr/sbin/runuser','-u','baci-live','--',*command],
+                          start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        proc.stdin.write(b'null')
+        proc.stdin.close()
+        deadline=time.monotonic()+10800
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=5)
+                    if proc.returncode:
+                        raise RuntimeError('renderer failed')
+                    return json.loads(proc.stdout.read())
+                except subprocess.TimeoutExpired:
+                    if time.monotonic()>deadline or not portal('check',epoch=epoch):
+                        return dict(result='waiting')
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid,signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
 
 
 def dispatch(control=portal, worker=media):

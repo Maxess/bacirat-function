@@ -20,7 +20,14 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
     if (!is_string($epoch)||!preg_match('/^[a-f0-9]{24}$/D',$epoch)) return [];
     $job=$s->get('pion_movies',$epoch);
     if (!$job || $job['expires']<=time() || $job['after']>time()) return [];
+    if ($action==='render') {
+        if ($s->rows('pion_active',1)||!cl_rec_offpeak($s,$cfg,time())) return [];
+        $s->put('movie-progress',$epoch,['label'=>'در حال ساخت فیلم','at'=>time()]);
+        return ['continue'=>true];
+    }
+    if ($action==='check') return ['continue'=>true];
     if ($action==='permit') {
+        $s->put('movie-progress',$epoch,['label'=>'در انتظار تأیید گروه','at'=>time()]);
         $lesson=$s->get('lesson',$job['id']);
         if (!cl_rec_enabled($cfg)||empty(pionLab($job['class'])['movies'])||($lesson['pion_epoch']??null)!==$epoch
             || ($lesson['phase']??'')!=='finished'||$s->rows('pion_active',1)||!cl_rec_offpeak($s,$cfg,time())) return [];
@@ -29,6 +36,7 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
         $target=$job['target'];
         cl_rec_verify_group($target['provider'],$bot,$target['chat']);
         if (cl_rec_destination($s,$job)!==$bot || $s->get('pion_movies',$epoch)!==$job) return [];
+        $s->put('movie-progress',$epoch,['label'=>'در حال ارسال به ربات','at'=>time(),'sending_until'=>time()+600]);
         return ['epoch'=>$epoch,'until'=>min(time()+60,$job['expires']),'provider'=>$target['provider'],
             'chat'=>$target['chat'],'prefix'=>$bot['prefix'],'caption'=>cl_rec_caption($lesson)];
     }
@@ -38,10 +46,15 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
         $s->tx(static function()use($s,$epoch,$input,$receipt){
             $s->put('pion_receipts',$epoch,['status'=>$input['result'],'receipt'=>$receipt,'at'=>time()]);
             $s->delete('pion_movies',$epoch);
+            $s->delete('movie-progress',$epoch);
         });
         return ['saved'=>true];
     }
     return [];
 }
-try {echo json_encode(movieCommand($s,$config,json_decode(stream_get_contents(STDIN,4096),true,8,JSON_THROW_ON_ERROR)),JSON_THROW_ON_ERROR);}
-catch(Throwable $e){exit(1);}
+try {
+    $input=json_decode(stream_get_contents(STDIN,4096),true,8,JSON_THROW_ON_ERROR);
+    $call=static fn()=>movieCommand($s,$config,$input);
+    $result=isset($input['epoch'])?cl_room_lock($s->db,'movie:'.$input['epoch'],$call):$call();
+    echo json_encode($result,JSON_THROW_ON_ERROR);
+} catch(Throwable $e){exit(1);}

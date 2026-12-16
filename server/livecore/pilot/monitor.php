@@ -1,0 +1,119 @@
+<?php
+declare(strict_types=1);
+// Included only after portal authentication; the CLI fixture exercises the same actions.
+const MONITOR_QUEUES=['pion_active'=>'کلاس‌های Pion','active'=>'کلاس‌های موتور قبلی','pion_pending'=>'گزارش حضور در انتظار ثبت','pion_movies'=>'صف تهیه و ارسال فیلم','record-pending'=>'ضبط و فیلم موتور قبلی','portal-outbox'=>'ارسال حضور به مدرسه','host-pending'=>'اعلان‌های کلاس'];
+function monitorRow(ClassroomStore $s,string $bucket,string $key): ?array
+{
+    if (!isset(MONITOR_QUEUES[$bucket]) || $key==='') return null;
+    $row=$s->get($bucket,$key);
+    if ($row===null) return null;
+    if ($bucket==='active') return $s->get('lesson',$row['id'])??($row+['orphan'=>true]);
+    if ($bucket==='record-pending') return $s->get('recording',$key)??($row+['orphan'=>true]);
+    return $row;
+}
+function monitorStamp(string $bucket,string $key,array $row): string
+{
+    // Old lessons receive frequent pulses. Bind the action to their generation instead.
+    if ($bucket==='active') $row=array_intersect_key($row,array_flip(['id','room','created','orphan']));
+    return hash('sha256',serialize([$bucket,$key,$row]));
+}
+function monitorActions(string $bucket,array $row): array
+{
+    return match($bucket){
+        'active'=>!empty($row['orphan'])||($row['phase']??'')==='finished'?['remove'=>'پاک‌سازی نشانگر مانده']:['close'=>'پایان کلاس'],
+        'pion_active'=>['close'=>'پایان کلاس و ثبت گزارش'],
+        'pion_pending'=>['retry'=>'تلاش دوباره برای ثبت','remove'=>'خارج کردن از صف گزارش'],
+        'pion_movies'=>['remove'=>'توقف ساخت و لغو ارسال فیلم'],
+        'record-pending'=>($row['state']??'')==='recording'?['stop'=>'پایان ضبط و کلاس']:['remove'=>'حذف از صف فیلم'],
+        'portal-outbox','host-pending'=>['remove'=>'لغو ارسال از صف'],
+        default=>[]
+    };
+}
+function monitorRun(ClassroomStore $s,array $cfg,array $actor,array $input): string
+{
+    foreach (['bucket','item','stamp','op'] as $field) if(!is_string($input[$field]??null)) throw new RuntimeException();
+    ['bucket'=>$bucket,'item'=>$id,'stamp'=>$stamp,'op'=>$op]=$input;
+    $row=monitorRow($s,$bucket,$id);
+    if (!$row || !isset(monitorActions($bucket,$row)[$op]) || ($input['confirm']??'')!=='yes') throw new RuntimeException();
+    $class=(int)($row['class']??$row['class_id']??$id);
+    $work=static function()use($s,$cfg,$actor,$bucket,$id,$op,$stamp,$class){
+        $r=monitorRow($s,$bucket,$id);
+        if (!$r || !hash_equals(monitorStamp($bucket,$id,$r),$stamp) || !isset(monitorActions($bucket,$r)[$op])) throw new RuntimeException();
+        $now=time();
+        if ($bucket==='pion_active') {
+            if ((string)$class!==$id || pilotControl('retire','bell-'.$id.'-'.$r['epoch'],[],true)===null) throw new RuntimeException();
+            $r['ended']=min($now,$r['end']);
+            pionQueue($s,$r);
+            $r=$s->get('pion_pending',$r['key']);
+            return pionImport($s,$r,'pilotControl')?'کلاس بسته و گزارش ثبت شد.':'کلاس بسته شد؛ گزارش در انتظار ثبت است.';
+        }
+        if ($bucket==='pion_pending' && $op==='retry') {
+            return pionImport($s,$r,'pilotControl')?'گزارش ثبت شد.':'گزارش هنوز قابل ثبت نیست. اطلاعات در صف باقی ماند.';
+        }
+        if ($bucket==='active' && $op==='close') {
+            cl_close_lesson($s,$cfg,$r,$now,static fn($method,$room,$data)=>cl_rpc($cfg,$room,$method,$data));
+            return $s->get('active',$id)?'درخواست پایان ثبت شد؛ بستن ارتباط هنوز کامل نشده است.':'کلاس بسته شد.';
+        }
+        if ($bucket==='record-pending' && empty($r['orphan'])) {
+            if (!empty($r['flight'])) throw new RuntimeException();
+            $c=cl_all_classes($s,$cfg,$s->db,cl_current_year($s->db))[$class]??null;
+            if (!$c) throw new RuntimeException();
+            cl_rec_control($s,$cfg,$c,$actor,['recording'=>$id,'op'=>$op==='stop'?'stop-capture':'drop-film','confirm'=>'yes'],$now);
+            return 'عملیات ضبط انجام شد.';
+        }
+        if ($bucket==='pion_movies' && ($s->get('movie-progress',$id)['sending_until']??0)>$now) return 'ارسال به ربات در جریان است؛ توقف در این مرحله امن نیست.';
+        $s->tx(static function()use($s,$bucket,$id,$actor,$now,$r){
+            $s->put('monitor-removed',bin2hex(random_bytes(16)),['at'=>$now,'by'=>$actor['identity'],'bucket'=>$bucket,'item'=>$id,'row'=>$bucket==='active'?$s->get($bucket,$id):$r]);
+            $s->delete($bucket,$id);
+            if ($bucket==='pion_movies') $s->delete('movie-progress',$id);
+        });
+        return 'از صف خارج شد؛ نسخهٔ داخلی برای بررسی نگه داشته شد. ارسال انجام‌شده قابل بازگرداندن نیست.';
+    };
+    if ($bucket==='record-pending') return cl_class_lock($s,$cfg,$class,static fn()=>cl_room_lock($s->db,$cfg['room_prefix'].':recorder',$work));
+    if ($bucket==='pion_movies') return cl_room_lock($s->db,'movie:'.$id,$work);
+    if ($bucket==='host-pending') return cl_room_lock($s->db,$cfg['room_prefix'].':delivery',$work);
+    if ($bucket==='portal-outbox') return $work();
+    return cl_class_lock($s,$cfg,$class,$work);
+}
+if (empty($admin)||!cl_is_super_admin($db,$actor)) {http_response_code(403);exit;}
+if ($_SERVER['REQUEST_METHOD']==='POST') {
+    if (!is_string($_POST['csrf']??null)||!hash_equals($csrf,$_POST['csrf'])) {http_response_code(403);exit;}
+    try {$_SESSION['monitorNotice']=monitorRun($s,$config,$actor,$_POST);}
+    catch(Throwable $e){$_SESSION['monitorNotice']='عملیات تأیید نشد. وضعیت ممکن است تغییر کرده باشد؛ فهرست تازه را بررسی کنید.';}
+    header('Location: /?monitor=1',true,303);exit;
+}
+$queues=[];$blockers=0;
+foreach(MONITOR_QUEUES as $bucket=>$label){
+    $queues[$bucket]=iterator_to_array($s->scan($bucket));
+    if(in_array($bucket,['active','pion_active','pion_pending','pion_movies'],true))$blockers+=count($queues[$bucket]);
+}
+$timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
+?>
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=514">
+<main class="panel"><header><strong>مانیتور</strong><nav><a href="/?monitor=1">تازه‌سازی</a> · <a href="/">پنل مدیر</a></nav></header>
+<?php if(isset($_SESSION['monitorNotice'])): ?><p role="status"><?=cl_html($_SESSION['monitorNotice'])?></p><?php unset($_SESSION['monitorNotice']);endif ?>
+<h1><?=$blockers?'موانع به‌روزرسانی: '.$blockers:'صف‌های مانع به‌روزرسانی خالی‌اند'?></h1>
+<small>آخرین بررسی: <?=$timeLabel(time())?> تهران · کلاس باز به معنی حضور قطعی کاربر نیست.</small>
+<?php foreach(MONITOR_QUEUES as $bucket=>$label): $rows=$queues[$bucket]; ?>
+<h2><?=cl_html($label)?> · <?=count($rows)?></h2>
+<?php if(!$rows)continue; ?><div class="grid">
+<?php foreach($rows as $key=>$raw): $key=(string)$key;$r=monitorRow($s,$bucket,$key);if(!$r)continue;
+$lesson=isset($r['id'])?$s->get('lesson',$r['id']):null;
+$progress=$bucket==='pion_movies'?$s->get('movie-progress',$key):null;
+$status=match($bucket){
+'pion_active'=>($r['end']<=time()?'زمان پایان گذشته':'باز').(isset($r['movie'])?' · ضبط فعال':''),
+'active'=>!empty($r['orphan'])?'نشانگر بدون جلسه':($r['phase']??'باز'),
+'pion_pending'=>'گزارش ثبت نشده',
+'pion_movies'=>($r['expires']<=time()?'منقضی':($r['after']>time()?'در انتظار زمان مجاز':($progress['label']??'منتظر پردازش'))),
+default=>$r['state']??'در انتظار'}; ?>
+<section class="card"><strong><?=cl_html(($r['class_name']??$lesson['class_name']??('کلاس '.($r['class']??$r['class_id']??$key))).' · '.($r['subject']??$lesson['subject']??''))?></strong>
+<p><?=cl_html($status)?> · <?=cl_html($r['teacher_name']??$lesson['teacher_name']??'')?></p>
+<?php foreach(['start'=>'شروع','end'=>'پایان برنامه','ended'=>'پایان','after'=>'ساخت از','not_before'=>'ساخت از','expires'=>'انقضا'] as $field=>$caption)if(isset($r[$field])): ?><p><?=$caption?>: <bdi><?=$timeLabel($r[$field])?></bdi></p><?php endif ?>
+<?php if(isset($r['target']['title'])): ?><p>گروه: <?=cl_html($r['target']['title'])?></p><?php endif ?>
+<small><?=cl_html($bucket)?> · <?=cl_html($key)?></small>
+<?php foreach(monitorActions($bucket,$r) as $op=>$text): ?>
+<details><summary><?=cl_html($text)?></summary><form method="post" action="/?monitor=1"><?=$token?>
+<?php foreach(['bucket'=>$bucket,'item'=>$key,'op'=>$op,'stamp'=>monitorStamp($bucket,$key,$r)] as $k=>$v): ?><input type="hidden" name="<?=$k?>" value="<?=cl_html($v)?>"><?php endforeach ?>
+<p><?=$op==='remove'?'این کار خودکار ادامه نمی‌یابد. حذف گزارش ثبت‌نشده می‌تواند مانع ثبت حضور و ساخت فیلم شود. فایل‌های دیسک پاک نمی‌شوند.':'عملیات روی همین جلسه اعمال می‌شود.'?></p>
+<button name="confirm" value="yes">تأیید: <?=cl_html($text)?></button></form></details><?php endforeach ?></section><?php endforeach ?></div><?php endforeach ?>
+<h2>آخرین نتایج فیلم</h2><?php foreach($s->rows('pion_receipts',1000) as $epoch=>$result): ?><p><?=$timeLabel($result['at'])?> · <?=cl_html($result['status'])?> · <?=cl_html((string)$epoch)?></p><?php endforeach ?></main></html>
