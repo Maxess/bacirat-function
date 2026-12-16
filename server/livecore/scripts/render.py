@@ -24,7 +24,56 @@ def video_seconds(path):
         return last*num/den + 0.1
 
 
-def render(directory, output):
+def classroom(sources, labels, tmp):
+    # Reserve non-overlapping rectangles for every source, including reconnects.
+    boxes = {}
+    layers = ['drawbox=x=26:y=69:w=1548:h=2:c=0x33465e:t=fill']
+    labels = [str(v or '')[:32] for v in (list(labels or [])+['']*3)[:3]]
+    school, subject, teacher = labels
+    font = Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
+    def text(value, right, y, size, color='e1edff'):
+        if not font.exists() or not value:
+            return
+        # Never interpolate school-provided text into the filter expression.
+        path = Path(tmp)/f'label{len(layers)}.txt'
+        path.write_text(' '.join(value.split()),encoding='utf-8')
+        layers.append(f'drawtext=fontfile={font}:textfile={path}:expansion=none:fontsize={size}:fontcolor=0x{color}:x={right}-tw:y={y}')
+    def rect(x,y,w,h,color):
+        layers.append(f'drawbox=x={x}:y={y}:w={w}:h={h}:c=0x{color}:t=fill')
+    def panel(x,y,w,h):
+        rect(x,y,w,h,'30425c')
+        rect(x+2,y+2,w-4,h-4,'16243a')
+    title='  •  '.join(v for v in (school,'کلاس مجازی',subject) if v)
+    text(title,1510,22,min(26,1450//len(title)))
+    rect(1532,16,42,40,'185058')
+    rect(1542,28,22,14,'5eddd2')
+    rect(26,16,310,40,'1d334d')
+    text('طراحی و توسعه : سید مهدی بیات',319,26,18,'b5d6ea')
+    main=[k for k in (4,64) if k in sources]
+    h=568 if main and 2 in sources else 792
+    for index,k in enumerate(main):
+        w=766 if len(main)==2 else 1548
+        x=26+index*782
+        panel(x,86,w,h)
+        rect(x+16,132,w-32,2,'2a3b54')
+        rect(x+w-30,105,10,10,'53d5cd')
+        text('تختهٔ کلاس' if k==64 else 'صفحهٔ مشترک',x+w-44,99,21)
+        boxes[k]=(x+14,144,w-28,h-72)
+    if 2 in sources:
+        y=670 if main else 86
+        panel(26,y,1548,878-y)
+        rect(1380,y+16,2,846-y,'30425c')
+        rect(1544,y+30,10,10,'b3aaff')
+        text('وب‌کم‌ها',1530,y+22,21)
+        text('نمای کلاس',1546,y+68,17,'a8bfd9')
+        text(teacher[:14],1546,y+116,17)
+        boxes[2]=(542,y+14,320,180) if main else (40,100,1326,764)
+    for x,y,w,h in boxes.values():
+        rect(x,y,w,h,'091426')
+    return boxes,layers
+
+
+def render(directory, output, labels=None):
     if output.exists() or list(directory.glob('*.part')):
         raise ValueError('Capture incomplete or target already exists')
     segments = []
@@ -64,18 +113,18 @@ def render(directory, output):
             command += args
             i = len(video)
             duration=max(duration,delay/1000+video_seconds(filename))
-            width,height=(960,540) if source in (4,64) else (240,136)
-            filters.append(f'[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1,setpts=PTS-STARTPTS+{delay}/1000/TB[v{i}]')
-            video.append((source,i))
+            video.append((source,i,delay))
     if audio:
         mix.append(''.join(audio)+f'amix=inputs={len(audio)}:duration=longest:dropout_transition=0,volume={len(audio)},alimiter=limit=0.95,apad=whole_len={int(duration*48000)},asetpts=N/SR/TB[a]')
     else:
         mix.append(f'anullsrc=r=48000:cl=stereo,atrim=duration={duration}[a]')
-    filters.append(f'color=c=0x152032:s=960x540:r=15:d={duration}[base0]')
-    for j,(source,i) in enumerate(sorted(video,key=lambda pair:(-pair[0],pair[1]))):
-        pos='(W-w)/2:(H-h)/2' if source in (4,64) else 'W-w-12:H-h-12'
-        filters.append(f'[base{j}][v{i}]overlay={pos}:eof_action=pass:repeatlast=0[base{j+1}]')
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        boxes,layers=classroom({v[0] for v in video},labels,tmp)
+        filters.append(f'color=c=0x101c30:s=1600x900:r=15:d={duration},'+','.join(layers)+'[base0]')
+        for j,(source,i,delay) in enumerate(video):
+            x,y,w,h=boxes[source]
+            filters.append(f'[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,setsar=1,setpts=PTS-STARTPTS+{delay}/1000/TB[v{i}]')
+            filters.append(f'[base{j}][v{i}]overlay={x}+({w}-w)/2:{y}+({h}-h)/2:eof_action=pass:repeatlast=0[base{j+1}]')
         result=Path(tmp)/'film.mp4'
         # A VP8 size change can reinitialize a shared filter graph and
         # restart its audio clock. Finish AAC independently, then copy it.

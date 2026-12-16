@@ -35,7 +35,7 @@ def media(epoch, permit=None):
     # Only this private render group is stopped. Never interrupt an upload.
     with subprocess.Popen(['/usr/sbin/runuser','-u','baci-live','--',*command],
                           start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        proc.stdin.write(json.dumps({'prepare':True,'retry_id':plan.get('retry_id','')}).encode())
+        proc.stdin.write(json.dumps({'prepare':True,'labels':plan.get('labels',[]),'retry_id':plan.get('retry_id','')}).encode())
         proc.stdin.close()
         deadline=time.monotonic()+10800
         try:
@@ -93,6 +93,7 @@ def process(epoch, permit=None):
     from delivery import render, send_video, PART_LIMIT
     retry = (permit or {}).get('retry_id','')
     if retry and not re.fullmatch('[0-9a-f]{24}',retry): raise ValueError('Invalid retry ID')
+    labels=(permit or {}).get('labels')
     if permit and permit.get('prepare'): permit=None
     job = WORK/epoch
     if retry and not job.exists():return dict(result='missing')
@@ -119,7 +120,10 @@ def process(epoch, permit=None):
             if shutil.disk_usage(job).free < 1024**3:
                 return dict(result='failed',reason='disk')
             try:
-                render(job, film)
+                if labels:
+                    render(job, film, labels)
+                else:
+                    render(job, film)
             except (ValueError, subprocess.CalledProcessError) as exc:
                 reason = 'ffmpeg' if isinstance(exc, subprocess.CalledProcessError) else 'capture'
                 print('Movie deferred',epoch,reason,exc.returncode if reason=='ffmpeg' else str(exc),file=sys.stderr)

@@ -23,7 +23,8 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
     if ($action==='render') {
         if ($s->rows('pion_active',1)||!cl_rec_offpeak($s,$cfg,time())) return [];
         $s->put('movie-progress',$epoch,['label'=>'در حال ساخت فیلم','at'=>time()]);
-        return ['continue'=>true,'retry_id'=>$job['retry_id']??''];
+        $lesson=$s->get('lesson',$job['id']);
+        return ['continue'=>true,'labels'=>[cl_school_name($s->db),$lesson['subject']??'',$lesson['teacher_name']??''],'retry_id'=>$job['retry_id']??''];
     }
     if ($action==='check') {
         $s->put('movie-progress',$epoch,['label'=>'در حال ساخت فیلم','at'=>time()]);
