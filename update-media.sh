@@ -22,8 +22,8 @@ room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/d2c5d76018f96a9926a5bfc11183c6a1fe638a72/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "f333888a166e78c56627609f5961fcbe8cc9c37fa4d33725082ff288be441a40  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/9236629463565a258af7b599abd7149a90eea3d6/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "837caba30db02e53a48ea322e1fc60f868019758d6a0bfb766157aa4f3653306  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -46,7 +46,7 @@ if [[ ${1:-} == --monitor ]];then
   targets=(server/portal/monitor.php server/portal/dashboard.php)
   if [[ -f $state/movies ]];then
     systemctl is-active --quiet baci-movies.service && fail 'Movie worker busy; retry after it finishes'
-    targets+=(server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
+    targets+=(server/livecore/scripts/render.py server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
   fi
   if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
     sed 's/ui=class3/ui=class4/' "$room/index.php" >"$work/monitor/index.php"
@@ -95,6 +95,7 @@ cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
 sed -i 's/ui=class3/ui=class4/' "$work/overlay/$room/index.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
 cp "$work/monitor/movie_queue.py" "$work/overlay/server/livecore/scripts/movie_queue.py"
+cp "$work/monitor/render.py" "$work/overlay/server/livecore/scripts/render.py"
 for f in "${files[@]}";do [[ -f $work/overlay/$f ]]; if [[ $f == *.php ]];then php -l "$work/overlay/$f";fi;done
 if ((movies));then
   echo 'ضبط انتخابی هر زنگ پس از تأخیر واقعاً به گروه مرتبط ارسال می‌شود. فقط از گروه آزمایشی مجاز استفاده کنید.'
