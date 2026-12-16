@@ -148,7 +148,7 @@ async function toggle(source,id,bit){
     }catch{if(local.get(source)===entry){stop(source);info('دسترسی به دستگاه فراهم نشد.');}}
 }
 function roster(){
-    if(!staff)recBadge.hidden=![...room.people.values()].some(m=>m.Staff&&(m.Sources&64));
+    if(!staff)recordingState([...room.people.values()].some(m=>m.Staff&&(m.Sources&64)));
     rights=room.people.get(identity)?.Rights||0;
     el('board-scroll').dataset.ink=rights&8?'yes':'no';penBox.hidden=!(rights&8);
     if(!(rights&8)&&points.length){points=[];paint();}
@@ -493,7 +493,7 @@ function event({Snapshot:s,Event:e,error}){
         showMinutes();
     }
     if([1,2,3].includes(e.Kind))roster();
-    if(e.Kind===12&&e.Member.Staff&&!staff)recBadge.hidden=!(e.Member.Sources&64);
+    if(e.Kind===12&&e.Member.Staff&&!staff)recordingState(e.Member.Sources&64);
     if(e.Kind===1||e.Kind===4)boardNotice(e);
     if(e.Kind===2&&e.Member.Staff)boardState(false);
     if(e.Kind===4){chat(e.Member.User,e.Text);if(e.Member.User===identity&&el('chat-text').value===e.Text)el('chat-text').value='';}
@@ -520,9 +520,11 @@ function connection(){
     const states=Array.from(room.media?.links.values()||[],x=>x.pc.connectionState);
     const down=!ready||room.ws?.readyState!==1;
     const weak=states.some(x=>x!=='connected');
-    const color=down?'#ef476f':weak?'#f5ad35':'#13bc91';
+    dot.dataset.recording=recordSession?'yes':'no';
+    const color=recordSession?'#ff354d':down?'#94a3b8':weak?'#f5ad35':'#13bc91';
     dot.style.background=color;dot.style.boxShadow=`0 0 0 5px ${color}25`;
     dot.title=down?'ارتباط کلاس برقرار نیست':weak?'رسانه در حال اتصال یا بازیابی':states.length?'کلاس و رسانه متصل‌اند':'کلاس متصل است';
+    if(recordSession)dot.title='ضبط فعال • '+dot.title;
     if(el('status').textContent!==dot.title)el('status').textContent=dot.title;
 }
 const signalTimer=setInterval(connection,1500);
@@ -640,9 +642,8 @@ function connect(first){
     });
 }
 let recordingTicket;
-const recBadge=document.createElement('strong');recBadge.textContent='● ضبط سروری';recBadge.style.color='#ff8795';recBadge.hidden=true;el('status-dot').after(recBadge);
 function recordingState(on){
-    recordSession=!!on;recBadge.hidden=!recordSession;
+    recordSession=!!on;connection();
     if(staff){recordButton.disabled=recordSession||root.dataset.movies!=='yes';recordButton.lastElementChild.textContent=recordSession?'ضبط تا پایان کلاس فعال است':'شروع ضبط کلاس';}
 }
 if(staff&&scheduled&&root.dataset.movies==='yes'){

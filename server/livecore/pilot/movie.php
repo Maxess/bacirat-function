@@ -23,7 +23,7 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
     if ($action==='render') {
         if ($s->rows('pion_active',1)||!cl_rec_offpeak($s,$cfg,time())) return [];
         $s->put('movie-progress',$epoch,['label'=>'در حال ساخت فیلم','at'=>time()]);
-        return ['continue'=>true];
+        return ['continue'=>true,'retry_id'=>$job['retry_id']??''];
     }
     if ($action==='check') return ['continue'=>true];
     if ($action==='permit') {
@@ -37,10 +37,10 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
         cl_rec_verify_group($target['provider'],$bot,$target['chat']);
         if (cl_rec_destination($s,$job)!==$bot || $s->get('pion_movies',$epoch)!==$job) return [];
         $s->put('movie-progress',$epoch,['label'=>'در حال ارسال به ربات','at'=>time(),'sending_until'=>time()+600]);
-        return ['epoch'=>$epoch,'until'=>min(time()+60,$job['expires']),'provider'=>$target['provider'],
+        return ['epoch'=>$epoch,'retry_id'=>$job['retry_id']??'','until'=>min(time()+60,$job['expires']),'provider'=>$target['provider'],
             'chat'=>$target['chat'],'prefix'=>$bot['prefix'],'caption'=>cl_rec_caption($lesson)];
     }
-    if ($action==='result' && in_array($input['result']??'', ['accepted','rejected','uncertain','retry','size'],true)) {
+    if ($action==='result' && in_array($input['result']??'', ['accepted','rejected','uncertain','retry','size','missing'],true)) {
         $receipt=$input['receipt']??'';
         if (!is_string($receipt)||!preg_match('/^[a-zA-Z0-9_-]{0,96}$/D',$receipt)||($input['result']==='accepted'&&$receipt==='')) return [];
         $s->tx(static function()use($s,$epoch,$input,$receipt){

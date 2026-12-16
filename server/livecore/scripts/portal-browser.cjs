@@ -124,7 +124,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
         if(process.env.MOVIE_TEST){
             a.once('dialog',d=>d.accept());
             await a.evaluate(()=>document.querySelector('#record-start').click());
-            await b.waitForFunction(()=>document.querySelector('.room-signal strong:not([hidden])'),{timeout:8000});
+            await b.waitForFunction(()=>document.querySelector('#status-dot[data-recording=yes]'),{timeout:8000});
             await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
         }
         await a.evaluate(()=>document.querySelector('#camera').click());

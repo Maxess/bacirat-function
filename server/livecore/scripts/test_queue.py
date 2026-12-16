@@ -50,6 +50,21 @@ class Queue(unittest.TestCase):
             self.assertEqual(calls,[('Test · 1/2',b'abc'),('Test · 2/2',b'def')])
             self.assertEqual(permits,[epoch,epoch])
 
+    def test_admin_resend(self):
+        epoch='a'*24
+        permit=dict(epoch=epoch,until=4000000000,retry_id='b'*24)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(queue,'WORK',Path(tmp)), patch.object(delivery,'send_video',return_value=('accepted','42')) as send:
+            job=Path(tmp)/epoch
+            job.mkdir(mode=0o700)
+            (job/'film.mp4').write_bytes(b'film')
+            (job/'attempt').touch()
+            (job/'result.json').write_text('{"result":"uncertain"}')
+            self.assertEqual(queue.process(epoch)['result'],'uncertain')
+            self.assertEqual(queue.process(epoch,dict(permit,prepare=True))['result'],'ready')
+            for _ in range(2):self.assertEqual(queue.process(epoch,permit)['receipt'],'42')
+            send.assert_called_once()
+            self.assertTrue((job/'attempt').exists())
+
     def test_denied(self):
         calls=[]
         def control(action,**kw):return ['a'*24] if action=='list' else []

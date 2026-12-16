@@ -29,12 +29,13 @@ def media(epoch, permit=None):
     command = ['/usr/bin/python3', '-I', str(Path(__file__).resolve()), epoch]
     if permit is not None:
         return invoke('baci-live', command, permit)
-    if not portal('render',epoch=epoch):
+    plan=portal('render',epoch=epoch)
+    if not plan:
         return dict(result='waiting')
     # Only this private render group is stopped. Never interrupt an upload.
     with subprocess.Popen(['/usr/sbin/runuser','-u','baci-live','--',*command],
                           start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        proc.stdin.write(b'null')
+        proc.stdin.write(json.dumps({'prepare':True,'retry_id':plan.get('retry_id','')}).encode())
         proc.stdin.close()
         deadline=time.monotonic()+10800
         try:
@@ -66,7 +67,7 @@ def dispatch(control=portal, worker=media):
                 if not permit or permit.get('epoch') != epoch:
                     break
                 status = worker(epoch, permit)
-            if status.get('result') in ('accepted', 'uncertain', 'retry', 'rejected', 'size'):
+            if status.get('result') in ('accepted', 'uncertain', 'retry', 'rejected', 'size', 'missing'):
                 control('result', epoch=epoch, result=status['result'], receipt=status.get('receipt',''))
         except Exception:
             print('Movie deferred; inspect private queue', file=sys.stderr)
@@ -78,18 +79,28 @@ def process(epoch, permit=None):
     import time
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from delivery import render, send_video, PART_LIMIT
+    retry = (permit or {}).get('retry_id','')
+    if retry and not re.fullmatch('[0-9a-f]{24}',retry): raise ValueError('Invalid retry ID')
+    if permit and permit.get('prepare'): permit=None
     job = WORK/epoch
+    if retry and not job.exists():return dict(result='missing')
     if not job.is_dir() or job.is_symlink() or job.stat().st_uid != os.geteuid() or job.stat().st_mode & 0o077:
         raise ValueError('private capture required')
     with (job/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = job/'result.json'
+        # Give a confirmed operator retry its own durable attempt fence. Never
+        # discard original receipts or resend acknowledged multipart segments.
+        prefix = retry+'-' if retry else ''
+        result = job/(prefix+'result.json')
+        attempt = job/(prefix+'attempt')
+        temporary = job/(prefix+'receipt.tmp')
         if result.exists():
             return json.loads(result.read_text())
-        if (job/'attempt').exists():
+        if attempt.exists():
             return dict(result='uncertain')
         film = job/'film.mp4'
         parts = job/'parts'
+        if retry and not film.exists(): return dict(result='missing')
         if not film.exists():
             if permit or shutil.disk_usage(job).free < 1024**3:
                 raise ValueError('storage reserve or missing film')
@@ -122,7 +133,7 @@ def process(epoch, permit=None):
             i += 1
         if len(videos)>1:
             permit=dict(permit,caption=f"{permit['caption']} · {i+1}/{len(videos)}")
-        with (job/'attempt').open('x') as marker:
+        with attempt.open('x') as marker:
             os.fsync(marker.fileno())
         fd = os.open(job, os.O_DIRECTORY)
         try:
@@ -130,12 +141,12 @@ def process(epoch, permit=None):
             outcome, receipt = send_video(permit, videos[i])
             more = outcome=='accepted' and receipt and i+1 < len(videos)
             record = dict(result=outcome, receipt=receipt)
-            with (job/'receipt.tmp').open('x') as f:
+            with temporary.open('x') as f:
                 json.dump(record, f); f.flush(); os.fsync(f.fileno())
-            (job/'receipt.tmp').replace(job/f'sent-{i}' if more else result)
+            temporary.replace(job/f'sent-{i}' if more else result)
             os.fsync(fd)
             if more:
-                (job/'attempt').unlink()
+                attempt.unlink()
                 os.fsync(fd)
                 return dict(result='more')
             return record

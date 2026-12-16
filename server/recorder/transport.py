@@ -5,6 +5,7 @@ import re
 import secrets
 import ssl
 import time
+import sys
 from urllib.parse import urlsplit
 
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z', re.I)
@@ -37,12 +38,12 @@ def post(url, headers, body, *, limit, seconds):
     deadline = time.monotonic() + seconds
     conn = http.client.HTTPSConnection(parts.hostname, context=CONTEXT, timeout=min(6, seconds))
 
-    def bound():
+    def bound(wait=12):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ProtocolError()
         if conn.sock is not None:
-            conn.sock.settimeout(min(12, remaining))
+            conn.sock.settimeout(min(wait, remaining))
 
     try:
         conn.connect()
@@ -54,7 +55,7 @@ def post(url, headers, body, *, limit, seconds):
         for chunk in body:
             bound()
             conn.send(chunk)
-        bound()
+        bound(60)
         res = conn.getresponse()
         raw = bytearray()
         while len(raw) <= limit:
@@ -66,7 +67,8 @@ def post(url, headers, body, *, limit, seconds):
                 return res.status, {k.lower(): v for k, v in res.getheaders()}, bytes(raw)
             raw.extend(data)
         raise ProtocolError()
-    except (OSError, http.client.HTTPException, ValueError):
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        print("Transport failure:",type(exc).__name__,file=sys.stderr)
         raise ProtocolError() from None
     finally:
         conn.close()
@@ -174,6 +176,7 @@ def send_video(permit, path, *, post_json=json_post, upload=multipart):
         else:
             status, _, raw = upload(prefix + 'sendVideo', {'chat_id': chat, 'caption': caption, 'supports_streaming': 'true'}, 'video', path)
     except ProtocolError:
+        print('Film: no confirmed response',provider,file=sys.stderr)
         return 'uncertain', ''
     obj = json_body(raw)
     rubika = provider == 'rubika'
@@ -188,4 +191,5 @@ def send_video(permit, path, *, post_json=json_post, upload=multipart):
         return 'retry', ''
     if denied and (status == 200 or status in (400, 401, 403, 404, 413)):
         return 'rejected', ''
+    print('Film: unverified receipt',provider,'HTTP',status,'json',bool(obj),file=sys.stderr)
     return 'uncertain', ''
