@@ -14,7 +14,44 @@ type captureClock struct {
 	audio     bool
 	samples   int64
 	last      uint32
+	origin    uint32
+	offset    int64
+	driftAt   time.Time
+	drift     int64
 	inFrame   bool
+}
+
+// Follow RTP between server anchors. A delayed burst is not a media gap:
+// require sustained drift before changing the anchor, unless the sender clock
+// has jumped or stopped outright. Use the smallest deviation over the window.
+func (c *captureClock) position(ts uint32, rate int64) int64 {
+	wall := c.at.Sub(c.start).Microseconds() * rate / 1000000
+	pos := int64(ts-c.origin) + c.offset
+	diff := wall - pos
+	switch {
+	case diff > rate/2 || diff < -rate/2:
+		c.origin = ts
+		c.offset = wall
+		c.drift = 0
+		return wall
+	case diff < rate/25 && diff > -rate/25:
+		c.drift = 0
+	case c.drift == 0 || (c.drift < 0) != (diff < 0):
+		c.drift = diff
+		c.driftAt = c.at
+	default:
+		if diff > 0 {
+			c.drift = min(diff, c.drift)
+		} else {
+			c.drift = max(diff, c.drift)
+		}
+		if c.at.Sub(c.driftAt) >= 350*time.Millisecond {
+			pos += c.drift
+			c.offset += c.drift
+			c.drift = 0
+		}
+	}
+	return max(0, pos)
 }
 
 func (c *captureClock) WriteRTP(p *rtp.Packet) error {
@@ -24,11 +61,11 @@ func (c *captureClock) WriteRTP(p *rtp.Packet) error {
 	first := c.start.IsZero()
 	if first {
 		c.start = c.at
+		c.origin = p.Timestamp
 	}
-	elapsed := c.at.Sub(c.start)
 	if !c.audio {
 		if !c.inFrame {
-			stamp := uint32(elapsed.Microseconds() * 90 / 1000)
+			stamp := uint32(c.position(p.Timestamp, 90000))
 			if !first && stamp <= c.last {
 				stamp = c.last + 1
 			}
@@ -40,15 +77,7 @@ func (c *captureClock) WriteRTP(p *rtp.Packet) error {
 	}
 	// Pion Ogg counts encoded samples, ignoring RTP gaps. Replace missing
 	// time with 20 ms Opus silence, not a stretched final video frame.
-	// Use the sender clock for small jitter, server time for stalls/drift.
-	if first {
-		c.last = p.Timestamp
-	}
-	target := elapsed.Microseconds() * 48 / 1000
-	relative := int64(p.Timestamp - c.last)
-	if d := relative - target; d > -4800 && d < 4800 {
-		target = relative
-	}
+	target := c.position(p.Timestamp, 48000)
 	if c.samples-target > 4800 {
 		return nil
 	}

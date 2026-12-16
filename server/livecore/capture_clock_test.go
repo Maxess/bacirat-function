@@ -30,3 +30,23 @@ func TestCaptureTimeline(t *testing.T) {
 		t.Fatal("frame clock")
 	}
 }
+
+func TestCaptureDelayedBurst(t *testing.T) {
+	start := time.Now()
+	var frames testFrames
+	c := captureClock{sink: &frames, audio: true}
+	for i := 0; i < 100; i++ {
+		ms := 20 * i
+		if i >= 20 && i < 35 {
+			ms = 700
+		}
+		c.at = start.Add(time.Duration(ms) * time.Millisecond)
+		err := c.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 0xffffff00 + uint32(i)*960}, Payload: []byte{0xf8, 0xff, 0xfe}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(frames) != 100 || c.samples != 96000 {
+		t.Fatalf("false gap: %d samples", c.samples)
+	}
+}
