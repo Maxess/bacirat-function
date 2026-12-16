@@ -74,6 +74,8 @@ def classroom(sources, labels, tmp):
     rect(1542,28,22,14,'5eddd2')
     rect(26,16,310,40,'1d334d')
     text('طراحی و توسعه : سید مهدی بیات',319,26,18,'b5d6ea')
+    if 128 in sources:
+        return {128:(16,78,1568,810)},layers
     main=[k for k in (4,64) if k in sources]
     h=568 if main and 2 in sources else 792
     for index,k in enumerate(main):
@@ -109,7 +111,7 @@ def _render(directory, output, labels, scratch):
     segments = []
     lengths = {}
     for f in sorted(directory.iterdir()):
-        m = re.fullmatch(r'(\d{13})-(1|2|4|16|64)-\d+\.(ogg|ivf)', f.name)
+        m = re.fullmatch(r'(\d{13})-(1|2|4|16|64|128)-\d+\.(ogg|ivf)', f.name)
         if m and not f.is_symlink() and f.is_file():
             if f.suffix == '.ivf':
                 f, seconds = prepare_video(f, scratch)
@@ -117,6 +119,8 @@ def _render(directory, output, labels, scratch):
                     continue
                 lengths[f] = seconds
             segments.append((int(m[1]), int(m[2]), f))
+    if any(k==128 for _,k,_ in segments):
+        segments=[s for s in segments if s[1] in (1,16,128)]
     if not segments or len(segments)>48:
         raise ValueError('Expected 1–48 closed segments')
     start = min(t for t, _, _ in segments)

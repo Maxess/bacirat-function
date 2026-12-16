@@ -24,12 +24,16 @@ type sink interface {
 	Close() error
 }
 
-func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
-	if c == nil || c.Room != k || l.source == CameraLow {
+func (c *Capture) start(k Key, l *link, composite bool) chan *rtp.Packet {
+	if c == nil || c.Room != k || l.source == CameraLow || (composite && !l.audio() && l.source != ArchiveBoard) {
 		return nil
 	}
 	start := time.Now().UnixMilli()
-	q := make(chan *rtp.Packet, 128)
+	source := l.source
+	if composite && source == ArchiveBoard {
+		source = 128
+	}
+	q := make(chan *rtp.Packet, 256)
 	go func() {
 		defer func() {
 			for range q {
@@ -39,7 +43,7 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 		if l.audio() {
 			ext = "ogg"
 		}
-		f, err := os.CreateTemp(c.Directory, fmt.Sprintf("%d-%d-*.%s.part", start, l.source, ext))
+		f, err := os.CreateTemp(c.Directory, fmt.Sprintf("%d-%d-*.%s.part", start, source, ext))
 		if err != nil {
 			log.Print("capture open failed")
 			return
@@ -58,6 +62,7 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 
 		// Reserve room for the journal/DB. A partial file prevents delivery.
 		nextCheck := time.Now()
+		gate := frameGate{request: l.keyframe}
 		for p := range q {
 			if time.Now().After(nextCheck) {
 				if !captureSpace(c.Directory) {
@@ -67,11 +72,20 @@ func (c *Capture) start(k Key, l *link) chan *rtp.Packet {
 				}
 				nextCheck = time.Now().Add(5 * time.Second)
 			}
-			if w.WriteRTP(p) != nil {
+			if l.audio() {
+				err = w.WriteRTP(p)
+			} else {
+				err = gate.push(p, w)
+			}
+			if err != nil {
 				w.Close()
 				log.Print("capture write failed")
 				return
 			}
+		}
+		if !l.audio() && gate.drain(w, true) != nil {
+			w.Close()
+			return
 		}
 		if w.Close() != nil || os.Rename(f.Name(), strings.TrimSuffix(f.Name(), ".part")) != nil {
 			log.Print("capture finalization failed")

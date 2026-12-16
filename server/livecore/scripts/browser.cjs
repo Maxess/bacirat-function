@@ -55,7 +55,7 @@ async function run(){
     if(process.env.MOVIE_TEST){
         await sleep(500);
         const files=fs.readdirSync(store);
-        if(!files.some(f=>f.includes('-64-')&&f.endsWith('.ivf')))throw Error('missing server board capture: '+files.join(','));
+        if(!files.some(f=>f.includes('-128-')&&f.endsWith('.ivf')))throw Error('missing server board capture: '+files.join(','));
         execFileSync('python3',[path.join(__dirname,'render.py'),store,path.join(dir,'class.mp4')],{timeout:30000});
         console.log('PASS deferred class MP4',files.length,'segments');
     }

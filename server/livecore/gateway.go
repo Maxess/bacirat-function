@@ -166,6 +166,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	Composite           bool
 	View                View
 	Enabled             bool
 	Ink                 uint8

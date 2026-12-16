@@ -157,7 +157,7 @@ export class ClassroomMedia {
         if (!params.encodings?.length) return;
         const audio=['mic','screenAudio'].includes(source);
         const encoding=params.encodings[0];
-        encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:25000,archive:220000,
+        encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:25000,archive:this.weak?380000:900000,
             camera:this.weak?50000:350000,screen:this.weak?70000:500000})[source];
         if (!audio) encoding.maxFramerate=source==='cameraLow'||this.weak?8:15;
         if (source==='cameraLow') encoding.scaleResolutionDownBy=3;
@@ -204,7 +204,7 @@ export class ClassroomMedia {
             const sdp = await new Promise((resolve,reject) => {
                 Object.assign(entry,{resolve,reject});
                 this.socket.send(JSON.stringify({ID,Rights,SDP:pc.localDescription.sdp,
-                    ...(track ? {Op:'publish'} : {Op:'subscribe',User:member.User,SID:member.SID})}));
+                    ...(track ? {Op:'publish',...(this.composite?{Composite:true}:{})} : {Op:'subscribe',User:member.User,SID:member.SID})}));
             });
             await pc.setRemoteDescription({type:'answer',sdp});
             if (track) await this.limit(pc,source);
@@ -262,6 +262,7 @@ export class PionRoom {
                 if (this.media) this.media.rebind(this.ws,cfg,s.People);
                 else {
                     this.media=new ClassroomMedia(this.ws,cfg);
+                    this.media.composite=this.composite===true;
                     this.media.onQuality=()=>{
                         for (const user of this.people.keys()) this.sync(user);
                     };

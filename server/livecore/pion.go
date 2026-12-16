@@ -220,7 +220,7 @@ func (s *Session) offer(c command) (string, error) {
 				return
 			}
 			defer cleanup()
-			q := s.capture.start(s.room.key, l)
+			q := s.capture.start(s.room.key, l, c.Composite)
 			if q != nil {
 				defer close(q)
 			}
