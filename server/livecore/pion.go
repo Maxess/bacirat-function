@@ -12,6 +12,7 @@ import (
 // Links belong to the room actor. Packet readers use only the atomic gate;
 // neither ICE nor RTP blocks the classroom command loop.
 type link struct {
+	recorder        trackRecorder
 	generation      uint64
 	voiceSeq        uint16
 	listen, publish *audioLane
@@ -49,6 +50,7 @@ func (l *link) required() Rights {
 }
 func (l *link) stop() {
 	if l.stopped.CompareAndSwap(false, true) {
+		l.recording(nil)
 		go l.pc.Close()
 	}
 }
@@ -152,7 +154,7 @@ func (s *Session) offer(c command) (string, error) {
 		}
 	}
 	err = s.apply(func(st *state) error {
-		if c.Rights == ArchiveBoard && (!pub || !s.member.Staff || s.capture == nil) {
+		if c.Rights == ArchiveBoard && (!pub || !s.member.Staff || (s.capture == nil && !s.timelineOwner)) {
 			return ErrDenied
 		}
 		if len(s.links) >= 12 || s.links[c.ID] != nil {

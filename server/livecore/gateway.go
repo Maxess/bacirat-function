@@ -37,11 +37,13 @@ func NewGateway(origin, dir string) *Gateway {
 }
 
 type ticket struct {
-	capture *Capture
-	a       Admission
-	expires time.Time
+	timeline bool
+	capture  *Capture
+	a        Admission
+	expires  time.Time
 }
 type Request struct {
+	Timeline                 bool
 	Lesson, Epoch, User, SID string
 	Staff                    bool
 	Deadline                 int64
@@ -88,7 +90,7 @@ func (g *Gateway) issueWithCapture(req Request, capture *Capture) (string, error
 	if _, err := g.core.Open(k, until); err != nil {
 		return "", err
 	}
-	g.pending[key] = ticket{capture, Admission{k, req.User, req.SID, req.Staff, until, req.Name}, now.Add(15 * time.Second)}
+	g.pending[key] = ticket{req.Timeline && capture != nil, capture, Admission{k, req.User, req.SID, req.Staff, until, req.Name}, now.Add(15 * time.Second)}
 	return key, nil
 }
 func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
@@ -102,7 +104,21 @@ func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
 	// A new portal-confirmed ticket can replace a lost socket on the same media SID.
 	s, snap, err := g.core.join(t.a, true)
 	if err == nil {
-		s.capture = t.capture
+		if t.timeline {
+			s.timelineOwner = true
+			err = s.apply(func(st *state) error {
+				if st.movie == nil {
+					st.movie = t.capture
+					for _, p := range st.people {
+						st.recordMember(p)
+					}
+					st.emit(Event{Kind: RecordingStarted, Member: s.member})
+				}
+				return nil
+			})
+		} else {
+			s.capture = t.capture
+		}
 	}
 	return s, snap, err
 }
@@ -194,6 +210,8 @@ func (g *Gateway) execute(s *Session, c command) error {
 		}, c.Text)
 	}
 	switch c.Op {
+	case "record-view":
+		return s.selectRecording(c)
 	case "bundle-video":
 		return s.bundleVideo(c.ID, c.Enabled)
 	case "post":

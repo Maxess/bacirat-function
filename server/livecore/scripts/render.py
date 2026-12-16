@@ -1,4 +1,4 @@
-"""Offline single-presenter lab export. Never run inside the media process."""
+"""Offline timeline and legacy capture export. Never run inside the media process."""
 import argparse
 import contextlib
 import os
@@ -107,7 +107,113 @@ def render(directory, output, labels=None):
         _render(directory, output, labels, Path(scratch))
 
 
+
+def timeline_audio(command, audio, start, duration, scratch):
+    # Reuse a sparse PCM lane whenever two microphone segments don't overlap.
+    # Avoid a long adelay buffer and an open decoder per past speaker.
+    lanes = []
+    for at, _, path, end in sorted(audio):
+        pos = (at-start)*96  # 48 kHz, mono, signed 16-bit
+        lane = next((p for p in lanes if p.stat().st_size <= pos), None)
+        if lane is None:
+            lane = scratch/f'audio-{len(lanes)}.pcm'
+            lane.touch()
+            lanes.append(lane)
+        with lane.open('r+b') as stream:
+            stream.seek(pos)
+            subprocess.run(command+['-threads','1','-i',str(path),'-vn','-t',str((end-at)/1000),
+                           '-ar','48000','-ac','1','-f','s16le','pipe:1'], stdout=stream, check=True)
+    args = command.copy()
+    for lane in lanes:
+        args += ['-f','s16le','-ar','48000','-ac','1','-i',str(lane)]
+    if lanes:
+        mix = f'amix=inputs={len(lanes)}:duration=longest:dropout_transition=0,volume={len(lanes)},alimiter=limit=0.95,apad'
+        args += ['-filter_complex',mix]
+    else:
+        args += ['-f','lavfi','-i','anullsrc=r=48000:cl=mono']
+    track = scratch/'mix.m4a'
+    subprocess.run(args+['-t',str(duration),'-c:a','aac','-b:a','80k',str(track)],check=True)
+    for lane in lanes:
+        lane.unlink()
+    return track
+
+
+def layout(active):
+    # Main row: board, then shares. Camera-only scenes use the entire stage.
+    import math
+    main = [i for kind in (64,4) for i,k in active if k==kind]
+    cams = [i for i,k in active if k==2]
+    def grid(ids, y, height):
+        if not ids:
+            return
+        cols = min(len(ids),math.ceil(math.sqrt(len(ids)*810/height)))
+        rows = math.ceil(len(ids)/cols)
+        w,h = 1568//cols//2*2, height//rows//2*2
+        for j,i in enumerate(ids):
+            yield i,(16+j%cols*w,y+j//cols*h,w-4,h-4)
+    strip = min(360,204+60*((len(cams)-1)//5)) if cams and main else 0
+    yield from grid(main,78,810-strip)
+    yield from grid(cams,888-strip if main else 78,strip if main else 810)
+
+
+def timeline_render(segments, output, labels, scratch):
+    start = min(s[0] for s in segments)
+    duration = (max(s[3] for s in segments)-start)/1000
+    if not 0 < duration <= 10800:
+        raise ValueError('Invalid class timeline')
+    command = [os.getenv('FFMPEG','ffmpeg'),'-nostdin','-v','error','-xerror','-filter_complex_threads','1']
+    audio = [s for s in segments if s[1] in (1,16)]
+    video = sorted(s for s in segments if s[1] not in (1,16))
+    track = timeline_audio(command,audio,start,duration,scratch)
+    _,layers = classroom({128},labels,scratch)
+    filters = [f'color=c=0x101c30:s=1600x900:r=15:d={duration},'+','.join(layers)+'[base0]']
+    # Recompute only at a start/stop boundary. Coalesce identical rectangles.
+    placements = [{} for _ in video]
+    boundaries = sorted({t for a,_,_,b in video for t in (a,b)})
+    for a,b in zip(boundaries,boundaries[1:]):
+        active = [(i,k) for i,(t,k,_,end) in enumerate(video) if t<=a<end]
+        for i,rect in layout(active):
+            spans = placements[i].setdefault(rect,[])
+            if spans and spans[-1][1]==a:
+                spans[-1][1]=b
+            else:
+                spans.append([a,b])
+    layer=0
+    for i,(at,_,path,end) in enumerate(video):
+        command += ['-threads','1','-i',str(path)]
+        places = placements[i]
+        tags = ''.join(f'[p{i}_{j}]' for j in range(len(places)))
+        filters.append(f'[{i}:v]settb=AVTB,setpts=PTS-STARTPTS+{at-start}*1000,split={len(places)}'+tags)
+        for j,((x,y,w,h),spans) in enumerate(places.items()):
+            show = '+'.join(f'gte(t,{(a-start)/1000})*lt(t,{(b-start)/1000})' for a,b in spans)
+            filters.append(f'[p{i}_{j}]scale={w}:{h}:force_original_aspect_ratio=decrease,setsar=1[v{layer}]')
+            filters.append(f"[base{layer}][v{layer}]overlay={x}+({w}-w)/2:{y}+({h}-h)/2:enable='{show}':eof_action=repeat[base{layer+1}]")
+            layer+=1
+    graph=scratch/'scene.txt'
+    graph.write_text(';'.join(filters))
+    result=scratch/'film.mp4'
+    subprocess.run(command+['-i',str(track),'-filter_complex_script',str(graph),'-map',f'[base{layer}]',
+                   '-map',f'{len(video)}:a','-t',str(duration),'-c:a','copy','-c:v','libx264','-threads','1',
+                   '-pix_fmt','yuv420p','-preset','veryfast','-crf','25','-maxrate','700k','-bufsize','1400k',
+                   '-g','75','-movflags','+faststart',str(result)],check=True)
+    os.link(result,output)
+
+
 def _render(directory, output, labels, scratch):
+    timeline=[]
+    for f in sorted(directory.glob('track-*')):
+        match=re.fullmatch(r'track-(\d{13})-(\d{13})-(1|2|4|16|64)-\d+\.(ogg|ivf)',f.name)
+        if not match or f.is_symlink() or not f.is_file():
+            raise ValueError('Invalid timeline file')
+        end,at,kind=map(int,match.groups()[:3])
+        if end<at or (kind in (1,16))!=(f.suffix=='.ogg'):
+            raise ValueError('Invalid timeline segment')
+        if f.suffix=='.ivf':
+            f,_=prepare_video(f,scratch)
+            if f is None:continue
+        timeline.append((at,kind,f,max(at+1,end)))
+    if timeline:
+        return timeline_render(timeline,output,labels,scratch)
     segments = []
     lengths = {}
     for f in sorted(directory.iterdir()):

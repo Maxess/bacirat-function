@@ -101,6 +101,7 @@ func (l *link) receive(t *webrtc.TrackRemote, q chan arrival) {
 			default:
 			}
 		}
+		l.recorder.write(pkt)
 		pkt.Extension = false
 		pkt.ExtensionProfile = 0
 		pkt.Extensions = nil

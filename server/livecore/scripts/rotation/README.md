@@ -46,3 +46,13 @@ bash "$runner/validate.sh" /tmp/results9
 آزمون ضبط ۶۰ ثانیه‌ای علاوه بر وب‌کم و دو میکروفون زنده، ترک ترکیبی خصوصی و صدای اشتراک مدرس را با نشانه‌های هم‌زمان می‌فرستد. صدای دانش‌آموزان ضبط نمی‌شود. هر ۹ کلاس هم‌زمان ضبط و بعد به نوبت رندر می‌شوند. `sync.json` اختلاف تغییر روشنایی و شروع یا قطع صوت را در فیلم نهایی گزارش می‌کند؛ مثبت یعنی تصویر دیرتر است. تفکیک نمونه‌برداری تصویر ۱/۱۵ ثانیه و صوت ۲۰ میلی‌ثانیه است. حد پذیرش ۲۰۰ میلی‌ثانیه برای جفت‌ها و ۲۵۰ میلی‌ثانیه برای اختلاف طول ترک‌هاست. این آزمایش جای آزمون مرورگر و اینترنت واقعی نیست.
 
 مقایسهٔ ۳۰۰ ثانیه‌ای به‌ازای هر موتور با چهار ناشر از پیش متصل، بدون ضبط و بدون تغییر مجوز است. `MARKERS=1` با طول padding مجاز Opus فرستنده را مشخص می‌کند تا بسته‌های مانده از زوج قبلی زمان اولین دریافت زوج جدید را مخدوش نکنند. دو ثانیهٔ اولیه حذف می‌شود. مبدأ زمان، مرز برنامه‌ریزی‌شدهٔ تعویض و مقصد، دریافت RTP نزد شنونده است، نه پخش بلندگو. نتایج این مقایسه را با تغییر مجوز واقعی یکی نگیرید.
+
+## Interactive comparison (classroom/)
+Use the fixture above and build the whole rotation package. Install reportlab and pymupdf. From the private fixture directory run `python3 "$runner/book_load.py"`, then:
+
+```
+ffmpeg -f lavfi -i testsrc2=size=320x180:rate=10:duration=3 -loop 1 -framerate 10 -t 2 -i page000.png -filter_complex '[1:v]scale=320:180,setsar=1[p];[0:v][p]concat=n=2:v=1:a=0' -c:v libvpx -g 10 -b:v 150k mixed.ivf
+CLASSROOM=1 python3 "$runner/run.py" baci gal
+python3 "$runner/classroom_results.py" > results.json
+```
+For the separate one-room recording probe configure Movies as above, then `TIMELINE=1 CLASSROOM=1 ROOMS=1 SECONDS_TEST=12 python3 "$runner/run.py" baci` and render after shutdown. Do not set RECORD or MARKERS in these modes.

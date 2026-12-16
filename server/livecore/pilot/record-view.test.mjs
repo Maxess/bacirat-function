@@ -3,34 +3,32 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-test('rapid source toggles and transient video failure do not stop capture',()=>{
+test('staff choices target individual publishers; only board pixels go to the archive camera',()=>{
     const code=readFileSync(new URL('./portal-room.js',import.meta.url),'utf8');
     const buttons={},timers=new Set(),tiles=new Map();
     let fail=false, frames=0, board=false,track;
-    const canvas={};let broken=false,drawn=[];
+    const canvas={};let drawn=[];
     const context=new Proxy({drawImage(v){
         if(fail){fail=false;throw Error('source ended');}
         if(v===canvas){board=true;drawn.push('board');}
-        if(v.kind){if(broken&&v.kind==='camera')throw Error('stale camera');drawn.push(v.kind);}
+        if(v.kind)throw Error('live media must not be composited');
         if(v.getContext)frames++;
     }},{get:(o,k)=>o[k]||(()=>{})});
     const host={append:b=>buttons[b.dataset.movieView]=b};
     const document={createElement:()=>({dataset:{},style:{},setAttribute(){},getContext:()=>context,
         captureStream:()=>({getVideoTracks:()=>[track={stop(){}}]})}),
         querySelector:()=>host,querySelectorAll:()=>Object.values(buttons),addEventListener(){},removeEventListener(){}};
-    const env={document,tiles,canvas,staff:true,identity:'teacher',root:{dataset:{movies:'yes'}},bar:host,
+    const choices=[],people=new Map([['teacher',{SID:'T',Sources:64}],['student-1',{SID:'A',Sources:6}],['student-2',{SID:'B',Sources:6}]]);
+    const env={send:c=>choices.push(c),displayName:u=>u,document,tiles,canvas,staff:true,identity:'teacher',root:{dataset:{movies:'yes'}},bar:host,
         el:()=>null,info(){},view:{Zoom:100,X:500,Y:500},deck:null,rendered:false,
-        setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},room:{media:{maintain:()=>()=>{}}}};
+        setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},room:{people,media:{maintain:()=>()=>{}}}};
     vm.runInNewContext(code.slice(code.indexOf('let archiveStop,'),code.indexOf('const menu=el'))+
-        `viewButton('camera',bar);recordSession=true;archiveBoard();`,env);
+        `viewButton('camera',bar,'student-1');viewButton('screen',bar,'student-2');recordSession=true;archiveBoard();`,env);
     for(const kind of ['camera','screen'])tiles.set(JSON.stringify(['teacher',kind]),{querySelector:()=>({kind,readyState:3,videoWidth:640,videoHeight:480,srcObject:{active:true,getVideoTracks:()=>[{}]}})});
-    function toggle(key,expected){
-        drawn=[];buttons[key].onclick({stopPropagation(){}});assert.deepEqual(drawn,expected);
-    }
-    for(let i=0;i<20;i++){
-        toggle('screen',['board','camera']);toggle('board',['camera']);
-        broken=true;toggle('board',['board']);toggle('screen',['board','screen']);broken=false;
-    }
+    buttons.camera.onclick({stopPropagation(){}});buttons.screen.onclick({stopPropagation(){}});
+    assert.deepEqual(choices.map(c=>[c.User,c.SID,c.Rights,c.Enabled]),[['student-1','A',2,false],['student-2','B',4,false]]);
+    people.get('student-1').Excluded=2;buttons.camera.updateView();buttons.camera.onclick({stopPropagation(){}});
+    assert.equal(choices.at(-1).Enabled,true);
     for(let i=0;i<100;i++) for(const key of ['board','camera','screen'])buttons[key].onclick({stopPropagation(){}});
     assert.equal(timers.size,1);
     const n=frames;fail=true;[...timers][0]();assert.equal(frames,n);

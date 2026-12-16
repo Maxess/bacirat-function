@@ -1,0 +1,111 @@
+package livecore
+
+import (
+	"sync"
+	"time"
+
+	"github.com/pion/rtp"
+)
+
+// The room actor changes selection. A publisher never waits on disk or FFmpeg.
+// Close the segment at each exclusion, even when the publisher goes silent.
+type trackRecorder struct {
+	mu    sync.Mutex
+	queue chan arrival
+	end   *int64
+}
+
+func (l *link) recording(c *Capture) {
+	r := &l.recorder
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c == nil {
+		if r.queue != nil {
+			*r.end = time.Now().UnixMilli()
+			close(r.queue)
+			r.queue = nil
+		}
+	} else if r.queue == nil && !l.stopped.Load() {
+		r.end = new(int64)
+		r.queue = c.segment(c.Room, l, false, r.end)
+		if !l.audio() {
+			go l.keyframe()
+		}
+	}
+}
+func (r *trackRecorder) write(p *rtp.Packet) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.queue != nil {
+		select {
+		case r.queue <- arrival{p.Clone(), time.Now()}:
+		default:
+		}
+	}
+}
+
+func (st *state) recordMember(p *Session) {
+	for _, l := range p.links {
+		if l.upstream != nil || l.listen != nil || l.source == CameraLow {
+			continue
+		}
+		if l.connected && p.member.Excluded&l.source == 0 {
+			l.recording(st.movie)
+		} else {
+			l.recording(nil)
+		}
+	}
+}
+func (st *state) otherView(user string, source Rights) bool {
+	for _, p := range st.people {
+		visible := p.member.Sources & (ArchiveBoard | Camera | Screen) &^ p.member.Excluded
+		if p.member.User == user {
+			visible &^= source
+		}
+		if visible != 0 {
+			return true
+		}
+	}
+	return false
+}
+func (st *state) restoreBoard() {
+	if st.movie == nil || len(st.exclusions) == 0 || st.otherView("", 0) {
+		return
+	}
+	for _, p := range st.people {
+		if p.member.Excluded&ArchiveBoard != 0 {
+			p.member.Excluded &^= ArchiveBoard
+			st.exclusions[p.member.User] = p.member.Excluded
+			st.recordMember(p)
+			st.emit(Event{Kind: SourcesChanged, Member: p.member})
+		}
+	}
+}
+func (s *Session) selectRecording(c command) error {
+	return s.apply(func(st *state) error {
+		p := st.people[c.User]
+		if !movieRoom.MatchString(st.r.key.Lesson) || !s.member.Staff || p == nil || p.member.SID != c.SID || (c.Rights != Camera && c.Rights != Screen && c.Rights != ArchiveBoard) {
+			return ErrDenied
+		}
+		if c.Rights == ArchiveBoard && (p != s || p.member.Sources&ArchiveBoard == 0) {
+			return ErrDenied
+		}
+		if !c.Enabled && !st.otherView(c.User, c.Rights) && (c.Rights == ArchiveBoard || p.member.Sources&c.Rights != 0 && st.movie != nil) {
+			return ErrDenied
+		}
+		if st.exclusions == nil {
+			st.exclusions = make(map[string]Rights)
+		}
+		if c.Enabled {
+			p.member.Excluded &^= c.Rights
+		} else {
+			p.member.Excluded |= c.Rights
+		}
+		st.exclusions[c.User] = p.member.Excluded
+		if st.movie != nil {
+			st.recordMember(p)
+		}
+		st.emit(Event{Kind: SourcesChanged, Member: p.member})
+		return nil
+	})
+}

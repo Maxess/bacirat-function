@@ -225,6 +225,13 @@ if __name__ == '__main__':
     if len(sys.argv)==1 and os.geteuid()==0:
         dispatch()
     elif len(sys.argv)==2 and os.geteuid()!=0 and re.fullmatch('[a-f0-9]{24}',sys.argv[1]):
-        print(json.dumps(process(sys.argv[1],json.load(sys.stdin))))
+        request=json.load(sys.stdin)
+        if request.get('prepare'):
+            # Allow TemporaryDirectory to release partial PCM and video if a
+            # new lesson starts during the off-peak rendering window.
+            def interrupted(signum, frame):
+                raise SystemExit(1)
+            signal.signal(signal.SIGTERM,interrupted)
+        print(json.dumps(process(sys.argv[1],request)))
     else:
         sys.exit(2)

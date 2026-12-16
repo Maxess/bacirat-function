@@ -25,6 +25,9 @@ type sink interface {
 }
 
 func (c *Capture) start(k Key, l *link, composite bool) chan arrival {
+	return c.segment(k, l, composite, nil)
+}
+func (c *Capture) segment(k Key, l *link, composite bool, end *int64) chan arrival {
 	if c == nil || c.Room != k || l.source == CameraLow || (composite && !l.audio() && l.source != ArchiveBoard) {
 		return nil
 	}
@@ -96,6 +99,10 @@ func (c *Capture) start(k Key, l *link, composite bool) chan arrival {
 			return
 		}
 		name := strings.Replace(filepath.Base(f.Name()), fmt.Sprint(start), fmt.Sprint(clock.start.UnixMilli()), 1)
+		if end != nil {
+			// Numeric boundaries only. Never embed a name or SID in file paths.
+			name = fmt.Sprintf("track-%d-%s", *end, name)
+		}
 		if w.Close() != nil || os.Rename(f.Name(), filepath.Join(c.Directory, strings.TrimSuffix(name, ".part"))) != nil {
 			log.Print("capture finalization failed")
 		}

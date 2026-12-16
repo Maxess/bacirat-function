@@ -74,7 +74,7 @@ if ($actor['role']==='teacher' && !cl_assigned($actor,$slot['teacher'])) continu
 <label class="remember"><input type="checkbox" name="repeatBells" <?=!empty($config['repeat_bells'])?'checked':''?>> امکان برگزاری مجدد زنگ‌های پایان‌یافتهٔ امروز با گزارش حضور مستقل</label>
 <label>فاصلهٔ پایان کلاس تا شروع خودکار ساخت فیلم برای همهٔ کلاس‌ها (دقیقه)
 <input name="recordingDelay" type="text" inputmode="numeric" maxlength="3" pattern="[0-9۰-۹٠-٩]{1,3}" required value="<?=cl_rec_delay($config)?>"></label>
-<small>۱ تا ۷۲۰ دقیقه؛ پیش‌فرض ۱۸۰. برای کلاس‌هایی که از این پس بسته می‌شوند. ساخت دستی این تأخیر را ندارد.</small>
+<small>۱ تا ۷۲۰ دقیقه؛ پیش‌فرض ۱۸۰. برای کلاس‌هایی که از این پس بسته می‌شوند. تا پایان تأخیر و خالی شدن کلاس‌های فعال، پردازش فیلم شروع نمی‌شود.</small>
 <label>حداکثر افراد هر اتاق<input name="capacity" type="number" required min="4" max="220" value="<?=(int)($config['max_participants']??4)?>"></label>
 <?php if (function_exists('pionNoticeBatch')): ?>
 <fieldset><legend>اعلان پایان کلاس از طریق ربات مدرسه</legend>

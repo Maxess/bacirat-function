@@ -132,10 +132,12 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});
         if(process.env.MOVIE_TEST){
             assert.equal(await b.$('[data-movie-view]'),null);
-            for(const key of ['camera','board','screen']){
+            for(const key of ['camera','board']){
                 const selector=`[data-movie-view=${key}]`;
-                assert.equal(await a.$eval(selector,n=>{n.click();return n.getAttribute('aria-pressed')}),'false');
-                await a.$eval(selector,n=>n.click());
+                for(const state of ['false','true']){
+                    await a.$eval(selector,n=>n.click());
+                    await a.waitForFunction((selector,state)=>document.querySelector(selector)?.getAttribute('aria-pressed')===state,{},selector,state);
+                }
             }
         }
         await b.evaluate(()=>document.querySelector('#audio-only').click());

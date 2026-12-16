@@ -1,7 +1,7 @@
 // Real Chromium WebRTC endpoints. No portal credentials or real capture devices.
 const fs=require('node:fs'), os=require('node:os'), path=require('node:path');
 const {spawn,execFileSync}=require('node:child_process'), http=require('node:http'),https=require('node:https');
-const puppeteer=require('puppeteer-core'), chromium=require('@sparticuz/chromium');
+const puppeteer=require('puppeteer-core'), chromiumModule=require('@sparticuz/chromium'),chromium=chromiumModule.default||chromiumModule;
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pion-browser-')),socketPath=path.join(dir,'control');
 const sleep=require('node:timers/promises').setTimeout;
 const movieEpoch='a'.repeat(24);
@@ -10,7 +10,7 @@ const Deadline=Math.floor(Date.now()/1000)+180+Number(process.argv[4]||30);
 function ticket(User,action='ticket',Lesson=process.env.PORTAL_FIXTURE?'pion:bell-browser':'pion:browser'){return new Promise((resolve,reject)=>{
  if(process.env.MOVIE_TEST){Lesson='pion:bell-1-'+movieEpoch;if(!process.env.PORTAL_FIXTURE&&action==='ticket'&&User==='teacher')action='record-ticket';}
  const req=http.request({socketPath,path:'/'+action,method:'POST'},res=>{let text='';res.on('data',b=>text+=b);res.on('end',()=>{if(res.statusCode===204)return resolve({closed:true});if(res.statusCode!==200)return reject(Error('control '+res.statusCode));resolve(JSON.parse(text))})});
- req.on('error',reject);req.end(JSON.stringify({Lesson,Epoch:process.env.MOVIE_TEST?movieEpoch:'test',User,Name:User==='teacher'?'مدرس':'مینا امینی',SID:'PA_'+User,Staff:User==='teacher',Deadline}));
+ req.on('error',reject);req.end(JSON.stringify({Lesson,Timeline:!!process.env.PORTAL_FIXTURE,Epoch:process.env.MOVIE_TEST?movieEpoch:'test',User,Name:User==='teacher'?'مدرس':'مینا امینی',SID:'PA_'+User,Staff:User==='teacher',Deadline}));
 })}
 let browser,service,server,turn;
 const drivers=[];
@@ -55,7 +55,7 @@ async function run(){
     if(process.env.MOVIE_TEST){
         await sleep(500);
         const files=fs.readdirSync(store);
-        if(!files.some(f=>f.includes('-128-')&&f.endsWith('.ivf')))throw Error('missing server board capture: '+files.join(','));
+        if(!files.some(f=>f.includes('-64-')&&f.endsWith('.ivf')))throw Error('missing server board capture: '+files.join(','));
         execFileSync('python3',[path.join(__dirname,'render.py'),store,path.join(dir,'class.mp4')],{timeout:30000});
         console.log('PASS deferred class MP4',files.length,'segments');
     }

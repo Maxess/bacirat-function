@@ -23,6 +23,12 @@ import (
 type M = map[string]any
 
 var gal bool
+var timeline = os.Getenv("TIMELINE") == "1"
+var classroom = os.Getenv("CLASSROOM") == "1"
+var strokes, pages atomic.Int64
+
+func camera(i int) bool { return i == 0 || classroom && i == 7 }
+
 var recoveredAudio, recoveredVideo atomic.Int64
 var con, errN, video, audio, total, gaps, duplicate, disco atomic.Int64
 var api = w.NewAPI()
@@ -142,6 +148,7 @@ func local(p *w.PeerConnection, s w.SessionDescription) string {
 	return p.LocalDescription().SDP
 }
 func (c *client) read() {
+	pending := map[string][]w.ICECandidateInit{}
 	for {
 		var m struct {
 			Type, ID, SDP, Error string
@@ -160,6 +167,12 @@ func (c *client) read() {
 			}
 			disco.Add(1)
 			return
+		}
+		if classroom && m.Event.Kind == 5 {
+			strokes.Add(1)
+		}
+		if classroom && m.Event.Kind == 11 {
+			pages.Add(1)
 		}
 		if m.Event.Kind == 3 && m.Event.Member.User == c.id {
 			on := m.Event.Member.Rights&1 != 0
@@ -186,6 +199,10 @@ func (c *client) read() {
 		c.mu.Lock()
 		p := c.pcs[m.ID]
 		c.mu.Unlock()
+		if m.Type == "ice" && (p == nil || p.RemoteDescription() == nil) {
+			pending[m.ID] = append(pending[m.ID], m.Candidate)
+			continue
+		}
 		if m.Type == "offer" {
 			if p == nil {
 				p = c.peer(m.ID)
@@ -199,10 +216,19 @@ func (c *client) read() {
 		} else if p != nil && m.SDP != "" {
 			must(p.SetRemoteDescription(w.SessionDescription{Type: w.SDPTypeAnswer, SDP: m.SDP}))
 		}
+		if p != nil && p.RemoteDescription() != nil {
+			for _, ice := range pending[m.ID] {
+				must(p.AddICECandidate(ice))
+			}
+			delete(pending, m.ID)
+		}
 	}
 }
 func join(r, i int) *client {
 	c := &client{id: fmt.Sprintf("%032x", 100*r+i+1), room: fmt.Sprint("r", r), pcs: map[string]*w.PeerConnection{}}
+	if classroom && !gal && i > 0 {
+		c.id = fmt.Sprintf("student-%d", 100*r+i)
+	}
 	path := "live/ws"
 	if gal {
 		path = "ws"
@@ -229,14 +255,14 @@ func join(r, i int) *client {
 		route := "ticket"
 		lesson := "pion:" + c.room
 		ep := "one"
-		if recording {
+		if recording || classroom {
 			ep = fmt.Sprintf("%024x", r+1)
 			lesson = fmt.Sprintf("pion:bell-%d-%s", r+1, ep)
-			if i == 0 || !switches && i == 1 {
+			if timeline && i == 0 || recording && (i == 0 || !switches && i == 1) {
 				route = "record-ticket"
 			}
 		}
-		b, _ := json.Marshal(M{"Lesson": lesson, "Epoch": ep, "User": c.id, "SID": "s" + c.id, "Staff": i == 0 || recording && !switches && i == 1, "Deadline": boot.Unix() + 10000})
+		b, _ := json.Marshal(M{"Timeline": timeline && i == 0, "Lesson": lesson, "Epoch": ep, "User": c.id, "SID": "s" + c.id, "Staff": i == 0 || recording && !switches && i == 1, "Deadline": boot.Unix() + 10000})
 		resp, e := hc.Post("http://local/"+route, "application/json", bytes.NewReader(b))
 		must(e)
 		must(json.NewDecoder(resp.Body).Decode(&m))
@@ -267,6 +293,9 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 	} else if len(archive) > 0 {
 		id = "archive"
 		right = 64
+		if timeline && !archive[0] {
+			right = 4
+		}
 	}
 	p := c.peer(id)
 	op := "subscribe"
@@ -310,7 +339,7 @@ func main() {
 	configureLoss()
 	n, _ := strconv.Atoi(os.Args[2])
 	seconds, _ := strconv.Atoi(os.Args[3])
-	if stable && !switches || n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording && !stable || churn) {
+	if timeline && (!classroom || gal) || stable && !switches || n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording && !stable || churn) {
 		panic("invalid test options")
 	}
 	for i := range activePair {
@@ -341,6 +370,19 @@ func main() {
 		}
 	}
 	var scene [][]byte
+	var mixed [][]byte
+	if classroom {
+		file, err := os.Open("mixed.ivf")
+		must(err)
+		defer file.Close()
+		reader, _, err := ivfreader.NewWith(file)
+		must(err)
+		for len(mixed) < 50 {
+			b, _, err := reader.ParseNextFrame()
+			must(err)
+			mixed = append(mixed, b)
+		}
+	}
 	if recording && switches {
 		file, err := os.Open("scene.ivf")
 		must(err)
@@ -354,6 +396,12 @@ func main() {
 		}
 	}
 	pubs := 5
+	if classroom {
+		if stable || churn || switches || recording || markers {
+			panic("incompatible mode")
+		}
+		pubs = 8
+	}
 	if switches || recording {
 		pubs = 3
 	}
@@ -370,13 +418,25 @@ func main() {
 			room = append(room, c)
 			users = append(users, c)
 			if !gal && i > 0 && i < pubs && !(recording && !switches && i == 1) {
-				room[0].send(M{"Op": "grant", "User": c.id, "SID": "s" + c.id, "Rights": 1})
+				rights := 1
+				if camera(i) {
+					rights = 2
+					if timeline {
+						rights |= 4
+					}
+				}
+				room[0].send(M{"Op": "grant", "User": c.id, "SID": "s" + c.id, "Rights": rights})
 			}
 		}
 		rooms = append(rooms, room)
 		time.Sleep(60 * time.Millisecond)
 		for i, c := range room[:pubs] {
-			c.open(c, i == 0)
+			c.open(c, camera(i))
+		}
+		if timeline {
+			room[0].open(room[0], true, true)
+			room[7].open(room[7], true, false)
+			room[7].open(room[7], false, true)
 		}
 		if recording {
 			room[0].open(room[0], true, true)
@@ -387,9 +447,15 @@ func main() {
 		time.Sleep(150 * time.Millisecond)
 		for j := 0; j < 10; j++ {
 			for _, c := range room[1:pubs] {
+				if classroom && c == room[7] {
+					continue
+				}
 				must(c.up.WriteSample(media.Sample{Data: a[j], Duration: 20 * time.Millisecond}))
 			}
 			if j%5 == 0 {
+				if classroom {
+					must(room[7].up.WriteSample(media.Sample{Data: mixed[j/5], Duration: 100 * time.Millisecond}))
+				}
 				must(room[0].up.WriteSample(media.Sample{Data: v[j/5], Duration: 100 * time.Millisecond}))
 			}
 			time.Sleep(20 * time.Millisecond)
@@ -406,7 +472,7 @@ func main() {
 						continue
 					}
 					if s != c {
-						c.open(s, j == 0)
+						c.open(s, camera(j))
 					}
 				}
 				time.Sleep(18 * time.Millisecond)
@@ -419,9 +485,30 @@ func main() {
 	var missed atomic.Int64
 	step := func(i int) {
 		for r, room := range rooms {
+			if classroom && measuring.Load() {
+				time.Sleep(time.Until(epoch.Add(time.Duration(i)*20*time.Millisecond + time.Duration(r)*20*time.Millisecond/time.Duration(len(rooms)))))
+			}
+			if timeline {
+				must(room[7].tone.WriteSample(media.Sample{Data: a[i%len(a)], Duration: 20 * time.Millisecond}))
+				if measuring.Load() && (i == 100 || i == 200 || i == 300 || i == 400) {
+					kind := 2
+					if i >= 300 {
+						kind = 4
+					}
+					room[0].send(M{"Op": "record-view", "User": room[7].id, "SID": "s" + room[7].id, "Rights": kind, "Enabled": i%200 == 0})
+				}
+			}
 			if i%5 == 0 {
 				sample := media.Sample{Data: v[i/5%len(v)], Duration: 100 * time.Millisecond}
 				must(room[0].up.WriteSample(sample))
+				if timeline {
+					must(room[0].archive.WriteSample(sample))
+					must(room[7].archive.WriteSample(sample))
+				}
+				if classroom {
+					sample.Data = mixed[i/5%len(mixed)]
+					must(room[7].up.WriteSample(sample))
+				}
 				if recording {
 					if switches {
 						sample.Data = scene[i/5%40]
@@ -447,7 +534,12 @@ func main() {
 			if recording && !switches {
 				first = 1
 			}
-			for j := first; j < first+2; j++ {
+			count := 2
+			if classroom {
+				count = 3
+				first = 1 + 3*(i/100%2)
+			}
+			for j := first; j < first+count; j++ {
 				data := a[(i+j)%len(a)]
 				if markers {
 					if data[0]&3 != 0 {
@@ -474,8 +566,29 @@ func main() {
 	fmt.Println("READY", len(users), con.Load(), disco.Load(), errN.Load())
 	epoch = time.Now()
 	measuring.Store(true)
+	if classroom && !gal {
+		for _, room := range rooms {
+			room[0].send(M{"Op": "teach", "Enabled": true})
+			for _, c := range room {
+				c.send(M{"Op": "watch", "Enabled": true})
+			}
+		}
+	}
 	for i := 0; i < seconds*50; i++ {
 		time.Sleep(time.Until(epoch.Add(time.Duration(i) * 20 * time.Millisecond)))
+		if classroom && !gal && i%25 == 0 {
+			page := M{"Book": "official", "Number": 1 + i/125%120}
+			points := make([]M, 48)
+			for j := range points {
+				points[j] = M{"X": j * 1100, "Y": (i*13 + j*j*3) % 65000}
+			}
+			for _, room := range rooms {
+				if i%125 == 0 {
+					room[0].send(M{"Op": "page", "Page": page})
+				}
+				room[0].send(M{"Op": "draw", "Points": points, "Ink": i / 25 % 5, "Page": page})
+			}
+		}
 		if switches && i > 0 && i%100 == 0 {
 			if changing.CompareAndSwap(false, true) {
 				next := 4 - pair
@@ -524,7 +637,19 @@ func main() {
 	for i := range hist {
 		hist[i] = int(delays[i].Load())
 	}
-	res, _ := json.Marshal(M{"video": video.Load(), "audio": audio.Load(), "payload": total.Load(), "seqGaps": gaps.Load(), "late": duplicate.Load(), "recoveredAudio": recoveredAudio.Load(), "recoveredVideo": recoveredVideo.Load(), "events": disco.Load(), "errors": errN.Load(), "minV": minV, "minA": minA, "zeroV": zeroV, "zeroA": zeroA, "missed": missed.Load(), "hist": hist, "grants": grants.Load(), "revokes": revokes.Load(), "closed": closed.Load(), "rejoins": rejoins.Load(), "connections": con.Load(), "injectedDrops": drops.Load(), "impaired": impaired.Load()})
+	res, _ := json.Marshal(M{"drawReceipts": strokes.Load(), "pageReceipts": pages.Load(), "video": video.Load(), "audio": audio.Load(), "payload": total.Load(), "seqGaps": gaps.Load(), "late": duplicate.Load(), "recoveredAudio": recoveredAudio.Load(), "recoveredVideo": recoveredVideo.Load(), "events": disco.Load(), "errors": errN.Load(), "minV": minV, "minA": minA, "zeroV": zeroV, "zeroA": zeroA, "missed": missed.Load(), "hist": hist, "grants": grants.Load(), "revokes": revokes.Load(), "closed": closed.Load(), "rejoins": rejoins.Load(), "connections": con.Load(), "injectedDrops": drops.Load(), "impaired": impaired.Load()})
+	if classroom && !gal {
+		for r := range rooms {
+			ep := fmt.Sprintf("%024x", r+1)
+			b, _ := json.Marshal(M{"Lesson": fmt.Sprintf("pion:bell-%d-%s", r+1, ep), "Epoch": ep})
+			resp, e := hc.Post("http://local/retire", "application/json", bytes.NewReader(b))
+			must(e)
+			resp.Body.Close()
+			if resp.StatusCode != 204 {
+				panic(resp.Status)
+			}
+		}
+	}
 	fmt.Println(string(res))
 }
 

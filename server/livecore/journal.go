@@ -95,7 +95,13 @@ func (st *state) load(dir string) error {
 			st.board = nil
 		case Ended:
 			return ErrClosed
-		case Joined, Left, Granted, Restarted, MediaUp, MediaDown, SourcesChanged: // Never restore membership or grants from disk.
+		case SourcesChanged:
+			// Restore exclusions, never the publisher or its credentials.
+			if st.exclusions == nil {
+				st.exclusions = make(map[string]Rights)
+			}
+			st.exclusions[e.Member.User] = e.Member.Excluded & (Camera | Screen | ArchiveBoard)
+		case RecordingStarted, Joined, Left, Granted, Restarted, MediaUp, MediaDown: // Never restore membership or grants from disk.
 		default:
 			return ErrInvalid
 		}

@@ -13,6 +13,9 @@ def stats(pid):
     return [(int(s[13])+int(s[14]))/os.sysconf('SC_CLK_TCK'),int(s[23])*os.sysconf('SC_PAGE_SIZE')/1048576,len(list((p/'fd').iterdir())),int(s[19])]
 for mode in sys.argv[1:]:
     cmd=['/tmp/galene','-http','127.0.0.1:19182','-insecure','-turn','','-udp-range','19183'] if mode=='gal' else ['/tmp/baci','-port','19182','-origin','https://lab.example.test','-socket','/tmp/bench/control.sock','-pion-config','net.json']
+    if mode=='baci' and os.getenv('CLASSROOM')=='1':
+        pathlib.Path('journal').mkdir(mode=0o700)
+        cmd+=['-journal','journal']
     pathlib.Path('control.sock').unlink(missing_ok=True)
     with open(mode+'.log','w') as log,open(mode+'.jsonl','w') as out,open(mode+'.stats','w') as statsfile:
         server=sp.Popen(cmd,stderr=log,stdout=log);load=None;done=threading.Event();ready=threading.Event()
@@ -26,7 +29,11 @@ for mode in sys.argv[1:]:
             t=threading.Thread(target=sample);t.start()
             for line in load.stdout:
                 print(mode,line.strip()[:120],flush=True);print(line.strip(),file=out,flush=True)
-                if line.startswith('READY'):ready.set()
+                if line.startswith('READY'):
+                    ready.set()
+                    if mode=='baci' and os.getenv('CLASSROOM')=='1':
+                        import book_load
+                        book_load.measure()
             if load.wait():raise RuntimeError(mode)
         finally:
             done.set();t.join();server.terminate();server.wait(timeout=10)

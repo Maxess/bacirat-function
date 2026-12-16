@@ -46,6 +46,7 @@ type Admission struct {
 	Name      string
 }
 type Member struct {
+	Excluded  Rights `json:",omitempty"`
 	MicSlot   int    `json:",omitempty"`
 	Name      string `json:",omitempty"`
 	Sources   Rights `json:",omitempty"`
@@ -62,6 +63,7 @@ type Stroke struct {
 }
 type Message struct{ User, Text string }
 type Snapshot struct {
+	Recording  bool                `json:",omitempty"`
 	Presence   map[string]Presence `json:",omitempty"`
 	Supervised bool                `json:",omitempty"`
 	View       View
@@ -96,6 +98,7 @@ const (
 	Teaching
 	Undo
 	ViewChanged
+	RecordingStarted
 )
 
 type Event struct {
@@ -115,16 +118,17 @@ type Event struct {
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
-	watching bool
-	online   bool
-	network  *pionNetwork
-	capture  *Capture
-	links    map[string]*link
-	room     *Room
-	events   chan Event
-	member   Member
-	until    time.Time
-	reason   error
+	watching      bool
+	online        bool
+	network       *pionNetwork
+	timelineOwner bool
+	capture       *Capture
+	links         map[string]*link
+	room          *Room
+	events        chan Event
+	member        Member
+	until         time.Time
+	reason        error
 }
 
 func (s *Session) Events() <-chan Event { return s.events }
@@ -140,6 +144,8 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
+	movie       *Capture
+	exclusions  map[string]Rights
 	lanes       [2]audioLane
 	view        View
 	teaching    bool
@@ -221,6 +227,9 @@ func (r *Room) run(st *state) {
 			op(st)
 		}
 		st.flushMedia()
+		if !st.ended {
+			st.restoreBoard()
+		}
 		if !armed.Equal(st.next) {
 			armed = st.next
 			timer.Reset(time.Until(armed))
@@ -238,6 +247,9 @@ func (r *Room) do(fn func(*state) error) error {
 		} else {
 			err := fn(st)
 			st.flushMedia()
+			if !st.ended {
+				st.restoreBoard()
+			}
 			if st.writeFailed {
 				err = ErrClosed
 			}
@@ -285,6 +297,9 @@ func (st *state) flushMedia() {
 						}
 					}
 				}
+			}
+			if st.movie != nil {
+				st.recordMember(p)
 			}
 			if sources != p.member.Sources || slot != p.member.MicSlot {
 				p.member.MicSlot = slot
@@ -418,7 +433,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 				return ErrClosed
 			}
 		}
-		s = &Session{room: r, events: make(chan Event, 64), member: Member{Name: a.Name, User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
+		s = &Session{room: r, events: make(chan Event, 64), member: Member{Excluded: st.exclusions[a.User], Name: a.Name, User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
 		if a.Staff {
 			s.member.Rights = all
 		}
@@ -430,7 +445,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		if s.until.Before(st.next) {
 			st.next = s.until
 		}
-		snap = Snapshot{View: st.view, Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap = Snapshot{Recording: st.movie != nil, View: st.view, Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		snap.Supervised = st.attendance.staff > 0
 		snap.Presence = map[string]Presence{}
 		for _, p := range st.people {
