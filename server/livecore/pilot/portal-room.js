@@ -99,7 +99,8 @@ const speakerTimer=setInterval(detectSpeech,140),minutesTimer=setInterval(showMi
 function display(m,name,track) {
     if(name==='mic')level(m.User,track);
     const key=JSON.stringify([m.User,name]);
-    tiles.get(key)?.remove();tiles.delete(key);
+    const previous=tiles.get(key);
+    previous?.disposeSize?.();previous?.remove();tiles.delete(key);
     if(track){
         const node=document.createElement(track.kind);
         node.autoplay=true;node.playsInline=true;node.muted=track.kind==='video';
@@ -116,6 +117,20 @@ function display(m,name,track) {
             viewButton(name==='screen'?'screen':'camera',tile,m.User,true);
         }
         tiles.set(key,tile);box.append(tile);
+        if(m.User!==identity&&['camera','cameraLow'].includes(name)&&typeof ResizeObserver==='function'){
+            let timer;
+            const size=new ResizeObserver(()=>{
+                clearTimeout(timer);
+                timer=setTimeout(()=>{
+                    if(tiles.get(key)!==tile||!tile.isConnected)return;
+                    const old=room.small.has(m.User);
+                    const small=thumbnail(tile.clientWidth,old,tile.contains(document.fullscreenElement)&&!!document.fullscreenElement);
+                    if(old!==small)room.view(m.User,!room.hidden.has(m.User),small);
+                },450);
+            });
+            size.observe(tile);
+            tile.disposeSize=()=>{clearTimeout(timer);size.disconnect();};
+        }
         node.play().catch(()=>{if(track.kind==='audio'&&node.isConnected)info('برای شنیدن صدا یک بار صفحه را لمس کنید.');});
     }
     el('camera-strip').hidden=!el('camera-strip').children.length;
@@ -144,7 +159,7 @@ async function toggle(source,id,bit){
             const kind=source==='screen'&&t.kind==='audio'?'screenAudio':source;
             if(kind==='screen'&&'contentHint' in t)t.contentHint='detail';
             entry.stops.push(room.media.maintain(kind,t));
-            if(kind==='camera'&&staff&&!navigator.connection?.saveData&&t.getSettings().width>=360)
+            if(kind==='camera'&&!navigator.connection?.saveData&&t.getSettings().width>=480)
                 entry.stops.push(room.media.maintain('cameraLow',t));
             if(kind!=='screenAudio')t.onended=()=>{if(local.get(source)===entry)stop(source);};
             if(t.kind==='video')display({User:identity},source,t);
@@ -358,17 +373,46 @@ async function pdfRuntime(){
 }
 const chunk=256*1024;
 let textbookPages=0;
+// Per-document only: no persistence or sharing across admissions. PDF.js
+// transfers buffers, so the range assembler copies into a fresh array.
+function bookReader(fetchPart){
+    const pending=new Map(),cache=new Map(),queue=[];
+    let active=0;
+    function pump(){
+        const weak=room.media?.economy||navigator.connection?.saveData;
+        while(active<(weak?1:2)&&queue.length){
+            active++;
+            const {args,key,resolve,reject}=queue.shift();
+            fetchPart(...args).then(part=>{
+                if(args[2]&&part.edition===args[2]&&part.bytes.length<=1048576){
+                    if(cache.size>=4)cache.delete(cache.keys().next().value);
+                    cache.set(key,part);
+                }
+                resolve(part);
+            },reject).finally(()=>{active--;pending.delete(key);pump();});
+        }
+    }
+    return (...args)=>{
+        const key=JSON.stringify(args);
+        if(cache.has(key))return Promise.resolve(cache.get(key));
+        if(!pending.has(key)){
+            pending.set(key,new Promise((resolve,reject)=>queue.push({args,key,resolve,reject})));
+            pump();
+        }
+        return pending.get(key);
+    };
+}
 async function loadPDF(){
     if(!pdfTask)pdfTask=(async()=>{
         const runtime=pdfRuntime();
-        const read=async(offset,length,edition)=>{
-            const response=await fetch(root.dataset.api,{method:'POST',headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
+        const read=bookReader(async(offset,length,edition)=>{
+            const response=await fetch(root.dataset.api,{method:'POST',priority:'low',headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
                 body:JSON.stringify({action:'pion-document',class:Number(root.dataset.class),epoch,offset,length,edition}),signal:AbortSignal.timeout(30000)});
             if(!response.ok||!response.headers.get('content-type')?.startsWith('application/pdf'))throw Error('unavailable');
             const bytes=new Uint8Array(await response.arrayBuffer()),size=Number(response.headers.get('X-Book-Size'));
             if(size&&bytes.length!==Math.min(length,size-offset))throw Error('incomplete');
             return {bytes,size,edition:response.headers.get('X-Book-Edition')};
-        };
+        });
         const [pdf,first]=await Promise.all([runtime,read(0,chunk)]);
         const doc=await openDocument(pdf,first,read,()=>{pdfTask=null;});
         textbookPages=doc.numPages;return doc;
@@ -403,16 +447,25 @@ async function openDocument(pdf,first,read,onFailure){
 const rasterCache=new WeakMap();
 async function pageRaster(doc,n){
     let cache=rasterCache.get(doc);if(!cache){cache=new Map();rasterCache.set(doc,cache);}
-    if(cache.has(n))return cache.get(n);
+    if(cache.has(n)){
+        const hit=cache.get(n);cache.delete(n);cache.set(n,hit);return hit;
+    }
+    if(cache.size>=2)cache.delete(cache.keys().next().value);
+    const task=renderRaster(doc,n);
+    cache.set(n,task);
+    try{return await task;}catch(e){if(cache.get(n)===task)cache.delete(n);throw e;}
+}
+async function renderRaster(doc,n){
     const p=await doc.getPage(n),v=p.getViewport({scale:1});
     const temp=document.createElement('canvas'),scale=Math.min(1280/v.width,800/v.height);
     temp.width=Math.ceil(v.width*scale);temp.height=Math.ceil(v.height*scale);
     try{await p.render({canvasContext:temp.getContext('2d'),viewport:p.getViewport({scale})}).promise;}
     finally{p.cleanup();}
-    if(cache.size>=2)cache.delete(cache.keys().next().value);
-    cache.set(n,temp);return temp;
+    return temp;
 }
+let previousBookPage,bookIdle;
 async function background(){
+    clearTimeout(bookIdle);
     caption(bookSwitch,book==='official'?'بستن کتاب':'کتاب درس');
     arrange();
     const turn=++serial;
@@ -431,6 +484,16 @@ async function background(){
         const pdf=await loadPDF();if(turn!==serial)return;
         const raster=await pageRaster(pdf,page);if(turn!==serial)return;
         fitMedia(raster,raster.width,raster.height);updatePageControl();
+        const step=page-previousBookPage;previousBookPage=page;
+        const next=page+step;
+        if(Math.abs(step)===1&&next>0&&next<=pdf.numPages){
+            bookIdle=setTimeout(()=>{
+                if(turn!==serial||!ready||document.hidden||room.media?.economy||room.media?.sendLevel||
+                    navigator.connection?.saveData||navigator.connection?.effectiveType?.includes('2g')||room.ws?.bufferedAmount>1024)return;
+                // Resolve adjacent page metadata only; never rasterize off-screen.
+                pdf.getPage(next).catch(()=>{});
+            },1800+Math.random()*1800);
+        }
         if(turn===serial){el('board-stage').classList.add('has-document');rendered=true;watch();}
     }catch{if(turn===serial){pdfTask=null;info('دریافت کتاب ممکن نشد. برای تلاش دوباره روی شماره صفحه بزنید.');}}
 }
@@ -603,6 +666,17 @@ function writer(user,p,style=ink){
     tag.style.transform=`translate(${p.X>32767?'-100%':'0'},${p.Y>32767?'-100%':'0'}) scale(${100/view.Zoom}) translate(${p.X>32767?-7:7}px,${p.Y>32767?-7:7}px)`;
     clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(user),950);
 }
+// Drop only transient ink, never the durable stroke or undo history.
+function previewDelay(){
+    const queued=room.ws?.bufferedAmount??Infinity;
+    if(queued>=8192||document.hidden)return Infinity;
+    return queued>=2048||room.media?.sendLevel?240:100;
+}
+function previewPoints(path){
+    const limit=previewDelay()>100?12:32;
+    if(path.length<=limit)return path;
+    return Array.from({length:limit},(_,i)=>path[Math.round(i*(path.length-1)/(limit-1))]);
+}
 let overlay,previewFrame,activePointer,lastPreview=0;
 function refreshPreview(){
     if(previewFrame)return;
@@ -650,11 +724,28 @@ function visibleLines(lines){
     }
     return visible;
 }
+// Never snapshot the presentation canvas while the local pen is moving.
+// Cache only fully replayed pages. Tail identity invalidates undo + redraw
+// of the same length, including after reconnect. At most two 1280x800 canvases.
+const boardFrames=new Map();
 function paint(){
     for(const user of previews.keys())dropPreview(user);
     for(const user of writers.keys())hideWriter(user);
     label.textContent=(isDeck()?'فایل • ':book==='official'?'کتاب • ':'تخته • ')+(book==='official'||isDeck()?page:page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1280,800);
-    for(const line of visibleLines(pages.get(pageKey(book,page))||[]))stroke(line.Points,line.Ink);
+    const key=pageKey(book,page),lines=pages.get(key)||[],tail=lines.at(-1);
+    const cached=boardFrames.get(key);
+    boardFrames.delete(key);
+    if(cached&&cached.tail===tail&&cached.length===lines.length){
+        ctx.drawImage(cached.bitmap,0,0);boardFrames.set(key,cached);return;
+    }
+    for(const line of visibleLines(lines))stroke(line.Points,line.Ink);
+    if(lines.length>=32){
+        if(boardFrames.size>=2)boardFrames.delete(boardFrames.keys().next().value);
+        const bitmap=cached?.bitmap||document.createElement('canvas');
+        bitmap.width=canvas.width;bitmap.height=canvas.height;
+        bitmap.getContext('2d').drawImage(canvas,0,0);
+        boardFrames.set(key,{tail,length:lines.length,bitmap});
+    }
 }
 function draw(e,final=false){
     const r=canvas.getBoundingClientRect(),unit=n=>Math.round(65535*Math.max(0,Math.min(n,1)));
@@ -677,8 +768,8 @@ function draw(e,final=false){
     if(path.length>1)stroke(path,ink);
     writer(identity,points.at(-1));
     const now=performance.now();
-    if(!final&&points.length>1&&now-lastPreview>=100&&room.ws?.bufferedAmount<8192){
-        send({Op:'preview',Points:points,Ink:ink,Page:currentPage()});lastPreview=now;
+    if(!final&&points.length>1&&now-lastPreview>=previewDelay()){
+        send({Op:'preview',Points:previewPoints(points),Ink:ink,Page:currentPage()});lastPreview=now;
     }
 }
 canvas.onpointerdown=e=>{
@@ -696,7 +787,7 @@ canvas.onpointermove=e=>{
         writer(identity,p);
         const now=performance.now();
         // Duplicate coordinates denote a cursor-only preview. No durable event.
-        if(now-lastHover>=125&&room.ws?.bufferedAmount<8192){
+        if(now-lastHover>=Math.max(125,previewDelay())){
             lastHover=now;send({Op:'preview',Points:[p,p],Ink:ink,Page:currentPage()});
         }
         return;
@@ -737,7 +828,7 @@ function event({Snapshot:s,Event:e,error,Preview}){
         supervised=!!s.Supervised;clockAt=performance.now();recordingState(s.Recording||recordSession);archiveBoard();
         lastWatch=undefined;ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
         info(scheduled?'کلاس آزمایشی • گزارش محلی بر اساس اتصال رسانه یا مشاهدهٔ تخته در زمان تدریس':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
-        pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
+        boardFrames.clear();pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
         drag=null;view=s.View?.Zoom?s.View:{Zoom:100,X:500,Y:500};renderView();boardState(s.Teaching);book=s.Page.Book;page=s.Page.Number;pages.set(pageKey(book,page),s.Board||[]);points=[];paint();background();watch();refreshViews();
         el('chat-log').replaceChildren();el('chat-empty').hidden=true;
         for(const m of s.Chat||[])chat(m.User,m.Text);
@@ -774,6 +865,24 @@ function watch(){
 }
 document.addEventListener('visibilitychange',watch);
 const room=new PionRoom(identity,display,event);
+// Never start capture, switch devices or change the recording on a demand
+// message. Only reuse an already shared track, with a bounded renewable lease.
+room.onScreenDemand=()=>{
+    const entry=local.get('screen'),track=entry?.stream?.getVideoTracks()[0];
+    if(!track||track.readyState!=='live'||!room.media?.screenLayers||room.media.sendLevel||
+        navigator.connection?.saveData||!(rights&4))return;
+    if(!entry.releaseLayer){
+        const stop=room.media.maintain('screenLow',track);
+        entry.releaseLayer=()=>{
+            clearTimeout(entry.lease);stop();entry.releaseLayer=null;
+        };
+        if(!entry.layerCleanup){
+            entry.layerCleanup=()=>entry.releaseLayer?.();entry.stops.push(entry.layerCleanup);
+        }
+    }
+    clearTimeout(entry.lease);
+    entry.lease=setTimeout(()=>entry.releaseLayer?.(),35000);
+};
 const dot=el('status-dot');dot.classList.remove('status-dot');
 dot.style.cssText='display:block;width:11px;height:11px;border-radius:50%;margin:7px';
 function connection(){

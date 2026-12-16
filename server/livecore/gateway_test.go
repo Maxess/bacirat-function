@@ -182,3 +182,29 @@ func TestPilotLimitsAndMediaRevocation(t *testing.T) {
 		t.Fatal("retired")
 	}
 }
+
+func TestPrivateHealth(t *testing.T) {
+	g := &Gateway{}
+	defer g.Stop()
+	k := Key{"pion:bell-7-a", "a"}
+	end := time.Now().Add(time.Minute)
+	if _, err := g.core.Open(k, end); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := g.core.Join(Admission{Room: k, User: "student-100", SID: "private", Until: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.execute(s, command{Op: "quality", Loss: 1001}) != ErrInvalid {
+		t.Fatal("bound")
+	}
+	if err = g.execute(s, command{Op: "quality", Loss: 90, RTT: 321}); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	g.Control(w, httptest.NewRequest("POST", "/health", nil))
+	var h map[string]roomHealth
+	if json.Unmarshal(w.Body.Bytes(), &h) != nil || h["a"].Poor != 1 || h["a"].Online != 1 || strings.Contains(w.Body.String(), "student") {
+		t.Fatal(w.Body.String())
+	}
+}

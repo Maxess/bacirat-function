@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+const src=readFileSync(new URL('portal-room.js',import.meta.url),'utf8');
+const room={media:{},ws:{bufferedAmount:0}};
+function run(from,to,expr){return vm.runInNewContext(src.slice(src.indexOf(from),src.indexOf(to))+'\n'+expr,{room,navigator:{},document:{}});}
+test('preview compaction preserves endpoints, never edits original',()=>{
+ const [points,delay]=run('function previewDelay','let overlay,previewFrame','[previewPoints,previewDelay]');
+ const line=Array.from({length:96},(_,i)=>({X:i*480,Y:i**2}));
+ for(const [amount,n] of [[0,32],[3000,12]]){
+    room.ws.bufferedAmount=amount;const result=points(line);assert.equal(result.length,n);
+    assert.equal(result.at(-1),line.at(-1));assert.equal(result[0],line[0]);assert.equal(line.length,96);
+    console.log('preview JSON bytes',JSON.stringify(line).length,JSON.stringify(result).length);
+ }
+ room.ws.bufferedAmount=8192;assert.equal(delay(),Infinity);
+});
+test('authenticated edition cache merges concurrent reads and limits concurrency',async()=>{
+ const reader=run('function bookReader','async function loadPDF','bookReader');
+ for(const economy of [false,true]){
+    room.media.economy=economy;let busy=0,peak=0,calls=0;
+    const read=reader(async(o,n,edition)=>{calls++;peak=Math.max(peak,++busy);await new Promise(setImmediate);busy--;return {edition,bytes:new Uint8Array(n)}});
+    await Promise.all(Array.from({length:100},(_,i)=>read(i%4,100,'a')));
+    assert.equal(peak,economy?1:2);await read(0,100,'a');assert.equal(calls,4);
+    await read(0,100,'b');assert.equal(calls,5);
+ }
+});
+
+test('board frame reuse invalidates a replacement of equal length',()=>{
+ const lines=Array.from({length:40},()=>({Points:[{}]}));
+ const api={pageKey:()=>1,pages:new Map([[1,lines]]),book:'',page:1,previews:new Map(),writers:new Map(),label:{},isDeck:()=>false,
+    ctx:{clearRect(){},drawImage(){}},canvas:{width:1280,height:800},document:{createElement:()=>({getContext:()=>({drawImage(){}})})},
+    visibleLines:v=>v,stroke:()=>calls++};let calls=0;
+ const paint=vm.runInNewContext(src.slice(src.indexOf('const boardFrames='),src.indexOf('function draw(e,'))+'\npaint',api);
+ for(let i=0;i<10;i++)paint();assert.equal(calls,40);
+ lines.pop();lines.push({Points:[{}]});paint();assert.equal(calls,80);
+});
+
+test('admin monitor uses counter deltas and does not interpret room names as markup',async()=>{
+ const php=readFileSync(new URL('monitor.php',import.meta.url),'utf8');
+ const script=php.slice(php.indexOf('(()=>{'),php.indexOf('<?php exit; }'));
+ const status={style:{}},box={replaceChildren(n){this.tree=n;}};
+ const node=()=>({children:[],append(n){this.children.push(n)}});
+ let poll,at=0;
+ const document={getElementById:k=>k==='pulse'?status:box,createDocumentFragment:node,createElement:node};
+ vm.runInNewContext(script,{document,setTimeout:f=>poll=f,AbortSignal,fetch:async()=>({ok:true,json:async()=>({
+    at:++at,cpu:at*500000,rx:at*125000,tx:at*250000,udp:at,connected:true,
+    rooms:[{name:'<test>',Online:33,Samples:3,Poor:1}]
+ })})});
+ await new Promise(setImmediate);await poll();
+ const cards=box.tree.children;
+ assert.ok(status.textContent.includes('UDP'));assert.equal(cards[4].children[0].textContent,'<test>');
+ assert.match(cards[1].children[1].textContent,/۵۰/);assert.match(cards[2].children[1].textContent,/۱ Mbps.*۲ Mbps/);
+});

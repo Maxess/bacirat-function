@@ -25,10 +25,23 @@ def portal(action, **fields):
                   dict(action=action, **fields))
 
 
+def resource_pressure(root=Path('/proc')):
+    # Back off before starting expensive work. Existing systemd CPU quota,
+    # nice and IO weight still apply. Never gate delivery of a completed film.
+    try:
+        available = next(int(line.split()[1]) for line in (root/'meminfo').read_text().splitlines()
+                         if line.startswith('MemAvailable:'))
+        return available < 512 * 1024 or os.getloadavg()[0] > 1.5 * (os.cpu_count() or 1)
+    except (OSError, StopIteration, ValueError):
+        return False
+
+
 def media(epoch, permit=None):
     command = ['/usr/bin/python3', '-I', str(Path(__file__).resolve()), epoch]
     if permit is not None:
         return invoke('baci-live', command, permit)
+    if not (WORK/epoch/'film.mp4').exists() and resource_pressure():
+        return dict(result='failed',reason='pressure')
     plan=portal('render',epoch=epoch)
     if not plan:
         return dict(result='waiting')
@@ -46,6 +59,8 @@ def media(epoch, permit=None):
                         raise RuntimeError('renderer failed')
                     return json.loads(proc.stdout.read())
                 except subprocess.TimeoutExpired:
+                    if shutil.disk_usage(WORK).free < 512*1024**2:
+                        return dict(result='failed',reason='disk')
                     if time.monotonic()>deadline or not portal('check',epoch=epoch):
                         return dict(result='waiting')
         finally:
@@ -162,7 +177,8 @@ def process(epoch, permit=None):
         if not film.exists():
             if permit:
                 raise ValueError('missing film')
-            if shutil.disk_usage(job).free < 1024**3:
+            raw = sum(f.stat().st_size for f in job.iterdir() if f.suffix in ('.ogg', '.ivf') and not f.is_symlink())
+            if shutil.disk_usage(job).free < 1024**3 + 2*raw:
                 return dict(result='failed',reason='disk')
             try:
                 if labels:

@@ -46,7 +46,7 @@ func (r *trackRecorder) write(p *rtp.Packet) {
 
 func (st *state) recordMember(p *Session) {
 	for _, l := range p.links {
-		if l.upstream != nil || l.listen != nil || l.source == CameraLow {
+		if l.upstream != nil || l.listen != nil || l.source == CameraLow || l.source == ScreenLow {
 			continue
 		}
 		if l.connected && p.member.Excluded&l.source == 0 {

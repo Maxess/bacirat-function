@@ -28,7 +28,7 @@ func (c *Capture) start(k Key, l *link, composite bool) chan arrival {
 	return c.segment(k, l, composite, nil)
 }
 func (c *Capture) segment(k Key, l *link, composite bool, end *int64) chan arrival {
-	if c == nil || c.Room != k || l.source == CameraLow || (composite && !l.audio() && l.source != ArchiveBoard) {
+	if c == nil || c.Room != k || l.source == CameraLow || l.source == ScreenLow || (composite && !l.audio() && l.source != ArchiveBoard) {
 		return nil
 	}
 	start := time.Now().UnixMilli()

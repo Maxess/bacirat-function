@@ -121,6 +121,9 @@ type Event struct {
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
+	screenDemand  chan struct{}
+	lastDemand    time.Time // room actor only
+	quality       atomic.Pointer[linkSample]
 	senderBase    atomic.Pointer[senderAnchor]
 	compactBoard  atomic.Bool
 	lastPreview   time.Time
@@ -152,7 +155,7 @@ type Room struct {
 type state struct {
 	movie       *Capture
 	exclusions  map[string]Rights
-	lanes       [2]audioLane
+	lanes       [voiceSlots]audioLane
 	view        View
 	teaching    bool
 	dirty       map[*Session]struct{}
@@ -448,7 +451,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 				return ErrClosed
 			}
 		}
-		s = &Session{room: r, events: make(chan Event, 64), member: Member{Excluded: st.exclusions[a.User], Name: a.Name, User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
+		s = &Session{room: r, screenDemand: make(chan struct{}, 1), events: make(chan Event, 64), member: Member{Excluded: st.exclusions[a.User], Name: a.Name, User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
 		if a.Staff {
 			s.member.Rights = all
 		}

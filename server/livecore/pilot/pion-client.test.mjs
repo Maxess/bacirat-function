@@ -82,3 +82,46 @@ test('screen remains available when joining under pressure and adapts sender res
  await media.limit(pc,'screen');assert.equal(limits.maxBitrate,1500000);
  assert.equal(1920/limits.scaleResolutionDownBy,960);media.close();
 });
+
+import {LinkPressure,thumbnail} from './pion-client.mjs';
+test('receiver quality has separate pressure and recovery windows',()=>{
+ const a=new LinkPressure(),b=new LinkPressure();
+ assert.equal(a.sample(.03,.05,0),0);assert.equal(a.sample(.03,.05,0),1);
+ assert.equal(a.sample(0,.1,.1),2);assert.equal(b.level,0);
+ for(const level of [2,2,2,1,1,1,1,0])assert.equal(a.sample(0,.1,0),level);
+ assert.equal(thumbnail(300,false,false),true);assert.equal(thumbnail(400,true,false),true);
+ assert.equal(thumbnail(400,false,false),false);assert.equal(thumbnail(300,true,true),false);
+});
+test('third stable mic survives layer switches; downlink does not cap publisher',()=>{
+ const room=new PionRoom('me',()=>{}),active=new Set(),media=new ClassroomMedia(new EventTarget());
+ room.media=media;room.stableAudio=true;let mics=0;
+ media.maintain=(name,t,member)=>{if(name==='mic'){assert.equal(member.Slot,3);mics++;}active.add(name);return ()=>active.delete(name)};
+ room.people.set('a',{User:'a',SID:'b',MicSlot:3,Sources:55});media.onQuality=()=>room.sync('a');room.sync('a');
+ for(let i=0;i<100;i++){
+    media.receiveLevel(1);assert.ok(active.has('cameraLow')&&!active.has('camera'));
+    media.receiveLevel(2);assert.ok(active.has('screen')&&active.has('screenAudio'));
+    media.receiveLevel(0);assert.ok(active.has('camera')&&!active.has('cameraLow'));
+ }
+ assert.equal(mics,1);assert.ok(!media.sendLevel);
+});
+
+test('failed screen layer leaves the working high stream intact; cancellation releases both',()=>{
+ const seen=[],links=new Map();const room=new PionRoom('me',(m,k,t)=>seen.push([k,t]));
+ room.media={screenLayers:true,maintain(k,t,m,cb){links.set(k,cb);return ()=>links.delete(k)}};
+ const member={User:'teacher',SID:'v',Sources:4|16|128};room.people.set('teacher',member);room.sync('teacher');
+ links.get('screen')('high');room.media.weak=true;room.sync('teacher');
+ assert.ok(links.has('screenLow')&&links.has('screenAudio')&&links.has('screen'));
+ room.media.weak=false;room.sync('teacher');assert.ok(!links.has('screenLow'));
+ links.get('screen')('restored');assert.deepEqual(seen,[['screen','high'],['screen','restored']]);
+ room.clearReceivers();assert.equal(links.size,0);
+});
+
+test('congested publisher caps both low encoders without altering Opus or archive',async()=>{
+ const media=new ClassroomMedia(new EventTarget());media.uplink(2);
+ let rate;
+ const pc={getSenders:()=>[{getParameters:()=>({encodings:[{}]}),setParameters:p=>{rate=p.encodings[0].maxBitrate}}]};
+ for(const [name,expected] of Object.entries({cameraLow:32000,screenLow:140000,mic:32000,archive:900000})){
+    await media.limit(pc,name);assert.equal(rate,expected);
+ }
+ media.close();
+});

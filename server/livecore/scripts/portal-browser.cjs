@@ -41,6 +41,21 @@ module.exports=async function test(browser,origin,ticket,fixture){
             return reply('text/html; charset=utf-8',`<!doctype html><html dir="rtl" lang="fa"><link rel="stylesheet" href="/classroom.css"><script type="module" src="/pion-room.js"></script><main class="school-main room-main">${read(role+'.html')}</main></html>`);
         });
         if(role==='student')await p.evaluateOnNewDocument(()=>Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:undefined}));
+        if(process.env.CHECK_SCREEN_LAYERS&&role==='student')await p.evaluateOnNewDocument(()=>{
+            const stats=RTCPeerConnection.prototype.getStats;
+            RTCPeerConnection.prototype.getStats=async function(...args){
+                const rows=new Map(await stats.apply(this,args));
+                if(window.forceSlow)rows.set('test',{type:'candidate-pair',nominated:true,currentRoundTripTime:.7});
+                return rows;
+            };
+            window.subscribed=[];
+            const send=WebSocket.prototype.send;
+            WebSocket.prototype.send=function(data){
+                const msg=JSON.parse(data);
+                if(msg.Op==='subscribe')subscribed.push(msg.Rights);
+                return send.call(this,data);
+            };
+        });
         if(process.env.SCREEN_SYNC)await p.evaluateOnNewDocument(()=>{
             window.testPCs=[];
             window.RTCPeerConnection=class extends RTCPeerConnection{constructor(...args){super(...args);testPCs.push(this);}};
@@ -111,6 +126,19 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.evaluate(()=>document.querySelector('#screen-toggle').click());
         await b.waitForFunction(()=>document.querySelector('#screen-panel video')?.videoWidth>0,{timeout:8000});
         assert.equal(await b.$$eval('#screen-panel video',nodes=>nodes.length),1);
+        if(process.env.CHECK_SCREEN_LAYERS){
+            await b.evaluate(()=>{window.high=document.querySelector('#screen-panel video');window.forceSlow=true;});
+            await b.waitForFunction(()=>{
+                const v=document.querySelector('#screen-panel video');
+                return subscribed.includes(128)&&v!==high&&v?.videoWidth>0&&v.videoWidth<=640;
+            },{timeout:32000});
+            await b.evaluate(()=>{window.small=document.querySelector('#screen-panel video');window.forceSlow=false;});
+            await b.waitForFunction(()=>{
+                const v=document.querySelector('#screen-panel video');
+                return subscribed.at(-1)===4&&v!==small&&v?.videoWidth>0;
+            },{timeout:24000});
+            console.log('PASS linked screens with injected RTT: high, low, high',await b.evaluate(()=>subscribed));
+        }
         await a.evaluate(()=>document.querySelector('#screen-toggle').click());
         await b.waitForSelector('#screen-panel[hidden]',{timeout:5000});
         await a.evaluate(async()=>{
@@ -175,6 +203,18 @@ module.exports=async function test(browser,origin,ticket,fixture){
         }
         await a.evaluate(()=>document.querySelector('#camera').click());
         await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});
+        if(process.env.CHECK_LAYERS){
+            await b.evaluate(()=>{window.originalAudio=document.querySelector('#audio-tracks audio').srcObject.getAudioTracks()[0];});
+            for(const width of [240,640,240,640]){
+                await b.addStyleTag({content:`#camera-strip figure{width:${width}px!important;min-width:${width}px!important;max-width:${width}px!important}`});
+                await b.waitForFunction(width=>{
+                    const decoded=document.querySelector('#camera-strip video')?.videoWidth;
+                    return decoded>0&&(width<340?decoded<=320:decoded>320);
+                },{timeout:10000},width);
+                assert.ok(await b.evaluate(()=>originalAudio===document.querySelector('#audio-tracks audio').srcObject.getAudioTracks()[0]));
+                console.log('camera tile / decoded width',width,await b.$eval('#camera-strip video',v=>v.videoWidth));
+            }
+        }
         if(process.env.MOVIE_TEST){
             assert.equal(await b.$('[data-movie-view]'),null);
             assert.ok(await a.$eval('#camera-strip figure',n=>n.querySelector('button').getBoundingClientRect().top>=n.querySelector('video').getBoundingClientRect().bottom));

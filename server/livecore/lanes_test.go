@@ -14,9 +14,11 @@ func TestStableAudioHandover(t *testing.T) {
 	x, y, z := &link{source: Mic}, &link{source: Mic}, &link{source: Mic}
 	st.attachMic(a, x)
 	st.attachMic(b, y)
+	third := &link{source: Mic}
+	st.attachMic(&Session{}, third)
 	st.attachMic(a, z)
-	if x.slot != 1 || y.slot != 2 || z.slot != 0 {
-		t.Fatal("two slots plus legacy overflow expected")
+	if x.slot != 1 || y.slot != 2 || third.slot != 3 || z.slot != 0 {
+		t.Fatal("three slots plus legacy overflow expected")
 	}
 	lane := x.publish
 	tr, _ := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus}, "voice", "lab")

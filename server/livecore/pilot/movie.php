@@ -33,7 +33,8 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
     }
     if ($action==='defer') {
         $label=match($input['reason']??''){
-            'disk'=>'فضای آزاد کمتر از یک گیگابایت',
+            'disk'=>'فضای آزاد برای فایل‌های موقت فیلم کافی نیست',
+            'pressure'=>'بار پردازنده بالا یا حافظهٔ آزاد کم است',
             'capture'=>'ضبط ناقص یا زمان‌بندی نامعتبر رسانه',
             'ffmpeg'=>'خطای FFmpeg هنگام ساخت فیلم',
             'group'=>'خطا در بررسی دسترسی گروه',

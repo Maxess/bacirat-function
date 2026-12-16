@@ -32,6 +32,7 @@ type link struct {
 }
 
 const (
+	ScreenLow    Rights = 128 // optional receiver layer; never recorded
 	ScreenSound  Rights = 16
 	CameraLow    Rights = 32
 	ArchiveBoard Rights = 64 // recording-only; never subscribed or counted as attendance
@@ -40,7 +41,7 @@ const (
 func (l *link) audio() bool { return l.source == Mic || l.source == ScreenSound }
 func (l *link) required() Rights {
 	switch l.source {
-	case ScreenSound:
+	case ScreenSound, ScreenLow:
 		return Screen
 	case ArchiveBoard:
 		return Write
@@ -113,7 +114,7 @@ func (s *Session) offer(c command) (string, error) {
 	switch c.Rights {
 	case Mic, ScreenSound, Mic | Camera:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}
-	case Camera, Screen, CameraLow, ArchiveBoard:
+	case Camera, Screen, CameraLow, ScreenLow, ArchiveBoard:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}
 	default:
 		return "", ErrInvalid
@@ -126,7 +127,7 @@ func (s *Session) offer(c command) (string, error) {
 		return "", ErrInvalid
 	}
 	pub := c.Op == "publish"
-	if c.Slot != 0 && (pub || c.Slot < 1 || c.Slot > 2 || c.Rights != Mic || c.User != "" || c.SID != "") {
+	if c.Slot != 0 && (pub || c.Slot < 1 || c.Slot > voiceSlots || c.Rights != Mic || c.User != "" || c.SID != "") {
 		return "", ErrInvalid
 	}
 	if pub && c.User != "" || !pub && c.Op != "subscribe" {
@@ -161,7 +162,7 @@ func (s *Session) offer(c command) (string, error) {
 		// Reserve four additional transports for sending and receiving a
 		// screen with audio, even when cameras occupy the regular budget.
 		limit := 12
-		if c.Rights == Screen || c.Rights == ScreenSound {
+		if c.Rights == Screen || c.Rights == ScreenSound || c.Rights == ScreenLow {
 			limit = 16
 		}
 		if len(s.links) >= limit || s.links[c.ID] != nil {

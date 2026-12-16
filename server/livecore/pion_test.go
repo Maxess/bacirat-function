@@ -26,8 +26,8 @@ func negotiate(t *testing.T, s *Session, pc *webrtc.PeerConnection, c command) e
 	return pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer})
 }
 func TestPionRelay(t *testing.T) {
-	for _, source := range []Rights{Mic, Camera, Screen, ScreenSound, CameraLow} {
-		t.Run(map[Rights]string{Mic: "opus", Camera: "camera", Screen: "screen", ScreenSound: "sound", CameraLow: "low"}[source], func(t *testing.T) {
+	for _, source := range []Rights{Mic, Camera, Screen, ScreenSound, CameraLow, ScreenLow} {
+		t.Run(map[Rights]string{Mic: "opus", Camera: "camera", Screen: "screen", ScreenSound: "sound", CameraLow: "low", ScreenLow: "screenLow"}[source], func(t *testing.T) {
 			r, e := New(Key{"pion:lab", "one"}, time.Now().Add(time.Minute))
 			if e != nil {
 				t.Fatal(e)

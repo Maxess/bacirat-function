@@ -1,3 +1,25 @@
+// Hysteresis is local to a viewer. Never lower a publisher's rate because
+// the same browser is struggling to receive a different participant.
+export class LinkPressure {
+    level=0; good=0; stress=0;
+    sample(loss,rtt,jitter) {
+        const severe=loss>.07||rtt>.45||jitter>.09;
+        const busy=loss>.025||rtt>.25||jitter>.045;
+        if(busy){
+            this.good=0;
+            if(severe)this.level=2;
+            else if(++this.stress>=2)this.level=Math.max(1,this.level);
+        }else{
+            this.stress=0;
+            if(++this.good>=4){this.level=Math.max(0,this.level-1);this.good=0;}
+        }
+        return this.level;
+    }
+}
+export function thumbnail(width,wasSmall,expanded){
+    return !expanded && (width<=0?wasSmall:width<(wasSmall?420:340));
+}
+
 // The caller owns capture tracks and the authenticated classroom WebSocket.
 // Create after Snapshot. Closing a media link never stops the capture device.
 export class ClassroomMedia {
@@ -7,6 +29,7 @@ export class ClassroomMedia {
         this.links = new Map();
         this.intents = new Set();
         this.weak=false;
+        this.down=new LinkPressure();this.up=new LinkPressure();
         this.message = ({data}) => {
             const {ID, SDP, error} = JSON.parse(data);
             const entry = this.links.get(ID);
@@ -69,7 +92,7 @@ export class ClassroomMedia {
                     if (state==='connected') {clearTimeout(want.grace);want.tries=0;}
                     else if (state==='disconnected') {clearTimeout(want.grace);want.grace=setTimeout(retry,4500);}
                 };
-                if(source==='screen'&&member){
+                if(['screen','screenLow'].includes(source)&&member){
                     want.recover=retry;want.stalls=0;
                     // A late join can miss the only keyframe of a static slide.
                     // Retry twice at most; never restart a decoded still image.
@@ -87,7 +110,7 @@ export class ClassroomMedia {
                 live.pc.onconnectionstatechange=check;
                 check();
             } catch (e) {
-                if (e.message!=='media denied'||source==='screen'||source==='screenAudio') retry();
+                if (e.message!=='media denied'||['screen','screenLow','screenAudio'].includes(source)) retry();
             }
         };
         const stop=()=>{this.intents.delete(want);want.reset();track?.removeEventListener('ended',stop);};
@@ -104,20 +127,26 @@ export class ClassroomMedia {
         want.start();
         return stop;
     }
-    // Browser-local RTC counters only. No HTTP or signalling traffic.
+    // Only report bounded aggregate estimates on a negotiated classroom socket.
     monitor() {
         clearInterval(this.monitorTimer);
-        let good=0,busy=false,unmeasured=0;
+        let busy=false,unmeasured=0;
         const previous=new WeakMap();
         const sample=async()=>{
             if (busy) return;
             busy=true;
             try {
-                let bad=false, measured=false;
+                const readings=[null,null];
                 for(const w of this.intents){
                     const pc=w.live?.pc;
                     if(!pc||pc.connectionState!=='connected') continue;
-                    const stats=await pc.getStats();
+                    const stats=await pc.getStats().catch(()=>null);
+                    if(!stats||w.live?.pc!==pc)continue;
+                    const direction=w.track?1:0;
+                    const measure=(loss=0,rtt=0,jitter=0)=>{
+                        const v=readings[direction]??=[0,0,0];
+                        v[0]=Math.max(v[0],loss);v[1]=Math.max(v[1],rtt);v[2]=Math.max(v[2],jitter);
+                    };
                     if(w.source==='archive'&&w.live?.pc===pc){
                         // A healthy ICE connection can still carry a frozen encoder.
                         // Check only after a layout change, never on a static board.
@@ -134,11 +163,10 @@ export class ClassroomMedia {
                     }
                     stats.forEach(row=>{
                         if(row.type==='candidate-pair'&&row.nominated&&row.currentRoundTripTime!=null){
-                            measured=true;
-                            bad ||= row.currentRoundTripTime>0.45;
+                            measure(0,row.currentRoundTripTime);
                         }
                         if(row.type==='remote-inbound-rtp'&&Number.isFinite(row.fractionLost)){
-                            measured=true;bad ||= row.fractionLost>0.07;
+                            measure(row.fractionLost);
                         }
                         if(row.type==='inbound-rtp'&&row.packetsReceived!=null&&row.packetsLost!=null){
                             let streams=previous.get(pc);
@@ -147,7 +175,7 @@ export class ClassroomMedia {
                             const last=streams.get(row.ssrc);streams.set(row.ssrc,row);
                             if(row.kind==='video'&&w.resetVideoStats){w.resetVideoStats=false;return;}
                             if(!last||last.ssrc!==row.ssrc) return;
-                            if(w.source==='screen'&&w.member&&w.live?.pc===pc&&Number.isFinite(row.framesDecoded)){
+                            if(['screen','screenLow'].includes(w.source)&&w.member&&w.live?.pc===pc&&Number.isFinite(row.framesDecoded)){
                                 // Static slides can legitimately produce no new RTP. Recover
                                 // only if incoming video cannot be decoded for two samples.
                                 const stuck=row.bytesReceived>last.bytesReceived&&row.framesDecoded===last.framesDecoded;
@@ -156,38 +184,56 @@ export class ClassroomMedia {
                             }
                             const lost=row.packetsLost-last.packetsLost;
                             const total=row.packetsReceived-last.packetsReceived+lost;
-                            if(total>=20){measured=true;bad ||= lost/total>0.07;}
+                            if(total>=20)measure(lost/total,0,row.kind==='audio'?row.jitter||0:0);
                         }
                     });
                 }
-                // Video-only viewers lose all stats when video is paused.
-                // Allow a bounded retry instead of staying suspended forever.
-                if(!measured) {
-                    if(this.weak && this.socket.readyState===1 && ++unmeasured>=6){
-                        unmeasured=0;this.setConstrained(false);
-                    }
-                    return;
+                const now=performance.now();
+                if(this.reportHealth&&readings.some(Boolean)&&now-(this.lastReport||0)>=10000&&this.socket.readyState===1&&this.socket.bufferedAmount<2048){
+                    const peak=i=>Math.max(...readings.map(v=>v?.[i]||0));
+                    this.socket.send(JSON.stringify({Op:'quality',Enabled:!!this.screenLayers&&this.weak,RTT:Math.min(60000,Math.round(peak(1)*1000)),Loss:Math.min(1000,Math.round(peak(0)*1000))}));
+                    this.lastReport=now;
                 }
-                unmeasured=0;
-                if(bad){good=0;this.setConstrained(true);}
-                else if(++good>=5) this.setConstrained(false);
-            } catch { good=0; } finally {busy=false;}
+                if(readings[1])this.uplink(this.up.sample(...readings[1]));
+                if(readings[0]){
+                    unmeasured=0;this.receiveLevel(this.down.sample(...readings[0]));
+                }else if(this.down.level&&this.socket.readyState===1&&++unmeasured>=6){
+                    this.down=new LinkPressure();this.receiveLevel(0);unmeasured=0;
+                }
+            } catch { /* A closing peer must not break the next sample. */ } finally {busy=false;}
         };
         this.monitorTimer=setInterval(sample,3000);
     }
     setConstrained(weak) {
-        if (this.weak===weak) return;
+        this.uplink(weak?2:0);
+        this.receiveLevel(weak?2:0);
+    }
+    uplink(level){
+        if(this.sendLevel===level)return;
+        this.sendLevel=level;
+        for(const w of this.intents)if(w.track&&w.live&&['camera','cameraLow','screen','screenLow'].includes(w.source))
+            this.limit(w.live.pc,w.source).catch(()=>{});
+    }
+    receiveLevel(level){
+        const weak=level===2,changed=this.weak!==weak;
+        if(!changed&&this.economy===(level>0))return;
+        this.economy=level>0;
         this.weak=weak;
+        for(const w of this.intents){
+            for(const receiver of w.live?.pc.getReceivers?.()||[]){
+                if(receiver.track?.kind==='audio'&&'jitterBufferTarget' in receiver){
+                    try{receiver.jitterBufferTarget=[40,65,90][level];}catch{}
+                }
+            }
+        }
         const existing=[...this.intents];
         this.onQuality?.(weak);
+        if(!changed)return;
         for (const w of existing) {
-            if (!['camera','screen'].includes(w.source)) continue;
-            if (w.member) {
-                if(w.source==='screen')continue;
-                if(weak&&w.live)w.onTrack?.(null);
-                w.start();
-            }
-            else if (w.live) this.limit(w.live.pc,w.source).catch(()=>{});
+            if(!this.intents.has(w))continue;
+            if(w.source!=='camera'||!w.member)continue;
+            if(weak&&w.live)w.onTrack?.(null);
+            w.start();
         }
     }
     async limit(pc,source) {
@@ -196,15 +242,24 @@ export class ClassroomMedia {
         if (!params.encodings?.length) return;
         const audio=['mic','screenAudio'].includes(source);
         const encoding=params.encodings[0];
-        encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:25000,archive:this.weak?380000:900000,
-            camera:this.weak?50000:350000,screen:this.weak?420000:1500000})[source];
-        if (!audio) encoding.maxFramerate=source==='screen'?(this.weak?8:12):source==='cameraLow'||this.weak?8:15;
-        if (source==='cameraLow') encoding.scaleResolutionDownBy=3;
-        if(source==='screen'){
+        const level=this.sendLevel||0;
+        encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:[96000,64000,32000][level],screenLow:[260000,200000,140000][level],archive:900000,
+            camera:[350000,180000,50000][level],screen:[1500000,850000,420000][level]})[source];
+        if (!audio) encoding.maxFramerate=source==='screen'?[12,10,8][level]:['cameraLow','screenLow'].includes(source)?8:source==='camera'?[15,12,8][level]:15;
+        if(['screen','cameraLow','screenLow'].includes(source)){
             const width=sender.track?.getSettings?.().width||0;
-            encoding.scaleResolutionDownBy=Math.max(1,width/(this.weak?720:960));
+            encoding.scaleResolutionDownBy=Math.max(1,width/(source==='screen'?[960,840,720][level]:source==='screenLow'?640:256));
         }
-        await sender.setParameters(params);
+        if(audio){
+            // A browser without DSCP/priority support must retain its Opus cap.
+            if('priority' in encoding)encoding.priority='high';
+            if('networkPriority' in encoding)encoding.networkPriority='high';
+        }
+        try{await sender.setParameters(params);}catch(e){
+            if(!audio)throw e;
+            const fallback=sender.getParameters();fallback.encodings[0].maxBitrate=encoding.maxBitrate;
+            await sender.setParameters(fallback);
+        }
     }
     publish(source, track) {
         return this.open(source, track, null);
@@ -213,7 +268,7 @@ export class ClassroomMedia {
         return this.open(source, null, member, onTrack);
     }
     async open(source, track, member, onTrack) {
-        const Rights = {av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32, archive:64}[source];
+        const Rights = {av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32, archive:64, screenLow:128}[source];
         const kind = Rights === 3 || Rights === 1 || Rights === 16 ? 'audio' : 'video';
         if (!Rights || (source==='av'&&track) || (track ? track.kind !== kind : !member?.SID&&!member?.Slot)) throw Error('invalid media source');
         const ID = crypto.randomUUID();
@@ -236,7 +291,12 @@ export class ClassroomMedia {
                 if (!codecs.length) throw Error('codec unavailable');
                 tr.setCodecPreferences(codecs);
             }
-            if (onTrack) pc.ontrack = e => onTrack(e.track);
+            if (onTrack) pc.ontrack = e => {
+                if(e.track.kind==='audio'&&'jitterBufferTarget' in e.receiver){
+                    try{e.receiver.jitterBufferTarget=this.weak?90:40;}catch{}
+                }
+                onTrack(e.track);
+            };
             pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') detach(); };
             await pc.setLocalDescription(await pc.createOffer());
             if (pc.iceGatheringState !== 'complete') await new Promise((resolve,reject) => {
@@ -295,6 +355,7 @@ export class PionRoom {
         this.receive=({data})=>{
             const packet=JSON.parse(data);
             if (packet.ID) return;
+            if(packet.screenDemand===true){this.onScreenDemand?.();return;}
             if (packet.error) return this.onEvent(packet);
             if (packet.Snapshot) {
                 const s=packet.Snapshot;
@@ -305,7 +366,7 @@ export class PionRoom {
                     clearTimeout(this.recovery.deadline);
                     this.recovery.tries=0;
                 }
-                this.stableAudio=packet.audioSlots===2;
+                this.stableAudio=packet.audioSlots>=2;
                 this.bundleAV=packet.bundleAV===true;
                 this.seq=s.Seq;
                 this.people=new Map(s.People.map(m=>[m.User,m]));
@@ -320,6 +381,8 @@ export class PionRoom {
                     };
                     this.media.monitor();
                 }
+                this.media.reportHealth=packet.linkHealth===true;
+                this.media.screenLayers=packet.screenLayers===true;
                 for (const m of s.People) this.sync(m.User);
                 this.onEvent(packet);
                 return;
@@ -372,7 +435,7 @@ export class PionRoom {
                 r.deadline=setTimeout(()=>ws.close(),12000);
                 ws.onopen=()=>{
                     if (!current()||this.ws!==ws) return ws.close();
-                    ws.send(JSON.stringify({ticket:auth.ticket,ChatWire:1,BoardWire:1}));
+                    ws.send(JSON.stringify({ticket:auth.ticket,ChatWire:1,BoardWire:1,ScreenLayers:true}));
                 };
                 ws.onclose=()=>{if (this.ws===ws) retry();};
             } catch (err) {
@@ -423,12 +486,58 @@ export class PionRoom {
         }
         return true;
     }
+    // Prepare the alternate screen before dropping the working receiver. A
+    // failed optional layer never takes down the original share or its audio.
+    syncScreen(user,m,mask){
+        const key=JSON.stringify([user,'screen']);
+        const visible=!!(mask&4)&&!this.audioOnly&&!this.hidden.has(user);
+        let entry=this.receivers.get(key);
+        if(entry&&(!visible||entry.sid!==m.SID)){
+            entry.stop();this.receivers.delete(key);this.onTrack(entry.member,'screen',null);entry=null;
+        }
+        if(!visible)return;
+        const target=this.media.weak&&this.media.screenLayers&&(mask&128)?'screenLow':'screen';
+        if(!entry){
+            entry={sid:m.SID,member:m,name:'screen',stop:()=>{entry.cancel?.();entry.current?.();}};
+            this.receivers.set(key,entry);
+        }
+        if(entry.target===target)return;
+        entry.cancel?.();entry.target=target;
+        if(entry.source===target)return;
+        let cancelled=false,probe,timer,stop;
+        const releaseProbe=()=>{if(probe){probe.onloadeddata=null;probe.srcObject=null;probe=null;}};
+        const cleanup=()=>{clearTimeout(timer);releaseProbe();};
+        entry.cancel=()=>{cancelled=true;cleanup();stop?.();};
+        const show=track=>{
+            if(cancelled||this.receivers.get(key)!==entry)return;
+            cleanup();
+            if(entry.source!==target){
+                entry.current?.();entry.source=target;entry.cancel=null;
+                entry.current=()=>{cancelled=true;cleanup();stop?.();};
+            }
+            this.onTrack(m,'screen',track);
+        };
+        stop=this.media.maintain(target,null,m,track=>{
+            if(cancelled||!track)return;
+            if(!entry.current||entry.source===target){show(track);return;}
+            releaseProbe();
+            probe=document.createElement('video');probe.muted=true;probe.playsInline=true;
+            probe.onloadeddata=()=>show(track);
+            probe.srcObject=new MediaStream([track]);probe.play().catch(()=>{});
+        });
+        if(target==='screenLow'&&entry.source!==target)timer=setTimeout(()=>{
+            if(entry.target===target&&entry.source!==target){
+                entry.cancel?.();entry.target='screen';
+                if(!entry.current){entry.target=null;this.syncScreen(user,m,mask&~128);}
+            }
+        },7500);
+    }
     sync(user) {
         if (user===this.identity || !this.media) return;
         const m=this.people.get(user);
         const routed=this.stableAudio&&this.syncVoice(user,m);
         const mask=(m?.Sources||0)&(routed?~1:~0);
-        const low=(this.small.has(user)||this.media.weak)&&!!(mask&32);
+        const low=(this.small.has(user)||this.media.economy||this.media.weak)&&!!(mask&32);
         const avKey=JSON.stringify([user,'av']);
         let av=this.receivers.get(avKey);
         const show=!this.audioOnly&&!this.hidden.has(user)&&!low&&!this.media.weak;
@@ -450,11 +559,12 @@ export class PionRoom {
             av.show=show;av.stop.video(show);
             if(av.video)this.onTrack(m,'camera',show?av.video:null);
         }
-        for(const [name,bit] of [['mic',1],['screenAudio',16],['screen',4],['camera',2],['cameraLow',32]]) {
+        this.syncScreen(user,m,mask);
+        for(const [name,bit] of [['mic',1],['screenAudio',16],['camera',2],['cameraLow',32]]) {
             const key=JSON.stringify([user,name]);
             const old=this.receivers.get(key);
             const enabled=!(av&&(bit===1||bit===2))&&!!(mask&bit) && (bit===1||bit===16||(!this.audioOnly&&!this.hidden.has(user)&&
-                (bit===4||(bit===32?low:!low))));
+                (bit===32?low:!low)));
             if (old && (!enabled||old.sid!==m.SID)) {
                 old.stop();this.receivers.delete(key);this.onTrack(m||{User:user},name,null);
             }

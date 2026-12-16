@@ -109,6 +109,86 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     catch(Throwable $e){$_SESSION['monitorNotice']='عملیات تأیید نشد. وضعیت ممکن است تغییر کرده باشد؛ فهرست تازه را بررسی کنید.';}
     header('Location: /?monitor=1',true,303);exit;
 }
+// The endpoint is served behind the same active super-admin check as actions.
+function monitorHealth(ClassroomStore $s): array
+{
+    $read=static fn($file)=>(string)@file_get_contents($file);
+    $root='/sys/fs/cgroup/system.slice/baci-live.service/';
+    $cpu=preg_match('/^usage_usec (\d+)/m',$read($root.'cpu.stat'),$m)?(int)$m[1]:null;
+    $memory=trim($read($root.'memory.current'));
+    $net=[];
+    foreach(explode("\n",$read('/proc/net/dev')) as $line){
+        if(!str_contains($line,':'))continue;
+        [$name,$values]=explode(':',$line,2);
+        $fields=preg_split('/\s+/',trim($values));
+        if(trim($name)!=='lo'&&isset($fields[8]))$net[]=[(int)$fields[0],(int)$fields[8]];
+    }
+    $errors=null;
+    if(preg_match('/^Udp: (.+)\nUdp: (.+)$/m',$read('/proc/net/snmp'),$m)){
+        $i=array_search('RcvbufErrors',explode(' ',$m[1]),true);
+        if($i!==false)$errors=(int)(explode(' ',$m[2])[$i]??0);
+    }
+    $ch=curl_init('http://localhost/health');
+    curl_setopt_array($ch,[CURLOPT_UNIX_SOCKET_PATH=>'/run/baci-live/control.sock',CURLOPT_PROXY=>'',
+        CURLOPT_POSTFIELDS=>'{}',CURLOPT_TIMEOUT_MS=>750,CURLOPT_RETURNTRANSFER=>true]);
+    $raw=curl_exec($ch);
+    $live=is_string($raw)&&curl_getinfo($ch,CURLINFO_RESPONSE_CODE)===200?json_decode($raw,true):null;
+    $rooms=[];
+    foreach($s->scan('pion_active') as $row){
+        $h=$live[$row['epoch']??'']??[];
+        $rooms[]=['name'=>(string)($row['class_name']??'—'),'recording'=>isset($row['movie'])]+$h;
+    }
+    $disk=@disk_free_space('/var/lib/baci-live');
+    return ['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
+        'disk'=>$disk===false?null:$disk,'udp'=>$errors,'connected'=>is_array($live),'rooms'=>$rooms,
+        'rx'=>$net?array_sum(array_column($net,0)):null,'tx'=>$net?array_sum(array_column($net,1)):null,
+        'movies'=>iterator_count($s->scan('pion_movies')),'notices'=>iterator_count($s->scan('portal-outbox'))];
+}
+if(($_GET['pulse']??'')==='1'){
+    header('Cache-Control: private, no-store');header('Content-Type: application/json');
+    echo json_encode(monitorHealth($s),JSON_THROW_ON_ERROR);exit;
+}
+if(($_GET['pulse']??'')==='js'){
+    header('Cache-Control: private, no-store');header('Content-Type: application/javascript'); ?>
+(()=>{
+    const box=document.getElementById('health'),status=document.getElementById('pulse');
+    let last;
+    const fmt=(n,u='')=>Number.isFinite(n)?n.toLocaleString('fa-IR',{maximumFractionDigits:1})+' '+u:'—';
+    async function poll(){
+        try{
+            if(document.hidden)return;
+            const res=await fetch('/?monitor=1&pulse=1',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+            if(!res.ok)throw Error();
+            const d=await res.json(),dt=d.at-last?.at;
+            const delta=k=>dt>0&&dt<20&&last[k]!=null&&d[k]!=null&&d[k]>=last[k]?d[k]-last[k]:NaN;
+            const cpu=delta('cpu')/dt/10000,udp=delta('udp');
+            const alerts=[];
+            if(!d.connected)alerts.push('ارتباط با موتور قطع است');
+            if(udp>0)alerts.push('افت بستهٔ UDP');
+            if(d.disk!=null&&d.disk<5*2**30)alerts.push('کمبود فضای ضبط');
+            if(d.rooms.some(r=>r.Poor))alerts.push('ارتباط ضعیف در کلاس');
+            status.textContent=new Date().toLocaleTimeString('fa-IR')+' · '+(alerts.join(' · ')||'دریافت آمار');
+            status.style.color=alerts.length?'#c2410c':'';
+            const fragment=document.createDocumentFragment();
+            function card(label,...lines){
+                const item=document.createElement('section'),title=document.createElement('strong');
+                title.textContent=label;item.append(title);
+                for(const text of lines){const p=document.createElement('p');p.textContent=text;item.append(p);}
+                fragment.append(item);
+            }
+            const total=k=>d.connected&&d.rooms.every(r=>r[k]!=null)?d.rooms.reduce((a,r)=>a+r[k],0):NaN;
+            card('کلاس‌ها: '+fmt(d.rooms.length),'متصل: '+fmt(total('Online')),'میکروفون: '+fmt(total('Mics'))+' · دوربین: '+fmt(total('Cameras'))+' · صفحه: '+fmt(total('Screens')));
+            card('سرویس کلاس','پردازنده: '+fmt(cpu,'%')+' (هر هسته ۱۰۰٪)','حافظه: '+fmt((d.memory??NaN)/2**20,'MiB'));
+            card('شبکهٔ میزبان','ورودی: '+fmt(delta('rx')*8e-6/dt,'Mbps')+' · خروجی: '+fmt(delta('tx')*8e-6/dt,'Mbps'),'خطای بافر UDP از نمونهٔ قبل: '+fmt(udp));
+            card('فضای آزاد ضبط: '+fmt((d.disk??NaN)/2**30,'GiB'),'فیلم در صف: '+fmt(d.movies),'گزارش در انتظار مدرسه: '+fmt(d.notices));
+            for(const r of d.rooms)card(r.name+(r.recording?' · ضبط':''),'متصل: '+fmt(r.Online)+' · میکروفون: '+fmt(r.Mics)+' · دوربین: '+fmt(r.Cameras)+' · صفحه: '+fmt(r.Screens),'گزارش کیفیت: '+fmt(r.Samples)+' · ضعیف: '+fmt(r.Poor),'بیشترین زمان رفت‌وبرگشت: '+fmt(r.Samples?r.MaxRTT:NaN,'ms')+' · افت: '+fmt(r.Samples?r.MaxLoss/10:NaN,'%'));
+            box.replaceChildren(fragment);last=d;
+        }catch{status.textContent='آمار زنده در دسترس نیست؛ صفحه را تازه کنید.';box.replaceChildren();last=null;}
+        finally{setTimeout(poll,5000);}
+    }
+    poll();
+})();
+<?php exit; }
 $queues=[];$blockers=0;
 foreach(MONITOR_QUEUES as $bucket=>$label){
     $queues[$bucket]=iterator_to_array($s->scan($bucket));
@@ -119,6 +199,10 @@ $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=514">
 <main class="panel"><header><strong>مانیتور</strong><nav><a href="/?monitor=1">تازه‌سازی</a> · <a href="/">پنل مدیر</a></nav></header>
 <?php if(isset($_SESSION['monitorNotice'])): ?><p role="status"><?=cl_html($_SESSION['monitorNotice'])?></p><?php unset($_SESSION['monitorNotice']);endif ?>
+<h2>وضعیت زندهٔ کلاس‌ها</h2><p id="pulse" role="status">در حال دریافت آمار…</p>
+<div class="grid" id="health"></div>
+<small>هر ۵ ثانیه · تعداد میکروفون‌ها و تصویرها نشان‌دهندهٔ منابع متصل است، نه تعداد گویندگان. کیفیت از گزارش مرورگرها در ۳۰ ثانیهٔ اخیر است، نه معیار حضور. خط تیره یعنی داده در دسترس نیست. وضعیت ارسال نهایی پیام در پنل مدرسه است.</small>
+<script defer src="/?monitor=1&amp;pulse=js"></script>
 <h2>اتصال ربات‌ها</h2><a href="/?app=room&view=recordings">ثبت ربات و گروه یا تغییر تخصیص کلاس</a>
 <div class="grid"><?php foreach(CL_REC_PROVIDERS as $provider=>$label):
 $bot=cl_rec_bot($provider);$groups=$bot?cl_rec_inventory($s->db,$provider):[]; ?>

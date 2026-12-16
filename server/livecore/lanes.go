@@ -7,9 +7,11 @@ import (
 	"time"
 )
 
-// Each room owns two reusable Opus slots. The actor is the sole writer of
+// Each room owns three reusable Opus slots. The actor is the sole writer of
 // owner and listener snapshots. Only publisher readers touch the RTP clock.
 // A track per listener lets us suppress self audio without trusting the UI.
+const voiceSlots = 3
+
 type audioLane struct {
 	owner            atomic.Pointer[link]
 	listeners        atomic.Pointer[[]*link]

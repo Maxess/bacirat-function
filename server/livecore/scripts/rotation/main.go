@@ -23,6 +23,8 @@ import (
 type M = map[string]any
 
 var gal bool
+var thumbnails = os.Getenv("THUMBNAILS") == "1"
+var adaptive = os.Getenv("CLASS15") == "1"
 var timeline = os.Getenv("TIMELINE") == "1"
 var classroom = os.Getenv("CLASSROOM") == "1"
 var strokes, pages, previews, chats atomic.Int64
@@ -54,14 +56,15 @@ func must(e error) {
 }
 
 type client struct {
-	id, room          string
-	ws                *websocket.Conn
-	mu                sync.Mutex
-	pcs               map[string]*w.PeerConnection
-	gotA, gotV        atomic.Int64
-	up, archive, tone *w.TrackLocalStaticSample
-	leaving           atomic.Bool
-	allowed           atomic.Bool
+	id, room               string
+	ws                     *websocket.Conn
+	mu                     sync.Mutex
+	pcs                    map[string]*w.PeerConnection
+	gotA, gotV             atomic.Int64
+	up, archive, tone, low *w.TrackLocalStaticSample
+	micSlot                atomic.Int64
+	leaving                atomic.Bool
+	allowed                atomic.Bool
 }
 
 func (c *client) send(m M) { c.mu.Lock(); defer c.mu.Unlock(); must(c.ws.WriteJSON(m)) }
@@ -157,8 +160,9 @@ func (c *client) read() {
 				XY     string
 				Kind   int
 				Member struct {
-					User   string
-					Rights int
+					User    string
+					Rights  int
+					MicSlot int
 				}
 			}
 		}
@@ -168,6 +172,9 @@ func (c *client) read() {
 			}
 			disco.Add(1)
 			return
+		}
+		if adaptive && m.Event.Kind == 12 && m.Event.Member.User == c.id && m.Event.Member.MicSlot > 0 {
+			c.micSlot.Store(int64(m.Event.Member.MicSlot))
 		}
 		if classroom && m.Event.Kind == 0 && m.Event.XY != "" {
 			previews.Add(1)
@@ -289,6 +296,10 @@ func join(r, i int) *client {
 func (c *client) open(src *client, v bool, archive ...bool) {
 	id := src.id
 	slot := 0
+	if adaptive && !v && c != src && src.micSlot.Load() != 0 {
+		slot = int(src.micSlot.Load())
+		id = fmt.Sprintf("lane%d", slot)
+	}
 	if stable && !v && c != src {
 		slot, _ = strconv.Atoi(src.id)
 		id = fmt.Sprintf("lane%d", slot)
@@ -297,7 +308,12 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 	if v {
 		kind, mime, right = w.RTPCodecTypeVideo, w.MimeTypeVP8, 2
 	}
-	if len(archive) > 0 && !v {
+	if len(archive) == 2 {
+		right = 32
+		if c == src {
+			id = "thumbnail"
+		}
+	} else if len(archive) > 0 && !v {
 		id = "tone"
 		right = 16
 	} else if len(archive) > 0 {
@@ -313,7 +329,9 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 		op = "publish"
 		t, e := w.NewTrackLocalStaticSample(w.RTPCodecCapability{MimeType: mime}, "media", "test")
 		must(e)
-		if len(archive) > 0 && !v {
+		if right == 32 {
+			c.low = t
+		} else if len(archive) > 0 && !v {
 			c.tone = t
 		} else if len(archive) > 0 {
 			c.archive = t
@@ -349,7 +367,7 @@ func main() {
 	configureLoss()
 	n, _ := strconv.Atoi(os.Args[2])
 	seconds, _ := strconv.Atoi(os.Args[3])
-	if timeline && (!classroom || gal) || stable && !switches || n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording && !stable || churn) {
+	if adaptive && (!classroom || gal) || timeline && (!classroom || gal) || stable && !switches || n < 1 || n > 9 || seconds < 1 || seconds > 9000 || gal && (switches || recording || churn) || switches && (recording && !stable || churn) {
 		panic("invalid test options")
 	}
 	for i := range activePair {
@@ -377,6 +395,22 @@ func main() {
 		}
 		if len(b) > 0 && !bytes.HasPrefix(b, []byte("Opus")) {
 			a = append(a, b)
+		}
+	}
+	var low [][]byte
+	if thumbnails {
+		if !adaptive {
+			panic("THUMBNAILS needs CLASS15")
+		}
+		file, err := os.Open("low.ivf")
+		must(err)
+		defer file.Close()
+		reader, _, err := ivfreader.NewWith(file)
+		must(err)
+		for len(low) < 32 {
+			b, _, err := reader.ParseNextFrame()
+			must(err)
+			low = append(low, b)
 		}
 	}
 	var scene [][]byte
@@ -446,6 +480,9 @@ func main() {
 		for i, c := range room[:pubs] {
 			c.open(c, camera(i))
 		}
+		if thumbnails {
+			room[0].open(room[0], true, false, false)
+		}
 		if timeline {
 			room[0].open(room[0], true, true)
 			room[7].open(room[7], true, false)
@@ -474,7 +511,24 @@ func main() {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if !gal {
-			for _, c := range room {
+			if adaptive {
+				for tries := 0; ; tries++ {
+					slots := map[int64]bool{}
+					for _, p := range room[1:7] {
+						if slot := p.micSlot.Load(); slot > 0 {
+							slots[slot] = true
+						}
+					}
+					if len(slots) == 3 {
+						break
+					}
+					if tries >= 200 {
+						panic("three slot bindings required")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			for index, c := range room {
 				if stable {
 					for _, id := range []string{"1", "2"} {
 						c.open(&client{id: id}, false)
@@ -484,7 +538,9 @@ func main() {
 					if stable && j > 0 {
 						continue
 					}
-					if s != c {
+					if thumbnails && j == 0 && index%2 == 1 {
+						c.open(s, true, false, false)
+					} else if s != c {
 						c.open(s, camera(j))
 					}
 				}
@@ -510,6 +566,9 @@ func main() {
 					}
 					room[0].send(M{"Op": "record-view", "User": room[7].id, "SID": "s" + room[7].id, "Rights": kind, "Enabled": i%200 == 0})
 				}
+			}
+			if thumbnails && (i*8)%50 < 8 {
+				must(room[0].low.WriteSample(media.Sample{Data: low[(i*8/50)%32], Duration: 125 * time.Millisecond}))
 			}
 			if i%5 == 0 {
 				sample := media.Sample{Data: v[i/5%len(v)], Duration: 100 * time.Millisecond}
@@ -589,6 +648,11 @@ func main() {
 	}
 	for i := 0; i < seconds*50; i++ {
 		time.Sleep(time.Until(epoch.Add(time.Duration(i) * 20 * time.Millisecond)))
+		if thumbnails && i%600 == 0 {
+			for _, c := range users {
+				c.send(M{"Op": "quality", "RTT": 30, "Loss": 0})
+			}
+		}
 		if meter && i%50 == 0 {
 			fmt.Println("traffic", i/50, sentBytes.Load(), receivedBytes.Load(), time.Since(epoch).Milliseconds())
 		}
@@ -612,9 +676,16 @@ func main() {
 				if preview && phase < 20 {
 					op, n = "preview", 48*phase/20
 				}
+				if adaptive && op == "preview" {
+					n = min(n, 32)
+				}
 				points := make([]M, n)
 				for j := range points {
-					points[j] = M{"X": j * 1100, "Y": (start*13 + j*j*3) % 65000}
+					k := j
+					if adaptive && op == "preview" {
+						k = (j*(48*phase/20-1) + (n-1)/2) / (n - 1)
+					}
+					points[j] = M{"X": k * 1100, "Y": (start*13 + k*k*3) % 65000}
 				}
 				for _, room := range rooms {
 					room[0].send(M{"Op": op, "Points": points, "Ink": start / 25 % 5, "Page": page})
@@ -649,6 +720,11 @@ func main() {
 	}
 	time.Sleep(time.Until(epoch.Add(time.Duration(seconds) * time.Second)))
 	measuring.Store(false)
+	if adaptive {
+		// Do not count more RTP; let the final WebSocket events drain.
+		fmt.Println("at-deadline", strokes.Load(), pages.Load(), chats.Load())
+		time.Sleep(750 * time.Millisecond)
+	}
 	var minV, minA int64 = 1 << 60, 1 << 60
 	zeroV, zeroA := 0, 0
 	for _, r := range rooms {

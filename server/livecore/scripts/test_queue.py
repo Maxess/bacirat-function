@@ -7,6 +7,18 @@ import delivery
 
 
 class Queue(unittest.TestCase):
+    def test_pressure_defers_render_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(queue,'WORK',Path(tmp)), patch.object(queue,'invoke',return_value={'result':'accepted'}) as send:
+            root=Path(tmp)
+            with patch('os.getloadavg',return_value=(0,0,0)):
+                for kb,pressure in [(510000,True),(800000,False)]:
+                    (root/'meminfo').write_text(f'MemAvailable: {kb} kB')
+                    self.assertEqual(queue.resource_pressure(root),pressure)
+            with patch.object(queue,'resource_pressure',return_value=True):
+                self.assertEqual(queue.media('a'*24),dict(result='failed',reason='pressure'))
+                send.assert_not_called()
+                self.assertEqual(queue.media('a'*24,{'permit':True})['result'],'accepted')
+
     def test_movie_part_budget(self):
         from transport import movie_limit
         self.assertEqual(movie_limit('bale'),47_500_000)

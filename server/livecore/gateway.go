@@ -130,6 +130,10 @@ func (g *Gateway) Stop() {
 }
 func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == "POST" && r.URL.Path == "/health" {
+		g.health(w, r)
+		return
+	}
 	if r.Method == "POST" && r.URL.Path == "/credit" {
 		creditHandler(w, r)
 		return
@@ -182,6 +186,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	RTT, Loss           int
 	Slot                int
 	Composite           bool
 	View                View
@@ -210,6 +215,17 @@ func (g *Gateway) execute(s *Session, c command) error {
 		}, c.Text)
 	}
 	switch c.Op {
+	case "quality":
+		if c.RTT < 0 || c.RTT > 60000 || c.Loss < 0 || c.Loss > 1000 {
+			return ErrInvalid
+		}
+		if last := s.quality.Load(); last == nil || time.Since(last.at) >= 5*time.Second {
+			s.quality.Store(&linkSample{time.Now(), c.RTT, c.Loss})
+			if c.Enabled {
+				return s.requestScreenLayer()
+			}
+		}
+		return nil
 	case "record-view":
 		return s.selectRecording(c)
 	case "bundle-video":
@@ -276,9 +292,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(8192)
 	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var hello struct {
-		Ticket    string
-		ChatWire  int
-		BoardWire int
+		Ticket       string
+		ChatWire     int
+		BoardWire    int
+		ScreenLayers bool
 	}
 	if ws.ReadJSON(&hello) != nil {
 		return
@@ -297,7 +314,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	welcome := map[string]any{"Snapshot": snap}
 	if pionRoom {
 		welcome["bundleAV"] = true
-		welcome["audioSlots"] = 2
+		welcome["linkHealth"] = true
+		welcome["screenLayers"] = hello.ScreenLayers
+		welcome["audioSlots"] = voiceSlots
 		s.network = g.network
 		if s.capture == nil {
 			s.capture = g.Capture
@@ -376,6 +395,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-ping.C:
 			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
+				return
+			}
+		case <-s.screenDemand:
+			if hello.ScreenLayers && send(ws, map[string]bool{"screenDemand": true}) != nil {
 				return
 			}
 		case reply := <-answers:
