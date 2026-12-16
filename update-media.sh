@@ -22,8 +22,8 @@ room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/906bd668ce8573c01894f0f03e7f1fe49323b281/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "3562c0618961eb66971f29ce9aca0cb1cb500d7fc90d4270fa2530de927a40b8  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/7e1a8aa4ace84872801a0da606ea4f7841012e17/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "6951f798276566fc500568f051f9bf8cea17e35748ff498f9dbba60bf42e9e68  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -60,6 +60,16 @@ if [[ ${1:-} == --monitor ]];then
     mv -fT "$f.next" "$f"
   done
   systemctl reload php8.3-fpm
+  if [[ -f $state/movies ]] && systemctl is-active --quiet baci-movies.timer;then
+    drop=$units/baci-movies.timer.d
+    install -d -m755 "$drop"
+    if [[ -f $drop/queue.conf ]];then cp -p "$drop/queue.conf" "$backup/";fi
+    printf '[Timer]\nOnUnitInactiveSec=\nOnBootSec=15s\nOnUnitInactiveSec=15s\nAccuracySec=1s\n' >"$drop/queue.conf.next"
+    chmod 644 "$drop/queue.conf.next"
+    mv -fT "$drop/queue.conf.next" "$drop/queue.conf"
+    systemctl daemon-reload
+    systemctl restart baci-movies.timer
+  fi
   echo 'PION: MONITOR OK /?monitor=1'
   queue_status || { rc=$?; [[ $rc == 20 ]] || fail 'Could not read queues'; }
   exit 0
