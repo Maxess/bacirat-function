@@ -67,9 +67,33 @@ func (c *Capture) segment(k Key, l *link, composite bool, end *int64) chan arriv
 		nextCheck := time.Now()
 		gate := frameGate{request: l.keyframe, ordered: true}
 		clock := &captureClock{sink: w, audio: l.audio()}
+		var shift time.Duration
+		var synced bool
+		var frameTS uint32
+		var firstPart time.Time
 		for x := range q {
 			p := x.p
 			clock.at = x.at
+			if end != nil {
+				if !l.audio() {
+					if firstPart.IsZero() || frameTS != p.Timestamp {
+						firstPart = x.at
+						frameTS = p.Timestamp
+					}
+					clock.at = firstPart
+				}
+				if !synced && !clock.start.IsZero() {
+					if aligned, ok := l.mediaTime(clock.initial, clock.start); ok {
+						shift = aligned.Sub(clock.start)
+						synced = true
+					}
+				}
+				if synced {
+					if aligned, ok := l.mediaTime(p.Timestamp, clock.at); ok {
+						clock.at = aligned.Add(-shift)
+					}
+				}
+			}
 			if time.Now().After(nextCheck) {
 				if !captureSpace(c.Directory) {
 					w.Close()
@@ -98,7 +122,17 @@ func (c *Capture) segment(k Key, l *link, composite bool, end *int64) chan arriv
 			os.Remove(f.Name()) // no decodable media, only a container header
 			return
 		}
-		name := strings.Replace(filepath.Base(f.Name()), fmt.Sprint(start), fmt.Sprint(clock.start.UnixMilli()), 1)
+		at := clock.start.UnixMilli()
+		if end != nil {
+			// Never move a selected segment outside its authorized interval.
+			if !synced {
+				if aligned, ok := l.mediaTime(clock.initial, clock.start); ok {
+					shift = aligned.Sub(clock.start)
+				}
+			}
+			at = max(start, min(*end, clock.start.Add(shift).UnixMilli()))
+		}
+		name := strings.Replace(filepath.Base(f.Name()), fmt.Sprint(start), fmt.Sprint(at), 1)
 		if end != nil {
 			// Numeric boundaries only. Never embed a name or SID in file paths.
 			name = fmt.Sprintf("track-%d-%s", *end, name)

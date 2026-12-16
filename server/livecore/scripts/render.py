@@ -180,7 +180,9 @@ def timeline_render(segments, output, labels, scratch):
                 spans.append([a,b])
     layer=0
     for i,(at,_,path,end) in enumerate(video):
-        command += ['-threads','1','-i',str(path)]
+        # WebRTC changes VP8 resolution midstream. Rebuilding the graph resets
+        # every overlay clock, leaving the last frame frozen until the end.
+        command += ['-reinit_filter','0','-threads','1','-i',str(path)]
         places = placements[i]
         tags = ''.join(f'[p{i}_{j}]' for j in range(len(places)))
         filters.append(f'[{i}:v]settb=AVTB,setpts=PTS-STARTPTS+{at-start}*1000,split={len(places)}'+tags)

@@ -121,6 +121,7 @@ type Event struct {
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
+	senderBase    atomic.Pointer[senderAnchor]
 	compactBoard  atomic.Bool
 	lastPreview   time.Time
 	watching      bool

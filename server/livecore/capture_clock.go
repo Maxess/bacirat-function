@@ -10,15 +10,15 @@ import (
 // as audio, before disk I/O. Never rewrite timestamps on the live tracks.
 type captureClock struct {
 	sink
-	start, at time.Time
-	audio     bool
-	samples   int64
-	last      uint32
-	origin    uint32
-	offset    int64
-	driftAt   time.Time
-	drift     int64
-	inFrame   bool
+	start, at       time.Time
+	audio           bool
+	samples         int64
+	last            uint32
+	initial, origin uint32
+	offset          int64
+	driftAt         time.Time
+	drift           int64
+	inFrame         bool
 }
 
 // Follow RTP between server anchors. A delayed burst is not a media gap:
@@ -61,6 +61,7 @@ func (c *captureClock) WriteRTP(p *rtp.Packet) error {
 	first := c.start.IsZero()
 	if first {
 		c.start = c.at
+		c.initial = p.Timestamp
 		c.origin = p.Timestamp
 	}
 	if !c.audio {

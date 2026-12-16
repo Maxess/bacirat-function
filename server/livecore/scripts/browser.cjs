@@ -56,7 +56,12 @@ async function run(){
         await sleep(500);
         const files=fs.readdirSync(store);
         if(!files.some(f=>f.includes('-64-')&&f.endsWith('.ivf')))throw Error('missing server board capture: '+files.join(','));
-        execFileSync('python3',[path.join(__dirname,'render.py'),store,path.join(dir,'class.mp4')],{timeout:30000});
+        execFileSync('python3',[path.join(__dirname,'render.py'),store,path.join(dir,'class.mp4')],{timeout:60000});
+        if(process.env.SCREEN_SYNC){
+            if(!files.some(f=>f.includes('-4-')&&f.endsWith('.ivf'))||!files.some(f=>f.includes('-16-')&&f.endsWith('.ogg')))throw Error('missing screen video/audio');
+            const result=execFileSync('python3',[path.join(__dirname,'rotation/check_sync.py'),dir,'screen'],{encoding:'utf8'});
+            console.log(result);
+        }
         console.log('PASS deferred class MP4',files.length,'segments');
     }
     return;

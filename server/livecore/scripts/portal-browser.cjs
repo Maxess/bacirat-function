@@ -35,6 +35,10 @@ module.exports=async function test(browser,origin,ticket,fixture){
             return reply('text/html; charset=utf-8',`<!doctype html><html dir="rtl" lang="fa"><link rel="stylesheet" href="/classroom.css"><script type="module" src="/pion-room.js"></script><main class="school-main room-main">${read(role+'.html')}</main></html>`);
         });
         if(role==='student')await p.evaluateOnNewDocument(()=>Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:undefined}));
+        if(process.env.SCREEN_SYNC)await p.evaluateOnNewDocument(()=>{
+            window.testPCs=[];
+            window.RTCPeerConnection=class extends RTCPeerConnection{constructor(...args){super(...args);testPCs.push(this);}};
+        });
         await p.goto(origin);
         if(role==='teacher'){
             await p.waitForSelector('#staff-start:not([hidden])',{timeout:4000});
@@ -67,8 +71,10 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.mouse.move(box.left+20,box.top+20);await a.mouse.down();
         await new Promise(resolve=>setTimeout(resolve,130));
         await a.mouse.move(box.left+80,box.top+50,{steps:5});
-        await b.waitForFunction(()=>document.querySelector('#board-ink + canvas')?.getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
-        console.log('PASS live preview before pointer up');
+        await b.waitForFunction(()=>document.querySelector(".ink-writer")?.textContent==="مدرس",{polling:30,timeout:2500});
+        await b.waitForFunction(()=>document.querySelector("#board-ink + canvas")?.getContext("2d").getImageData(0,0,1280,800).data.some(v=>v),{polling:30,timeout:2500});
+        assert.equal(await a.$$eval('.board-toolbar button[data-ink]',nodes=>nodes.length),6);
+        console.log('PASS live preview with author and swatches before pointer up');
         await a.mouse.up();
         await b.waitForFunction(()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
         await a.evaluate(()=>[...document.querySelectorAll('.board-toolbar button')].find(b=>b.textContent==='بازگشت قلم').click());
@@ -136,6 +142,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});
         if(process.env.MOVIE_TEST){
             assert.equal(await b.$('[data-movie-view]'),null);
+            assert.ok(await a.$eval('#camera-strip figure',n=>n.querySelector('button').getBoundingClientRect().top>=n.querySelector('video').getBoundingClientRect().bottom));
             for(const key of ['camera','board']){
                 const selector=`[data-movie-view=${key}]`;
                 for(const state of ['false','true']){
@@ -143,6 +150,37 @@ module.exports=async function test(browser,origin,ticket,fixture){
                     await a.waitForFunction((selector,state)=>document.querySelector(selector)?.getAttribute('aria-pressed')===state,{},selector,state);
                 }
             }
+        }
+        if(process.env.SCREEN_SYNC){
+            await a.evaluate(async()=>{
+                document.querySelector('#microphone').click();
+                const c=document.createElement('canvas');c.width=960;c.height=540;
+                const ctx=c.getContext('2d',{willReadFrequently:true}),audio=new AudioContext();await audio.resume();
+                const dest=audio.createMediaStreamDestination(),osc=audio.createOscillator(),gain=audio.createGain();
+                gain.gain.value=0;osc.connect(gain).connect(dest);osc.start();
+                const stream=c.captureStream(0);stream.addTrack(dest.stream.getAudioTracks()[0]);
+                const start=performance.now();
+                setInterval(()=>{
+                    const elapsed=performance.now()-start,on=Math.floor(elapsed/2000)%2;
+                    ctx.fillStyle=on?'white':'black';ctx.fillRect(0,0,1280,720);
+                    ctx.fillStyle='red';ctx.fillRect(elapsed%1200,0,60,80);stream.getVideoTracks()[0].requestFrame();gain.gain.value=on*.3;
+                },83);
+                navigator.mediaDevices.getDisplayMedia=async()=>stream;
+                document.querySelector('#screen-toggle').click();
+            });
+            await b.waitForFunction(()=>document.querySelector('#screen-panel video')?.videoWidth>0,{timeout:8000});
+            const count=await b.evaluate(async()=>{
+                const video=document.querySelector('#screen-panel video');video.scrollIntoView();let count=0;
+                const tick=()=>{count++;video.requestVideoFrameCallback(tick);};tick();
+                await new Promise(resolve=>setTimeout(resolve,24200));return {painted:count,decoded:video.webkitDecodedFrameCount,total:video.getVideoPlaybackQuality().totalVideoFrames};
+            });
+            console.log('screen frames',count);assert.ok(count.total>200);
+            for(const page of [a,b])console.log(await page.evaluate(async()=>{
+                const rows=[];
+                for(const pc of testPCs)if(pc.connectionState==='connected')(await pc.getStats()).forEach(r=>{
+                    if(r.kind==='video'&&['inbound-rtp','outbound-rtp'].includes(r.type))rows.push([r.type,r.frameWidth,r.framesSent,r.framesDecoded,r.framesDropped,r.qualityLimitationReason,r.packetsLost,r.totalPacketSendDelay,r.packetsSent]);
+                });return rows;
+            }));
         }
         await b.evaluate(()=>document.querySelector('#audio-only').click());
         await b.waitForFunction(()=>!document.querySelector('#camera-strip video')&&!!document.querySelector('#audio-tracks audio'));

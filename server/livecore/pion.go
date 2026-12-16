@@ -12,6 +12,7 @@ import (
 // Links belong to the room actor. Packet readers use only the atomic gate;
 // neither ICE nor RTP blocks the classroom command loop.
 type link struct {
+	mediaClock      mediaClock
 	recorder        trackRecorder
 	generation      uint64
 	voiceSeq        uint16
@@ -157,7 +158,13 @@ func (s *Session) offer(c command) (string, error) {
 		if c.Rights == ArchiveBoard && (!pub || !s.member.Staff || (s.capture == nil && !s.timelineOwner)) {
 			return ErrDenied
 		}
-		if len(s.links) >= 12 || s.links[c.ID] != nil {
+		// Reserve four additional transports for sending and receiving a
+		// screen with audio, even when cameras occupy the regular budget.
+		limit := 12
+		if c.Rights == Screen || c.Rights == ScreenSound {
+			limit = 16
+		}
+		if len(s.links) >= limit || s.links[c.ID] != nil {
 			return ErrFull
 		}
 		if pub {
@@ -254,11 +261,12 @@ func (s *Session) offer(c command) (string, error) {
 		}
 	})
 	if pub {
-		pc.OnTrack(func(t *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		pc.OnTrack(func(t *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
 			if !strings.EqualFold(t.Codec().MimeType, codec.MimeType) || !l.ssrc.CompareAndSwap(0, uint32(t.SSRC())) {
 				return
 			}
 			defer cleanup()
+			go s.reports(l, receiver)
 			q := s.capture.start(s.room.key, l, c.Composite)
 			if q != nil {
 				defer close(q)
@@ -320,7 +328,8 @@ func handleFeedback(sender *webrtc.RTPSender, source *link) {
 			return
 		}
 		for _, pkt := range packets {
-			if _, ok := pkt.(*rtcp.PictureLossIndication); ok {
+			switch pkt.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 				source.keyframe()
 			}
 		}

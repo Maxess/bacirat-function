@@ -71,6 +71,9 @@ func (r *reorder) drain(now time.Time, flush bool) time.Duration {
 // backlog; a slow listener must not stop the shared ICE ingress reader.
 func (l *link) receive(t *webrtc.TrackRemote, q chan arrival) {
 	size := 128
+	if l.source == Screen {
+		size = 384
+	}
 	if l.audio() {
 		size = 16
 	}

@@ -135,13 +135,14 @@ async function toggle(source,id,bit){
     if(!ready||!(rights&bit))return;
     const entry={id,stops:[]};local.set(source,entry);
     try{
-        const stream=source==='screen'?await navigator.mediaDevices.getDisplayMedia({video:true,audio:true}):
+        const stream=source==='screen'?await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:960,max:1280},height:{ideal:540,max:720},frameRate:{ideal:12,max:12}},audio:true}):
             await navigator.mediaDevices.getUserMedia(source==='mic'?{audio:true}:{video:{width:{ideal:480},frameRate:{ideal:15}}});
         if(closed||local.get(source)!==entry||!(rights&bit)){stream.getTracks().forEach(t=>t.stop());return;}
         entry.stream=stream;
         if(source==='mic'){level(identity,stream.getAudioTracks()[0]);unlockSound();}
         for(const t of stream.getTracks()){
             const kind=source==='screen'&&t.kind==='audio'?'screenAudio':source;
+            if(kind==='screen'&&'contentHint' in t)t.contentHint='detail';
             entry.stops.push(room.media.maintain(kind,t));
             if(kind==='camera'&&staff&&!navigator.connection?.saveData&&t.getSettings().width>=360)
                 entry.stops.push(room.media.maintain('cameraLow',t));
@@ -154,7 +155,7 @@ async function toggle(source,id,bit){
 function roster(){
 
     rights=room.people.get(identity)?.Rights||0;
-    el('board-scroll').dataset.ink=rights&8?'yes':'no';penBox.hidden=!(rights&8);
+    el('board-scroll').dataset.ink=rights&8?'yes':'no';penBox.hidden=!(rights&8);penBox.style.display=rights&8?'inline-flex':'none';
     if(!(rights&8)&&points.length){points=[];paint();}
     for(const [name,id,bit] of controls){
         if(!(rights&bit))stop(name);
@@ -216,7 +217,7 @@ const bar=root.querySelector('.board-toolbar'),label=document.createElement('spa
 let book='',ink=0,pdfTask,rendering,serial=0,teaching=false;
 const pageKey=(b,n)=>`${b}:${n}`;
 const currentPage=()=>({Book:book,Number:page});
-const paper=el('board-paper');paper.width=canvas.width;paper.height=canvas.height;
+const paper=el('board-paper');paper.getContext('2d',{willReadFrequently:true});paper.width=canvas.width;paper.height=canvas.height;
 let visible=false,rendered=false,lastWatch;
 const viewportObserver=new IntersectionObserver(([entry])=>{
     visible=entry.isIntersecting&&entry.intersectionRatio>0;watch();
@@ -321,7 +322,12 @@ fileInput.onchange=async()=>{
         if(closed||deck!==d||local.has('screen'))throw Error();
         await paintDeck(d,1);
         if(closed||deck!==d)throw Error();
-        const stream=paper.captureStream(d.video?12:2);
+        // Sample only after painting. Independent capture and draw timers
+        // can queue old frames under encoder load.
+        const manual=typeof globalThis.CanvasCaptureMediaStreamTrack?.prototype?.requestFrame==='function';
+        const stream=paper.captureStream(manual?0:(d.video?12:2));
+        const imageTrack=stream.getVideoTracks()[0];
+        imageTrack.requestFrame?.();
         if(d.video){
             const audio=d.video.captureStream?.().getAudioTracks()[0];
             if(audio)stream.addTrack(audio);else info('مرورگر صدای فیلم را به کلاس نمی‌فرستد.');
@@ -329,6 +335,7 @@ fileInput.onchange=async()=>{
         d.timer=setInterval(()=>{
             if(d.video&&!d.video.paused)fitMedia(d.video,d.video.videoWidth,d.video.videoHeight);
             else paper.getContext('2d').drawImage(paper,0,0,1,1,0,0,1,1);
+            imageTrack.requestFrame?.();
         },d.video?83:600);
         const entry={id:'screen-toggle',deck:true,stream,stops:[]};local.set('screen',entry);
         for(const t of stream.getTracks())entry.stops.push(room.media.maintain(t.kind==='audio'?'screenAudio':'screen',t));
@@ -409,20 +416,25 @@ function arrange(){
 }
 compact.addEventListener('change',arrange);arrange();
 const colors=['#168e85','#2272dc','#db3b52','#25283a','#f5be21','#ffffff'];
-const pens=document.createElement('select');pens.setAttribute('aria-label','نوع قلم');
-['سبز','آبی','قرمز','مشکی','برجسته‌ساز','پاک‌کن'].forEach((name,i)=>pens.add(new Option(name,i)));
 const penBox=document.createElement('span'),nib=glyph('pen');
-const penButton=button('',()=>{
-    moving=false;drag=null;points=[];
-    if(ink>=4){pens.value='0';pens.onchange();}
-    renderView();
-});
+penBox.style.cssText='align-items:center;gap:5px;flex-wrap:wrap';
+const penButton=button('',()=>chooseInk(ink>=4?0:ink));
 penButton.id='board-pen';penButton.title='بازگشت به قلم و نوشتن';
-penButton.setAttribute('aria-label',penButton.title);penButton.setAttribute('aria-pressed','true');
-penButton.append(nib);penButton.style.cssText='padding:6px;border-radius:9px;cursor:pointer';
-penBox.append(penButton,pens);nib.style.verticalAlign='middle';
-pens.onchange=()=>{moving=false;drag=null;renderView();ink=Number(pens.value);nib.style.color=ink===5?'#64748b':colors[ink];};
-pens.onchange();bar.append(penBox);
+penButton.setAttribute('aria-label',penButton.title);penButton.append(nib);
+penButton.style.cssText='padding:6px;border-radius:9px;cursor:pointer';
+penBox.append(penButton);
+const swatches=['سبز','آبی','قرمز','مشکی','برجسته‌ساز','پاک‌کن'].map((name,i)=>{
+    const b=document.createElement('button');b.type='button';b.title=name;b.dataset.ink=i;
+    b.setAttribute('aria-label',name);b.onclick=()=>chooseInk(i);
+    b.style.cssText=`background:${colors[i]};border:1px solid #64748b66;border-radius:5px;min-width:24px;width:24px;height:24px;min-height:24px;padding:0;cursor:pointer;color:#334155`;
+    if(i===5)b.textContent='⌫';
+    penBox.append(b);return b;
+});
+function chooseInk(i){
+    moving=false;drag=null;ink=i;renderView();nib.style.color=i===5?'#64748b':colors[i];
+    swatches.forEach((b,j)=>{b.setAttribute('aria-pressed',String(j===i));b.style.outline=j===i?'2px solid var(--ink)':'none';b.style.outlineOffset='2px';});
+}
+chooseInk(0);bar.append(penBox);
 if(staff){
     for(const b of [minus,zoom,plus,pan]){b.hidden=false;bar.append(b);}
     minus.onclick=()=>publishView({...view,Zoom:Math.max(100,view.Zoom-25)});
@@ -469,7 +481,24 @@ const fitBoard=new ResizeObserver(([{contentRect:r}])=>{
     }
 });
 fitBoard.observe(el('board-scroll'));
-const previews=new Map();
+const previews=new Map(),writers=new Map();
+function hideWriter(user){
+    const tag=writers.get(user);if(!tag)return;
+    clearTimeout(tag.timer);tag.remove();writers.delete(user);
+}
+function writer(user,p){
+    if(!p)return;
+    let tag=writers.get(user);
+    if(!tag){
+        tag=document.createElement('span');tag.className='ink-writer';tag.textContent=displayName(user);
+        tag.style.cssText='position:absolute;z-index:6;pointer-events:none;padding:2px 6px;color:white;background:#12364ce6;border-radius:6px;max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.6;direction:rtl';
+        el('board-stage').append(tag);writers.set(user,tag);
+    }
+    tag.style.left=(100*p.X/65535)+'%';tag.style.top=(100*p.Y/65535)+'%';
+    tag.style.fontSize='11px';tag.style.transformOrigin=(p.X>32767?'right':'left')+' '+(p.Y>32767?'bottom':'top');
+    tag.style.transform=`translate(${p.X>32767?'-100%':'0'},${p.Y>32767?'-100%':'0'}) scale(${100/view.Zoom}) translate(${p.X>32767?-7:7}px,${p.Y>32767?-7:7}px)`;
+    clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(user),950);
+}
 let overlay,previewFrame,activePointer,lastPreview=0;
 function refreshPreview(){
     if(previewFrame)return;
@@ -496,6 +525,7 @@ function stroke(line,style=0,ctx=canvas.getContext('2d')){
 }
 function paint(){
     for(const user of previews.keys())dropPreview(user);
+    for(const user of writers.keys())hideWriter(user);
     label.textContent=(isDeck()?'فایل • ':book==='official'?'کتاب • ':'تخته • ')+(book==='official'||isDeck()?page:page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1280,800);
     for(const line of pages.get(pageKey(book,page))||[])stroke(line.Points,line.Ink);
 }
@@ -514,6 +544,7 @@ function draw(e,final=false){
         if(points.length===96){send({Op:'draw',Points:points,Ink:ink,Page:currentPage()});points=[p];}
     }
     if(path.length>1)stroke(path,ink);
+    writer(identity,points.at(-1));
     const now=performance.now();
     if(!final&&points.length>1&&now-lastPreview>=100&&room.ws?.bufferedAmount<8192){
         send({Op:'preview',Points:points,Ink:ink,Page:currentPage()});lastPreview=now;
@@ -545,10 +576,12 @@ canvas.onlostpointercapture=canvas.onpointercancel=e=>{
 };
 function event({Snapshot:s,Event:e,error,Preview}){
     if(Preview){
-        const user=Preview.Member.User;dropPreview(user);
+        const user=Preview.Member.User;dropPreview(user);writer(user,Preview.Points.at(-1));
         Preview.timer=setTimeout(()=>dropPreview(user),900);previews.set(user,Preview);refreshPreview();return;
     }
     if(e?.Kind===5||e?.Kind===2)dropPreview(e.Member.User);
+    if(e?.Kind===2)hideWriter(e.Member.User);
+    if(e?.Kind===5)writer(e.Member.User,e.Points.at(-1));
     if(error){points=[];paint();info('فرمان اجرا نشد؛ مجوز و ظرفیت را بررسی کنید. حداقل یک تصویر در ضبط لازم است.');return;}
     if(s){
         attendance.clear();for(const [id,p] of Object.entries(s.Presence||{}))attendance.set(id,p);
@@ -657,20 +690,20 @@ let refreshArchive;
 function refreshViews(){
     for(const b of document.querySelectorAll('[data-movie-view]'))b.updateView?.();
 }
-function viewButton(key,host,user=identity,overlay=false){
+function viewButton(key,host,user=identity,belowVideo=false){
     if(!staff||root.dataset.movies!=='yes'||!host)return;
     const bit={board:64,camera:2,screen:4}[key];
     const label={board:'تخته',camera:'وب‌کم',screen:'اشتراک صفحه'}[key];
     const b=document.createElement('button');b.type='button';b.dataset.movieView=key;b.dataset.user=user;
     b.style.cssText='font:inherit;font-size:11px;white-space:nowrap;border-radius:12px;padding:4px 9px;cursor:pointer;z-index:2;max-width:100%';
-    if(overlay)Object.assign(b.style,{position:'absolute',top:'4px',right:'4px'});
+    if(belowVideo)Object.assign(b.style,{position:'static',display:'block',margin:'3px auto',fontSize:'10px',lineHeight:'16px',minHeight:'20px',padding:'1px 4px',borderRadius:'6px',whiteSpace:'normal'});
     b.updateView=()=>{
         const m=room.people.get(user),on=!(m?.Excluded&bit);
         b.hidden=key==='board'&&!owner;
         b.disabled=!m||(key==='board'&&!(m.Sources&64));
         b.setAttribute('aria-pressed',String(on));
         b.style.background=on?'#115e59':'#334155';b.style.color='white';b.style.border='1px solid '+(on?'#2dd4bf':'#94a3b8');
-        b.textContent=(on?'✓ ':'○ ')+(overlay?'':label+' • ')+'نمایش در ضبط';
+        b.textContent=(on?'✓ ':'○ ')+(belowVideo?'':label+' • ')+'نمایش در ضبط';
         b.title=label+' '+displayName(user)+' • فقط تصویر؛ صدا تغییر نمی‌کند';b.setAttribute('aria-label',b.title);
     };
     b.onclick=e=>{
@@ -690,7 +723,7 @@ function archiveBoard(){
     let target=document.createElement('canvas');
     const stage=document.createElement('canvas');
     target.width=stage.width=1280;target.height=stage.height=800;
-    let output=target.getContext('2d',{alpha:false});
+    let output=target.getContext('2d',{alpha:false,willReadFrequently:true});
     const g=stage.getContext('2d',{alpha:false});
     function frame(){
         const z=view.Zoom/100;
@@ -723,9 +756,10 @@ function archiveBoard(){
     function publish(){
         if(track){
             target=document.createElement('canvas');target.width=1280;target.height=800;
-            output=target.getContext('2d',{alpha:false});output.drawImage(stage,0,0);
+            output=target.getContext('2d',{alpha:false,willReadFrequently:true});output.drawImage(stage,0,0);
         }
-        const next=target.captureStream(12).getVideoTracks()[0];
+        const manual=typeof globalThis.CanvasCaptureMediaStreamTrack?.prototype?.requestFrame==='function';
+        const next=target.captureStream(manual?0:12).getVideoTracks()[0];
         if(!next)throw Error('capture unavailable');
         track=next;
         stop=room.media.maintain('archive',track);

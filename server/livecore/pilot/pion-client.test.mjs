@@ -9,7 +9,7 @@ test('weak mode keeps both audio paths, resumes and rebinds without old remote S
  const peer={User:'teacher',SID:'old'};
  for(const source of ['mic','screenAudio','camera','screen']) media.maintain(source,null,peer,()=>{});
  await settle();assert.equal(live.size,4);
- media.setConstrained(true);await settle();assert.deepEqual([...live],['mic','screenAudio']);
+ media.setConstrained(true);await settle();assert.deepEqual([...live],['mic','screenAudio','screen']);
  media.setConstrained(false);await settle();assert.equal(live.size,4);
  media.socket.dispatchEvent(new Event('close'));assert.equal(live.size,0);
  const next=Object.assign(new EventTarget(),{readyState:1});media.rebind(next,{},[peer]);await settle();assert.equal(live.size,4);
@@ -66,4 +66,19 @@ test('speaker changes reuse one Opus receiver; idle and self never play',()=>{
  }
  assert.equal(live.length,1);assert.deepEqual(seen,[['a',true],['a',false],['b',true],['b',false],['a',true],['a',false]]);
  room.clearReceivers();assert.equal(live.length,0);
+});
+
+test('screen remains available when joining under pressure and adapts sender resolution',async()=>{
+ const media=new ClassroomMedia(Object.assign(new EventTarget(),{readyState:1}));
+ media.setConstrained(true);
+ let starts=0,limits;
+ media.open=async()=>{starts++;return {pc:{connectionState:'connected'},detach(){}}};
+ media.maintain('screen',null,{User:'teacher',SID:'a'},()=>{});
+ await settle();assert.equal(starts,1);
+ const pc={getSenders:()=>[{track:{getSettings:()=>({width:1920})},getParameters:()=>({encodings:[{}]}),setParameters:p=>{limits=p.encodings[0]}}]};
+ await media.limit(pc,'screen');assert.equal(limits.maxBitrate,420000);
+ assert.equal(1920/limits.scaleResolutionDownBy,720);
+ media.setConstrained(false);await settle();assert.equal(starts,1);
+ await media.limit(pc,'screen');assert.equal(limits.maxBitrate,1500000);
+ assert.equal(1920/limits.scaleResolutionDownBy,960);media.close();
 });

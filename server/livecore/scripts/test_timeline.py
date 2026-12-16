@@ -35,3 +35,27 @@ class Timeline(unittest.TestCase):
             self.assertEqual(colors(45),[False]*3)
             pcm=subprocess.check_output(cmd+['-i',str(film),'-vn','-ar','8000','-ac','1','-f','s16le','-'])
             self.assertEqual([any(pcm[n*16000+4000:n*16000+12000]) for n in range(5)],[False,True,True,True,False])
+
+    def test_resolution_switch_does_not_reset_overlays(self):
+        import struct
+        cmd=[os.getenv('FFMPEG','ffmpeg'),'-nostdin','-v','error','-xerror']
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            path=root/'track-1700000004000-1700000000000-4-1.ivf'
+            with path.open('wb') as out:
+                for i,(color,size) in enumerate([('black','320x180'),('white','640x360'),
+                                                 ('black','160x90'),('white','320x180')]):
+                    part=root/f'{i}.ivf'
+                    subprocess.run(cmd+['-f','lavfi','-i',f'color={color}:s={size}:r=5:d=1',
+                                        '-c:v','libvpx',str(part)],check=True)
+                    with part.open('rb') as src:
+                        header=src.read(32)
+                        if not i:out.write(header[:24]+struct.pack('<I',20)+header[28:])
+                        for j in range(5):
+                            n,_=struct.unpack('<IQ',src.read(12))
+                            out.write(struct.pack('<IQ',n,i*5+j)+src.read(n))
+            film=root/'film.mp4'
+            render(root,film)
+            data=subprocess.check_output(cmd+['-i',str(film),'-an','-vf','fps=1,crop=4:4:800:450,scale=1:1',
+                                              '-pix_fmt','gray','-f','rawvideo','-'])
+            self.assertEqual([v>128 for v in data],[False,True,False,True])

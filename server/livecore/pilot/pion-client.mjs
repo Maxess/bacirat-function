@@ -42,6 +42,7 @@ export class ClassroomMedia {
         want.reset=()=>{
             ++want.generation;
             clearTimeout(want.retry);
+            clearTimeout(want.firstFrame);
             clearTimeout(want.grace);
             want.live?.detach();
             want.live=null;
@@ -50,7 +51,7 @@ export class ClassroomMedia {
             want.reset();
             const generation=want.generation;
             if (!this.intents.has(want)||this.socket.readyState!==1||track?.readyState==='ended') return;
-            if (this.weak && (source==='camera'||source==='screen') && member) return;
+            if (this.weak && source==='camera' && member) return;
             const retry=()=>{
                 if (generation!==want.generation) return;
                 want.reset();
@@ -68,10 +69,25 @@ export class ClassroomMedia {
                     if (state==='connected') {clearTimeout(want.grace);want.tries=0;}
                     else if (state==='disconnected') {clearTimeout(want.grace);want.grace=setTimeout(retry,4500);}
                 };
+                if(source==='screen'&&member){
+                    want.recover=retry;want.stalls=0;
+                    // A late join can miss the only keyframe of a static slide.
+                    // Retry twice at most; never restart a decoded still image.
+                    want.firstFrame=setTimeout(async()=>{
+                        if(generation!==want.generation||live.pc.connectionState!=='connected')return;
+                        const stats=await live.pc.getStats().catch(()=>null);
+                        if(!stats||generation!==want.generation)return;
+                        let frames=0;
+                        stats.forEach(r=>{if(r.type==='inbound-rtp')frames+=r.framesDecoded||0;});
+                        if(!frames&&(want.blankRetries||0)<2){want.blankRetries=(want.blankRetries||0)+1;retry();}
+                    },8000);
+                    // Some browsers keep ICE connected after the remote track ends.
+                    for(const receiver of live.pc.getReceivers?.()||[])receiver.track?.addEventListener('ended',retry,{once:true});
+                }
                 live.pc.onconnectionstatechange=check;
                 check();
             } catch (e) {
-                if (e.message!=='media denied') retry();
+                if (e.message!=='media denied'||source==='screen'||source==='screenAudio') retry();
             }
         };
         const stop=()=>{this.intents.delete(want);want.reset();track?.removeEventListener('ended',stop);};
@@ -131,6 +147,13 @@ export class ClassroomMedia {
                             const last=streams.get(row.ssrc);streams.set(row.ssrc,row);
                             if(row.kind==='video'&&w.resetVideoStats){w.resetVideoStats=false;return;}
                             if(!last||last.ssrc!==row.ssrc) return;
+                            if(w.source==='screen'&&w.member&&w.live?.pc===pc&&Number.isFinite(row.framesDecoded)){
+                                // Static slides can legitimately produce no new RTP. Recover
+                                // only if incoming video cannot be decoded for two samples.
+                                const stuck=row.bytesReceived>last.bytesReceived&&row.framesDecoded===last.framesDecoded;
+                                w.stalls=stuck?w.stalls+1:0;
+                                if(w.stalls>=2){w.recover?.();return;}
+                            }
                             const lost=row.packetsLost-last.packetsLost;
                             const total=row.packetsReceived-last.packetsReceived+lost;
                             if(total>=20){measured=true;bad ||= lost/total>0.07;}
@@ -160,6 +183,7 @@ export class ClassroomMedia {
         for (const w of existing) {
             if (!['camera','screen'].includes(w.source)) continue;
             if (w.member) {
+                if(w.source==='screen')continue;
                 if(weak&&w.live)w.onTrack?.(null);
                 w.start();
             }
@@ -173,9 +197,13 @@ export class ClassroomMedia {
         const audio=['mic','screenAudio'].includes(source);
         const encoding=params.encodings[0];
         encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:25000,archive:this.weak?380000:900000,
-            camera:this.weak?50000:350000,screen:this.weak?70000:500000})[source];
-        if (!audio) encoding.maxFramerate=source==='cameraLow'||this.weak?8:15;
+            camera:this.weak?50000:350000,screen:this.weak?420000:1500000})[source];
+        if (!audio) encoding.maxFramerate=source==='screen'?(this.weak?8:12):source==='cameraLow'||this.weak?8:15;
         if (source==='cameraLow') encoding.scaleResolutionDownBy=3;
+        if(source==='screen'){
+            const width=sender.track?.getSettings?.().width||0;
+            encoding.scaleResolutionDownBy=Math.max(1,width/(this.weak?720:960));
+        }
         await sender.setParameters(params);
     }
     publish(source, track) {
@@ -222,7 +250,10 @@ export class ClassroomMedia {
                     ...(track ? {Op:'publish',...(this.composite?{Composite:true}:{})} : member.Slot?{Op:'subscribe',Slot:member.Slot}:{Op:'subscribe',User:member.User,SID:member.SID})}));
             });
             await pc.setRemoteDescription({type:'answer',sdp});
-            if (track) await this.limit(pc,source);
+            if (track) await this.limit(pc,source).catch(()=>{
+                // Unsupported sender parameters must not destroy a working share.
+                console.warn('Sender settings unavailable',source);
+            });
             return {pc,detach,video:Enabled=>{
                 if(this.links.has(ID)&&this.socket.readyState===1)this.socket.send(JSON.stringify({Op:'bundle-video',ID,Enabled}));
             }};
