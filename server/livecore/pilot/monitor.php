@@ -134,6 +134,7 @@ $bot=cl_rec_bot($provider);$groups=$bot?cl_rec_inventory($s->db,$provider):[]; ?
 <?php foreach($rows as $key=>$raw): $key=(string)$key;$r=monitorRow($s,$bucket,$key);if(!$r)continue;
 $lesson=isset($r['id'])?$s->get('lesson',$r['id']):null;
 $progress=$bucket==='pion_movies'?$s->get('movie-progress',$key):null;
+if (($progress['label']??'')==='در حال ساخت فیلم' && ($progress['at']??0)<time()-45) $progress['label']='پردازشگر بیش از ۴۵ ثانیه وضعیت ساخت را گزارش نکرده است';
 $status=match($bucket){
 'pion_active'=>($r['end']<=time()?'زمان پایان گذشته':'باز').(isset($r['movie'])?' · ضبط فعال':''),
 'active'=>!empty($r['orphan'])?'نشانگر بدون جلسه':($r['phase']??'باز'),
@@ -142,7 +143,8 @@ $status=match($bucket){
 default=>$r['state']??'در انتظار'}; ?>
 <section class="card"><strong><?=cl_html(($r['class_name']??$lesson['class_name']??('کلاس '.($r['class']??$r['class_id']??$key))).' · '.($r['subject']??$lesson['subject']??''))?></strong>
 <p><?=cl_html($status)?> · <?=cl_html($r['teacher_name']??$lesson['teacher_name']??'')?></p>
-<?php foreach(['start'=>'شروع','end'=>'پایان برنامه','ended'=>'پایان','after'=>'ساخت از','not_before'=>'ساخت از','expires'=>'انقضا'] as $field=>$caption)if(isset($r[$field])): ?><p><?=$caption?>: <bdi><?=$timeLabel($r[$field])?></bdi></p><?php endif ?>
+<?php foreach(['start'=>'شروع','end'=>'پایان برنامه','ended'=>'پایان','after'=>'زودترین زمان مجاز ساخت','not_before'=>'ساخت از','expires'=>'انقضا'] as $field=>$caption)if(isset($r[$field])): ?><p><?=$caption?>: <bdi><?=$timeLabel($r[$field])?></bdi></p><?php endif ?>
+<?php if(isset($progress['at'])): ?><p>آخرین وضعیت: <bdi><?=$timeLabel($progress['at'])?></bdi> · <bdi><?=cl_html((string)$key)?></bdi></p><?php endif ?>
 <?php if(isset($r['target']['title'])): ?><p>گروه: <?=cl_html($r['target']['title'])?></p><?php endif ?>
 <small><?=cl_html($bucket)?> · <?=cl_html($key)?></small>
 <?php foreach(monitorActions($bucket,$r) as $op=>$text): ?>

@@ -7,6 +7,17 @@ import delivery
 
 
 class Queue(unittest.TestCase):
+    def test_capture_failure_never_requests_permit(self):
+        epoch='c'*24
+        events=[]
+        def control(action, **args):
+            if action=='list': return [epoch]
+            events.append((action,args))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(queue,'WORK',Path(tmp)):
+            (Path(tmp)/epoch).mkdir(mode=0o700)
+            queue.dispatch(control,queue.process)
+        self.assertEqual(events,[('defer',dict(epoch=epoch,reason='capture'))])
+
     def test_receipt_retry_never_resends(self):
         epoch = 'b'*24
         calls = []

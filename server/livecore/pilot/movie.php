@@ -11,7 +11,7 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
         if ($s->rows('pion_active',1)||!cl_rec_offpeak($s,$cfg,time())) return [];
         $out=[];
         foreach ($s->rows('pion_movies',64) as $job) {
-            if ($job['after']<=time() && $job['expires']>time()) $out[]=$job['epoch'];
+            if ($job['after']<=time() && $job['expires']>time() && ($s->get('movie-progress',$job['epoch'])['retry_at']??0)<=time()) $out[]=$job['epoch'];
             if ($job['expires']<=time()) $s->delete('pion_movies',$job['epoch']);
         }
         return $out;
@@ -25,7 +25,20 @@ function movieCommand(ClassroomStore $s,array $cfg,array $input): array
         $s->put('movie-progress',$epoch,['label'=>'در حال ساخت فیلم','at'=>time()]);
         return ['continue'=>true,'retry_id'=>$job['retry_id']??''];
     }
-    if ($action==='check') return ['continue'=>true];
+    if ($action==='check') {
+        $s->put('movie-progress',$epoch,['label'=>'در حال ساخت فیلم','at'=>time()]);
+        return ['continue'=>true];
+    }
+    if ($action==='defer') {
+        $label=match($input['reason']??''){
+            'disk'=>'فضای آزاد کمتر از یک گیگابایت',
+            'capture'=>'ضبط ناقص یا زمان‌بندی نامعتبر رسانه',
+            'ffmpeg'=>'خطای FFmpeg هنگام ساخت فیلم',
+            'group'=>'خطا در بررسی دسترسی گروه',
+            default=>'خطای اجرای پردازشگر فیلم'};
+        $s->put('movie-progress',$epoch,['label'=>$label.' · منتظر تلاش مجدد','at'=>time(),'retry_at'=>time()+120]);
+        return ['saved'=>true];
+    }
     if ($action==='permit') {
         $s->put('movie-progress',$epoch,['label'=>'در انتظار تأیید گروه','at'=>time()]);
         $lesson=$s->get('lesson',$job['id']);

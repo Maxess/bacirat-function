@@ -61,17 +61,28 @@ def dispatch(control=portal, worker=media):
         if not re.fullmatch('[a-f0-9]{24}', epoch):
             continue
         try:
+            phase='render'
             status = worker(epoch)
+            if status.get('result')=='failed':
+                control('defer',epoch=epoch,reason=status['reason'])
+                continue
             while status.get('result') in ('ready','more'):
+                phase='group'
                 permit = control('permit', epoch=epoch)
                 if not permit or permit.get('epoch') != epoch:
                     break
+                phase='delivery'
                 status = worker(epoch, permit)
             if status.get('result') in ('accepted', 'uncertain', 'retry', 'rejected', 'size', 'missing'):
                 control('result', epoch=epoch, result=status['result'], receipt=status.get('receipt',''),
                         **({'diagnostic':status['diagnostic']} if status.get('diagnostic') else {}))
         except Exception:
-            print('Movie deferred; inspect private queue', file=sys.stderr)
+            print('Movie deferred',epoch,phase,file=sys.stderr)
+            if phase != 'delivery':
+                try:
+                    control('defer',epoch=epoch,reason=phase)
+                except Exception:
+                    print('Movie progress unavailable',file=sys.stderr)
 
 
 def process(epoch, permit=None):
@@ -103,9 +114,16 @@ def process(epoch, permit=None):
         parts = job/'parts'
         if retry and not film.exists(): return dict(result='missing')
         if not film.exists():
-            if permit or shutil.disk_usage(job).free < 1024**3:
-                raise ValueError('storage reserve or missing film')
-            render(job, film)
+            if permit:
+                raise ValueError('missing film')
+            if shutil.disk_usage(job).free < 1024**3:
+                return dict(result='failed',reason='disk')
+            try:
+                render(job, film)
+            except (ValueError, subprocess.CalledProcessError) as exc:
+                reason = 'ffmpeg' if isinstance(exc, subprocess.CalledProcessError) else 'capture'
+                print('Movie deferred',epoch,reason,exc.returncode if reason=='ffmpeg' else str(exc),file=sys.stderr)
+                return dict(result='failed',reason=reason)
         if film.is_symlink() or not film.stat().st_size:
             return dict(result='size')
         videos = [film]
