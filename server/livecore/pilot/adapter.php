@@ -128,7 +128,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
             throw new ClassroomError(503,'پایان زنگ تأیید نشد؛ دوباره تلاش کنید.');
         }
         $current['ended']=$now;
-        pionQueue($s,$current);
+        $current=pionQueue($s,$current);
         return ['closed'=>true,'reportReady'=>pionImport($s,$current,$control)];
     }
     $new=false;
@@ -210,13 +210,19 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
 
 // Durable handoff. A failed import cannot reserve the classroom or overwrite
 // an existing report. Do not enqueue notifications for lab attendance.
-function pionQueue(ClassroomStore $s,array $bell): void
+function pionQueue(ClassroomStore $s,array $bell): array
 {
+    // Freeze the administrator's latest delay at closure, not at admission or retry.
+    if (isset($bell['movie'])) {
+        $settings=$s->get('portal','settings') ?? [];
+        $bell['movie']['delay']=cl_rec_delay($settings+['recording_delay_minutes'=>$bell['movie']['delay']]);
+    }
     $s->tx(static function()use($s,$bell){
         $s->put('pion_bell',$bell['key'],$bell);
         $s->put('pion_pending',$bell['key'],$bell);
         $s->delete('pion_active',(string)$bell['class']);
     });
+    return $bell;
 }
 function pionImport(ClassroomStore $s,array $bell,callable $control): bool
 {
