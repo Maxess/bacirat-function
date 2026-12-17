@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	MaxPeople  = 60
+	MaxPeople  = 220
 	MaxChat    = 120
 	MaxStrokes = 1600
 	MaxPoints  = 96
@@ -46,6 +46,7 @@ type Admission struct {
 	Staff     bool
 	Until     time.Time
 	Name      string
+	Limit     int
 }
 type Member struct {
 	Excluded  Rights `json:",omitempty"`
@@ -65,18 +66,19 @@ type Stroke struct {
 }
 type Message struct{ User, Text string }
 type Snapshot struct {
-	Recording  bool                `json:",omitempty"`
-	Presence   map[string]Presence `json:",omitempty"`
-	Supervised bool                `json:",omitempty"`
-	View       View
-	Teaching   bool `json:",omitempty"`
-	Page       Page
-	Pages      []PageInk
-	Room       Key
-	Seq        uint64
-	People     []Member
-	Chat       []Message
-	Board      []Stroke
+	GroupRights Rights              `json:",omitempty"`
+	Recording   bool                `json:",omitempty"`
+	Presence    map[string]Presence `json:",omitempty"`
+	Supervised  bool                `json:",omitempty"`
+	View        View
+	Teaching    bool `json:",omitempty"`
+	Page        Page
+	Pages       []PageInk
+	Room        Key
+	Seq         uint64
+	People      []Member
+	Chat        []Message
+	Board       []Stroke
 }
 type PageInk struct {
 	Page  Page
@@ -101,6 +103,7 @@ const (
 	Undo
 	ViewChanged
 	RecordingStarted
+	GroupGranted
 )
 
 type Event struct {
@@ -154,6 +157,7 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
+	groupRights Rights
 	movie       *Capture
 	exclusions  map[string]Rights
 	lanes       [voiceSlots]audioLane
@@ -452,7 +456,14 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		if !valid(a.User) || !valid(a.SID) {
 			return ErrInvalid
 		}
-		if len(st.people) >= MaxPeople && st.people[a.User] == nil {
+		limit := a.Limit
+		if limit < 0 || limit > MaxPeople {
+			return ErrInvalid
+		}
+		if limit == 0 {
+			limit = MaxPeople
+		}
+		if len(st.people) >= limit && st.people[a.User] == nil {
 			return ErrFull
 		}
 		for _, p := range st.people {
@@ -470,6 +481,8 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		s = &Session{room: r, screenDemand: make(chan struct{}, 1), events: make(chan Event, 64), member: Member{Excluded: st.exclusions[a.User], Name: a.Name, User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
 		if a.Staff {
 			s.member.Rights = all
+		} else {
+			s.member.Rights = st.groupRights
 		}
 		st.emit(Event{Kind: Joined, Member: s.member})
 		if st.ended {
@@ -479,7 +492,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		if s.until.Before(st.next) {
 			st.next = s.until
 		}
-		snap = Snapshot{Recording: st.movie != nil, View: st.view, Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap = Snapshot{GroupRights: st.groupRights, Recording: st.movie != nil, View: st.view, Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		snap.Supervised = st.attendance.staff > 0
 		snap.Presence = map[string]Presence{}
 		for _, p := range st.people {
@@ -513,7 +526,7 @@ func (s *Session) apply(fn func(*state) error) error {
 func (s *Session) Leave() error {
 	return s.apply(func(st *state) error { st.remove(s, nil); st.emit(Event{Kind: Left, Member: s.member}); return nil })
 }
-func (st *state) setRights(p *Session, r Rights) {
+func (st *state) updateRights(p *Session, r Rights) {
 	if p.member.Rights != r {
 		for _, l := range p.links {
 			if l.listen == nil && l.upstream == nil && l.required()&r == 0 {
@@ -521,6 +534,11 @@ func (st *state) setRights(p *Session, r Rights) {
 			}
 		}
 		p.member.Rights = r
+	}
+}
+func (st *state) setRights(p *Session, r Rights) {
+	if p.member.Rights != r {
+		st.updateRights(p, r)
 		st.emit(Event{Kind: Granted, Member: p.member})
 	}
 }
@@ -637,6 +655,30 @@ func (s *Session) preview(c command) error {
 				}
 			}
 		}
+		return nil
+	})
+}
+
+// Apply the policy and current rights in one room transaction. One event
+// avoids overflowing the bounded queues on a full-class permission change.
+func (s *Session) grantGroup(bit Rights, enabled bool) error {
+	return s.apply(func(st *state) error {
+		if !s.member.Staff || (bit != Mic && bit != Camera && bit != Write) {
+			return ErrDenied
+		}
+		change := func(r Rights) Rights {
+			if enabled {
+				return r | bit
+			}
+			return r &^ bit
+		}
+		st.groupRights = change(st.groupRights)
+		for _, p := range st.people {
+			if !p.member.Staff {
+				st.updateRights(p, change(p.member.Rights))
+			}
+		}
+		st.emit(Event{Kind: GroupGranted, Member: Member{Rights: bit}, Enabled: enabled})
 		return nil
 	})
 }

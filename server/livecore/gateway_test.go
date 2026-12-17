@@ -29,7 +29,7 @@ func start(t *testing.T) *lab {
 	return &lab{g, "ws" + strings.TrimPrefix(sv.URL, "http") + "/live/ws", t, time.Now().Unix() + 600}
 }
 func (l *lab) ticket(id int) string {
-	b, _ := json.Marshal(Request{false, "test", "epoch", fmt.Sprint(id), fmt.Sprintf("PA_%d", id), id == 0, l.deadline, ""})
+	b, _ := json.Marshal(Request{false, "test", "epoch", fmt.Sprint(id), fmt.Sprintf("PA_%d", id), id == 0, l.deadline, "", 0})
 	w := httptest.NewRecorder()
 	l.Control(w, httptest.NewRequest("POST", "/ticket", bytes.NewReader(b)))
 	var token struct{ Ticket string }
@@ -109,7 +109,7 @@ func TestSocketFlow(t *testing.T) {
 	if l.read(c).Event.Kind != Ended {
 		t.Fatal("end")
 	}
-	if _, err := l.issue(Request{false, "test", "epoch", "2", "PA_2", false, l.deadline, ""}); err == nil {
+	if _, err := l.issue(Request{false, "test", "epoch", "2", "PA_2", false, l.deadline, "", 0}); err == nil {
 		t.Fatal("reopened")
 	}
 }
@@ -146,7 +146,7 @@ func TestSockets31(t *testing.T) {
 
 func TestPilotLimitsAndMediaRevocation(t *testing.T) {
 	l := start(t)
-	req := Request{false, "chat:test", "epoch", "teacher-1", "PA_1", true, l.deadline, ""}
+	req := Request{false, "chat:test", "epoch", "teacher-1", "PA_1", true, l.deadline, "", 0}
 	key, err := l.issue(req)
 	if err != nil {
 		t.Fatal(err)

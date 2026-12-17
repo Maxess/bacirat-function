@@ -123,3 +123,7 @@ main nav.portal-rail a:hover:before { background:var(--accent); }
   main.panel,main.school-main:not(.room-main) { width:94%; }
   .panel section,.school-main .card,details { max-width:100%; overflow-x:auto; }
 }
+.school-main .class-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr)); gap:14px; }
+.school-main .class-grid a.class-link { display:grid; place-items:center; min-height:110px; padding:18px; text-align:center; color:var(--ink); border:1px solid #344b65; border-inline-start:4px solid #5acdb4; background:#15263a; border-radius:16px; }
+.school-main .class-grid a.class-link:is(:hover,:focus-visible) { background:#16403f; border-color:var(--accent); color:var(--accent); }
+@media(max-width:540px){.school-main .class-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.school-main .class-grid a.class-link{min-height:90px;padding:10px}}

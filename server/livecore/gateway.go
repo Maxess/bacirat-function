@@ -49,6 +49,7 @@ type Request struct {
 	Staff                    bool
 	Deadline                 int64
 	Name                     string
+	Limit                    int
 }
 
 func (g *Gateway) issue(req Request) (string, error) {
@@ -91,7 +92,7 @@ func (g *Gateway) issueWithCapture(req Request, capture *Capture) (string, error
 	if _, err := g.core.Open(k, until); err != nil {
 		return "", err
 	}
-	g.pending[key] = ticket{req.Timeline && capture != nil, capture, Admission{k, req.User, req.SID, req.Staff, until, req.Name}, now.Add(15 * time.Second)}
+	g.pending[key] = ticket{req.Timeline && capture != nil, capture, Admission{k, req.User, req.SID, req.Staff, until, req.Name, req.Limit}, now.Add(15 * time.Second)}
 	return key, nil
 }
 func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
@@ -269,6 +270,11 @@ func (g *Gateway) execute(s *Session, c command) error {
 		return s.boardMode(c.Op == "teach", c.Enabled)
 	case "clear":
 		return s.Clear()
+	case "group-grant":
+		if !strings.HasPrefix(s.room.key.Lesson, "pion:") {
+			return ErrDenied
+		}
+		return s.grantGroup(c.Rights, c.Enabled)
 	case "grant":
 		if strings.HasPrefix(s.room.key.Lesson, "media:") {
 			transport := strings.TrimPrefix(s.room.key.Lesson, "media:")

@@ -110,7 +110,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     header('Location: /?monitor=1',true,303);exit;
 }
 // The endpoint is served behind the same active super-admin check as actions.
-function monitorHealth(ClassroomStore $s): array
+function monitorHealth(ClassroomStore $s,array $config=[]): array
 {
     $read=static fn($file)=>(string)@file_get_contents($file);
     $root='/sys/fs/cgroup/system.slice/baci-live.service/';
@@ -134,7 +134,7 @@ function monitorHealth(ClassroomStore $s): array
     $max=trim($read($root.'memory.max'));
     $quota=preg_split('/\s+/',trim($read($root.'cpu.max')));
     $cpuLimit=is_numeric($quota[0])&&($quota[1]??0)>0?min($cores,$quota[0]/$quota[1]):$cores;
-    $seatLimit=60; // livecore.MaxPeople; Pion does not read the legacy room setting.
+    $seatLimit=max(4,min(220,(int)($config['max_participants']??40)));
     $bytes=is_numeric($memory)?(int)$memory:null;
     $memFree=$ram&&$free!==null?$free-.2*$ram:null;
     if(is_numeric($max)&&$bytes!==null&&$memFree!==null)$memFree=min($memFree,.8*$max-$bytes);
@@ -171,7 +171,7 @@ function monitorHealth(ClassroomStore $s): array
 }
 if(($_GET['pulse']??'')==='1'){
     header('Cache-Control: private, no-store');header('Content-Type: application/json');
-    echo json_encode(monitorHealth($s),JSON_THROW_ON_ERROR);exit;
+    echo json_encode(monitorHealth($s,$config),JSON_THROW_ON_ERROR);exit;
 }
 if(($_GET['pulse']??'')==='js'){
     header('Cache-Control: private, no-store');header('Content-Type: application/javascript'); ?>
@@ -488,7 +488,7 @@ foreach(MONITOR_QUEUES as $bucket=>$label){
 }
 $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 ?>
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=531">
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=532">
 <main class="panel"><header><strong><b>ب</b> مانیتور</strong><input class="rail-switch" id="rail-switch" type="checkbox" aria-label="منوی پرتال"><label class="rail-handle" for="rail-switch">☰ منوی پرتال</label><nav class="portal-rail"><a href="/">پنل مدیر</a><a href="/?app=room&amp;view=classes">کلاس‌ها</a><a href="/?app=room&amp;view=reports">حضور و غیاب</a><a href="/?app=room&amp;view=textbooks">کتاب‌های درسی</a><a href="/?app=room&amp;view=recordings">گروه‌ها و ضبط</a><a href="/?monitor=1">تازه‌سازی</a></nav></header>
 <?php if(isset($_SESSION['monitorNotice'])): ?><p role="status"><?=cl_html($_SESSION['monitorNotice'])?></p><?php unset($_SESSION['monitorNotice']);endif ?>
 <h2>وضعیت زندهٔ کلاس‌ها</h2><p id="pulse" role="status">در حال دریافت آمار…</p>
@@ -500,7 +500,7 @@ $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 <label for="port-speed">سرعت تضمینی خروجی سرور (مگابیت‌ بر ثانیه)</label>
 <input type="number" min="0.1" step="any" id="port-speed" dir="ltr" placeholder="مثلاً 500">
 <small>فقط در همین مرورگر ذخیره می‌شود. بدون این عدد، تخمین شبکه لحاظ نمی‌شود.</small></div>
-<small>حداکثر ۱۲ نمونهٔ اخیر، با ۲۰٪ ذخیرهٔ منابع. جای خالی در تخمین منابع دخالت ندارد. سقف فعلی هر اتاق Pion با احتساب مدرس ۶۰ نفر است. این عدد مجوز ورود نیست و با تغییر تعداد دوربین‌ها یا اشتراک صفحه تغییر می‌کند.</small>
+<small>حداکثر ۱۲ نمونهٔ اخیر، با ۲۰٪ ذخیرهٔ منابع. جای خالی در تخمین منابع دخالت ندارد. ظرفیت هر کلاس از تنظیمات خوانده می‌شود (با احتساب مدرس، حداکثر ۲۲۰ نفر). تخمین منابع مجوز ورود نیست و با تغییر تعداد دوربین‌ها یا اشتراک صفحه تغییر می‌کند.</small>
 </section>
 <details open><summary>پیش‌بینی کلاس و هزینهٔ فعالیت‌ها</summary><div id="forecast"></div></details>
 <div class="grid" id="health"></div>

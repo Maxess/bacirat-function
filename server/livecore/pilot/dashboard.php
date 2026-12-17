@@ -4,7 +4,7 @@ if (!empty($admin) && isset($_GET["monitor"])) {require __DIR__."/monitor.php";e
 $title=cl_school_name($db) ?: 'کلاس مجازی';
 ?>
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=531">
+<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=532">
 <main class="<?=$actor?'panel':'login'?>">
 <header><strong><b>ب</b> <?=cl_html($title)?></strong>
 <?php if ($actor): ?><form method="post"><?=$token?><button name="logout">خروج</button></form><?php endif ?></header>
@@ -75,7 +75,7 @@ if ($actor['role']==='teacher' && !cl_assigned($actor,$slot['teacher'])) continu
 <label>فاصلهٔ پایان کلاس تا شروع خودکار ساخت فیلم برای همهٔ کلاس‌ها (دقیقه)
 <input name="recordingDelay" type="text" inputmode="numeric" maxlength="3" pattern="[0-9۰-۹٠-٩]{1,3}" required value="<?=cl_rec_delay($config)?>"></label>
 <small>۱ تا ۷۲۰ دقیقه؛ پیش‌فرض ۱۸۰. برای کلاس‌هایی که از این پس بسته می‌شوند. تا پایان تأخیر و خالی شدن کلاس‌های فعال، پردازش فیلم شروع نمی‌شود.</small>
-<label>حداکثر افراد هر اتاق در موتور قبلی (سقف هر اتاق Pion مستقل و ۶۰ نفر است)<input name="capacity" type="number" required min="4" max="220" value="<?=(int)($config['max_participants']??4)?>"></label>
+<label>ظرفیت هر کلاس با احتساب دبیر و مدیر (۴ تا ۲۲۰ نفر)<input name="capacity" type="number" required min="4" max="220" value="<?=(int)($config['max_participants']??4)?>"></label>
 <?php if (function_exists('pionNoticeBatch')): ?>
 <fieldset><legend>اعلان پایان کلاس از طریق ربات مدرسه</legend>
 <label class="remember"><input type="checkbox" name="notice_present" <?=!empty($config['notice_present'])?'checked':''?>> ارسال زمان ورود و مدت حضور دانش‌آموزان حاضر</label>

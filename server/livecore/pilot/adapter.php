@@ -91,7 +91,7 @@ function pionAdmission(ClassroomStore $s,array $class,array $actor,array $lab): 
     if (cl_active($s,$class['id'])) throw new ClassroomError(403,'ابتدا کلاس عادی را ببندید.');
     $room='c'.$class['id'].'-'.$lab['epoch'];
     $reply=pilotControl('ticket',$room,['User'=>$actor['identity'],'SID'=>'PA_'.bin2hex(random_bytes(12)),
-        'Staff'=>cl_is_staff($actor),'Deadline'=>$lab['end']],true);
+        'Limit'=>cl_config()['max_participants'],'Staff'=>cl_is_staff($actor),'Deadline'=>$lab['end']],true);
     if (!preg_match('/^[a-f0-9]{64}$/D',$reply['ticket'] ?? '')) throw new ClassroomError(503,'ارتباط با هسته برقرار نشد.');
     return ['ticket'=>$reply['ticket']];
 }
@@ -223,7 +223,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
         $current['movie']=['target'=>$target,'delay'=>cl_rec_delay($cfg)];
     }
     $reply=$control($owner&&isset($current['movie'])?'record-ticket':'ticket','bell-'.$id.'-'.$current['epoch'],['User'=>$actor['identity'],'SID'=>'PA_'.bin2hex(random_bytes(12)),
-        'Timeline'=>$owner&&isset($current['movie']),'Name'=>cl_room_actor_name($actor+['name'=>'']),'Staff'=>$staff,'Deadline'=>$current['end']],true);
+        'Limit'=>max(4,min(220,(int)($cfg['max_participants']??40))),'Timeline'=>$owner&&isset($current['movie']),'Name'=>cl_room_actor_name($actor+['name'=>'']),'Staff'=>$staff,'Deadline'=>$current['end']],true);
     if (!preg_match('/^[a-f0-9]{64}$/D',$reply['ticket'] ?? '')) throw new ClassroomError(503,'مجوز هسته دریافت نشد.');
     if ($new || $startRecording) {
         $s->db->beginTransaction();

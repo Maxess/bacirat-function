@@ -18,7 +18,7 @@ func host(t testing.TB) *Room {
 }
 func join(t testing.TB, r *Room, user, sid string, staff bool) (*Session, Snapshot) {
 	t.Helper()
-	s, v, err := r.Join(Admission{r.key, user, sid, staff, r.deadline, ""})
+	s, v, err := r.Join(Admission{r.key, user, sid, staff, r.deadline, "", 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestRoom(t *testing.T) {
 }
 func TestExpiry(t *testing.T) {
 	r := host(t)
-	a := Admission{r.key, "p", "p", false, r.deadline, ""}
+	a := Admission{r.key, "p", "p", false, r.deadline, "", 0}
 	a.Room.Epoch = "old"
 	if _, _, err := r.Join(a); err != ErrDenied {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestCore(t *testing.T) {
 	if again, _ := c.Open(k, deadline); again != r {
 		t.Fatal("duplicate")
 	}
-	a := Admission{k, "a", "A", true, deadline, ""}
+	a := Admission{k, "a", "A", true, deadline, "", 0}
 	s, _, err := c.Join(a)
 	if err != nil {
 		t.Fatal(err)
@@ -230,5 +230,65 @@ func TestStaffLeaveKeepsBoardSupervised(t *testing.T) {
 	_, snap = join(t, r, "student-2", "four", false)
 	if snap.Teaching || snap.Supervised {
 		t.Fatal("empty class still teaching")
+	}
+}
+
+func TestClassLimitAndDefaults(t *testing.T) {
+	r := host(t)
+	teacher, _ := join(t, r, "teacher", "t", true)
+	p, _ := join(t, r, "p", "p", false)
+	if p.grantGroup(Mic, true) != ErrDenied || teacher.grantGroup(Screen, true) != ErrDenied {
+		t.Fatal("unsafe grant")
+	}
+	for _, bit := range []Rights{Camera, Mic, Write} {
+		if err := teacher.grantGroup(bit, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	late, v := join(t, r, "late", "l", false)
+	if late.member.Rights != Mic|Camera|Write || v.GroupRights != late.member.Rights {
+		t.Fatal("missing defaults")
+	}
+	if err := teacher.grantGroup(Camera, false); err != nil {
+		t.Fatal(err)
+	}
+	a := Admission{Room: r.key, User: "new", SID: "new", Until: r.deadline, Limit: 3}
+	if _, _, err := r.Join(a); err != ErrFull {
+		t.Fatal(err)
+	}
+	a.Limit = 4
+	next, _, err := r.Join(a)
+	if err != nil || next.member.Rights != Mic|Write || p.member.Rights != Mic|Write || teacher.member.Rights != all {
+		t.Fatal("incorrect scope", err)
+	}
+	a.SID = "replacement"
+	if _, _, err = r.Join(a); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestExact220Seats(t *testing.T) {
+	r := host(t)
+	var users []*Session
+	for i := 0; i < 220; i++ {
+		id := fmt.Sprint(i)
+		s, v := join(t, r, id, id, i == 0)
+		if len(v.People) != i+1 {
+			t.Fatal(i)
+		}
+		for _, p := range users {
+			<-p.Events()
+		}
+		users = append(users, s)
+	}
+	if _, _, err := r.Join(Admission{Room: r.key, User: "extra", SID: "extra", Until: r.deadline}); err != ErrFull {
+		t.Fatal(err)
+	}
+	if err := users[0].grantGroup(Write, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range users {
+		if (<-p.Events()).Kind != GroupGranted {
+			t.Fatal("missing group event")
+		}
 	}
 }

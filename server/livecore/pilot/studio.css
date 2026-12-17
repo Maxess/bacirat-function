@@ -46,8 +46,8 @@
 #classroom[data-scheduled=yes] #movie-timeline { accent-color:var(--studio-mint); background:#14243a; }
 /* Teaching tools above the stage, navigation and media below. */
 #lesson-workspace { min-width:0; }
-#lesson-workspace #board-stage { aspect-ratio:25/26; }
-#lesson-workspace #board:not(.expanded) #board-scroll { width:100%; height:auto; aspect-ratio:25/26; }
+#lesson-workspace #board-stage { aspect-ratio:1200/1124; }
+#lesson-workspace #board:not(.expanded) #board-scroll { width:100%; height:auto; aspect-ratio:1200/1124; }
 #lesson-workspace #board { align-self:start; width:100%; box-sizing:border-box; }
 #lesson-workspace .board-toolbar,#lesson-workspace #board-footer {
     display:flex; align-items:center; gap:5px; flex-wrap:nowrap!important; overflow-x:auto; scrollbar-width:thin;
@@ -122,3 +122,8 @@
 #lesson-workspace #board-footer .tool-cluster:has(#board-page-number) { max-width:100%; flex-wrap:wrap; justify-content:center; }
 #classroom #lesson-workspace #board .board-toolbar { gap:4px!important; }
 #classroom .ink-writer { transition:none; }
+
+@media(min-width:1024px){
+    #lesson-workspace #board:not(.expanded) #board-scroll { max-height:90dvh; }
+}
+#classroom .ink-tip.laser-dot { display:none!important; }
