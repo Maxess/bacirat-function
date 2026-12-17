@@ -13,6 +13,8 @@ import (
 const voiceSlots = 3
 
 type audioLane struct {
+	// Synchronous writers borrow this packet only while clock is held.
+	scratch          rtp.Packet
 	owner            atomic.Pointer[link]
 	listeners        atomic.Pointer[[]*link]
 	clock            sync.Mutex
@@ -79,7 +81,8 @@ func (a *audioLane) forward(src *link, p *rtp.Packet, now time.Time) {
 	if a.owner.Load() != src || src.stopped.Load() {
 		return
 	}
-	out := *p
+	out := &a.scratch
+	*out = *p
 	if a.at.IsZero() {
 		a.stamp = p.Timestamp
 		out.Marker = true
@@ -106,7 +109,7 @@ func (a *audioLane) forward(src *link, p *rtp.Packet, now time.Time) {
 				// A listener does not consume sequence numbers for its own speech.
 				l.voiceSeq++
 				out.SequenceNumber = l.voiceSeq
-				_ = l.track.WriteRTP(&out)
+				_ = l.track.WriteRTP(out)
 			}
 		}
 	}

@@ -197,3 +197,17 @@ test('bounded video recovery and measured stream rates never restart bundled aud
  media.monitor();for(;n<8;n++){media.lastReport=-20000;await sample()}
  assert.deepEqual(repairs,['camera']);assert.equal(sent[3].Media.Flows,2);assert.equal(sent[3].Media.Video,40);assert.equal(sent[3].Media.ReceiveKbps,160);
 });
+
+test('three lanes with camera keep audio across pause, withdrawal and new SID',()=>{
+ const calls=[],seen=[],paused=[];const room=new PionRoom('me',(m,k,t)=>seen.push([m.SID,k,t?.id]));
+ room.laneVideo=room.stableAudio=room.voiceBundle=true;
+ room.media={maintain(source,track,m,cb){calls.push({source,m,cb});return Object.assign(()=>{}, {video:on=>paused.push(on)});}};
+ const m={User:'teacher',SID:'one',Sources:3,MicSlot:1};room.people.set('teacher',m);room.sync('teacher');
+ assert.equal(calls.length,1);assert.equal(calls[0].m.laneVideo,true);
+ calls[0].cb({id:'v'},4);calls[0].cb({id:'a'},1);
+ room.setAudioOnly(true);room.setAudioOnly(false);assert.deepEqual(paused,[false,true]);
+ m.Sources=1;room.sync('teacher');assert.equal(paused.at(-1),false);
+ assert.equal(seen.filter(e=>e[1]==='mic').length,1);
+ room.people.set('teacher',{...m,SID:'two',Sources:3});room.sync('teacher');
+ assert.equal(calls[1].source,'camera');const n=seen.length;calls[0].cb({id:'old'},4);assert.equal(seen.length,n);
+});

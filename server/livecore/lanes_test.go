@@ -145,3 +145,27 @@ func BenchmarkVoiceNotification(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkLanePacket(b *testing.B) {
+	a := &audioLane{}
+	pub := &link{peer: &Session{}, generation: 1}
+	a.owner.Store(pub)
+	var list []*link
+	for i := 0; i < 59; i++ {
+		p := &voiceProbe{id: "listener"}
+		v := &voiceTrack{TrackLocalStaticRTP: newVoiceTest(b, p)}
+		if _, err := v.Bind(p); err != nil {
+			b.Fatal(err)
+		}
+		list = append(list, &link{peer: &Session{}, track: v})
+	}
+	a.listeners.Store(&list)
+	pkt := &rtp.Packet{Payload: make([]byte, 100)}
+	now := time.Now()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		pkt.Timestamp += 960
+		a.forward(pub, pkt, now)
+	}
+}

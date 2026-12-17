@@ -9,10 +9,12 @@ import (
 
 // A bounded moving mean per activity mix; no rooms, users or raw reports on disk.
 type baseline struct {
-	X    [6]int
-	N    int
-	At   float64
-	Mean [3]float64
+	Traffic  [3]float64
+	TrafficN int
+	X        [6]int
+	N        int
+	At       float64
+	Mean     [3]float64
 }
 
 func (w *loadWindow) models(now float64) []baseline {
@@ -53,6 +55,10 @@ func (w *loadWindow) learn(a, b loadPoint) {
 	m.N = min(120, m.N+1)
 	for i, v := range values {
 		m.Mean[i] += (v - m.Mean[i]) / float64(m.N)
+	}
+	m.TrafficN = min(120, m.TrafficN+1)
+	for i, v := range b.Traffic {
+		m.Traffic[i] += (v - m.Traffic[i]) / float64(m.TrafficN)
 	}
 	w.learned[b.X] = m
 	if len(w.learned) > 128 {

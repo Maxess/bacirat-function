@@ -43,7 +43,8 @@ type audience struct {
 	Count  int
 }
 type roomHealth struct {
-	Audience []audience `json:",omitempty"`
+	Subscriptions int
+	Audience      []audience `json:",omitempty"`
 	mediaRates
 	MediaReports                                                                       int
 	Missing                                                                            []diagnostic `json:",omitempty"`
@@ -95,19 +96,27 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 						continue
 					}
 					h.Connections++
-					if details {
-						if l.upstream != nil {
-							counts[l.upstream]++
-						}
-						if l.camera != nil && !l.cameraPaused.Load() {
-							counts[l.camera]++
-						}
-						if l.listen != nil {
-							for _, sub := range append([]*link{l}, l.extra...) {
-								if src := sub.listen.owner.Load(); src != nil && src.peer != s {
-									counts[src]++
-								}
+					add := func(src *link) {
+						if src != nil && !src.stopped.Load() {
+							h.Subscriptions++
+							if details {
+								counts[src]++
 							}
+						}
+					}
+					add(l.upstream)
+					if l.camera != nil && !l.cameraPaused.Load() {
+						add(l.camera)
+					}
+					if l.listen != nil {
+						voice := func(sub *link) {
+							if src := sub.listen.owner.Load(); src != nil && src.peer != s {
+								add(src)
+							}
+						}
+						voice(l)
+						for _, sub := range l.extra {
+							voice(sub)
 						}
 					}
 					if len(l.extra) > 0 {

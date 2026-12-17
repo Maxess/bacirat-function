@@ -3,7 +3,7 @@ export class PionRoom {
     constructor(user,receive){this.user=user;this.receive=receive;}
     connect(){
         const sc=this.sc=new ServerConnection(), links=new Map();
-        sc.onconnected=()=>sc.join('test',this.user,password);
+        sc.onconnected=()=>sc.join(window.benchmarkGroup||'test',this.user,password);
         sc.onjoined=kind=>{
             if(kind!=='join')return;
             this.media={links,maintain:(name,track)=>{

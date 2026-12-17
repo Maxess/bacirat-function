@@ -78,6 +78,12 @@ func (st *state) detach(l *link) {
 	}
 	for _, p := range st.people {
 		for id, v := range p.links {
+			// A camera source is immutable and stops emitting on revocation.
+			// Keep the three independent audio slots alive on that transport.
+			if v.camera == l && v.listen != nil {
+				st.markMedia(p)
+				continue
+			}
 			if v == l || v.upstream == l || v.camera == l {
 				v.stop()
 				delete(p.links, id)
@@ -114,12 +120,13 @@ func (s *Session) offer(c command) (string, error) {
 		return "", ErrInvalid
 	}
 	multi := c.Slot == 1 && strings.Count(c.SDP, "\nm=audio ") == voiceSlots
+	laneVideo := multi && c.Rights == Mic|Camera
 	lines := 1
 	if multi {
 		lines = voiceSlots
 	}
 	if bundle {
-		lines = 2
+		lines++
 		if !strings.Contains(c.SDP, "\nm=video ") || dualVideo && strings.Count(c.SDP, "\nm=video ") != 2 {
 			return "", ErrInvalid
 		}
@@ -144,7 +151,7 @@ func (s *Session) offer(c command) (string, error) {
 		return "", ErrInvalid
 	}
 	pub := c.Op == "publish"
-	if c.Slot != 0 && (pub || c.Slot < 1 || c.Slot > voiceSlots || c.Rights != Mic || c.User != "" || c.SID != "") {
+	if c.Slot != 0 && (pub || c.Slot < 1 || c.Slot > voiceSlots || (!laneVideo && (c.Rights != Mic || c.User != "" || c.SID != ""))) {
 		return "", ErrInvalid
 	}
 	if pub && c.User != "" || !pub && c.Op != "subscribe" {
@@ -202,6 +209,21 @@ func (s *Session) offer(c command) (string, error) {
 				st.attachMic(s, l)
 			}
 		} else if c.Slot != 0 {
+			if laneVideo {
+				p := st.people[c.User]
+				if p == nil || p == s || p.member.SID != c.SID {
+					return ErrDenied
+				}
+				for _, v := range p.links {
+					if v.listen == nil && v.upstream == nil && v.source == Camera && !v.stopped.Load() {
+						l.camera = v
+						break
+					}
+				}
+				if l.camera == nil {
+					return ErrDenied
+				}
+			}
 			l.listen = &st.lanes[c.Slot-1]
 			if multi {
 				for i := 1; i < voiceSlots; i++ {
@@ -291,8 +313,10 @@ func (s *Session) offer(c command) (string, error) {
 		if v == webrtc.PeerConnectionStateFailed {
 			cleanup()
 		}
-		if v == webrtc.PeerConnectionStateConnected && !pub && l.listen == nil {
-			l.upstream.keyframe()
+		if v == webrtc.PeerConnectionStateConnected && !pub {
+			if l.upstream != nil {
+				l.upstream.keyframe()
+			}
 			if l.camera != nil {
 				l.camera.keyframe()
 			}

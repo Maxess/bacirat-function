@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"github.com/gorilla/websocket"
@@ -15,9 +16,11 @@ import (
 
 type counters struct{ audio, video, bytes atomic.Uint64 }
 type batch struct {
-	Port    int
-	Origin  string
-	Tickets []struct{ Ticket string }
+	Group, Password string
+	Lanes           bool
+	Port            int
+	Origin          string
+	Tickets         []struct{ Ticket string }
 }
 
 func must(err error) {
@@ -25,12 +28,22 @@ func must(err error) {
 		panic(err)
 	}
 }
-func connect(port int, origin, ticket string, c *counters) {
-	ws, _, e := websocket.DefaultDialer.Dial(fmt.Sprintf("ws://127.0.0.1:%d/live/ws", port), http.Header{"Origin": {origin}})
+func connect(b batch, ticket string, c *counters) {
+	port, origin := b.Port, b.Origin
+	path := "/live/ws"
+	if b.Group != "" {
+		path = "/ws"
+	}
+	if b.Group != "" {
+		origin = fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
+	ws, _, e := websocket.DefaultDialer.Dial(fmt.Sprintf("ws://127.0.0.1:%d%s", port, path), http.Header{"Origin": {origin}})
 	must(e)
-	must(ws.WriteJSON(map[string]string{"Ticket": ticket}))
-	_, _, e = ws.ReadMessage()
-	must(e)
+	if b.Group == "" {
+		must(ws.WriteJSON(map[string]string{"Ticket": ticket}))
+		_, _, e = ws.ReadMessage()
+		must(e)
+	}
 	pc, e := webrtc.NewPeerConnection(webrtc.Configuration{})
 	must(e)
 	pc.OnTrack(func(t *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
@@ -48,7 +61,17 @@ func connect(port int, origin, ticket string, c *counters) {
 			c.bytes.Add(uint64(n))
 		}
 	})
-	for _, k := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeAudio, webrtc.RTPCodecTypeVideo} {
+	if b.Group != "" {
+		galene(ws, pc, b)
+		return
+	}
+	kinds := []webrtc.RTPCodecType{webrtc.RTPCodecTypeAudio, webrtc.RTPCodecTypeVideo}
+	slot := 0
+	if b.Lanes {
+		kinds = append([]webrtc.RTPCodecType{webrtc.RTPCodecTypeAudio, webrtc.RTPCodecTypeAudio}, kinds...)
+		slot = 1
+	}
+	for _, k := range kinds {
 		_, e = pc.AddTransceiverFromKind(k, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
 		must(e)
 	}
@@ -57,7 +80,7 @@ func connect(port int, origin, ticket string, c *counters) {
 	done := webrtc.GatheringCompletePromise(pc)
 	must(pc.SetLocalDescription(offer))
 	<-done
-	must(ws.WriteJSON(map[string]any{"ID": "av", "Op": "subscribe", "User": "teacher", "SID": "PA_teacher", "Rights": 3, "SDP": pc.LocalDescription().SDP}))
+	must(ws.WriteJSON(map[string]any{"ID": "av", "Slot": slot, "Op": "subscribe", "User": "teacher", "SID": "PA_teacher", "Rights": 3, "SDP": pc.LocalDescription().SDP}))
 	for {
 		var msg struct{ SDP, ID, Error string }
 		must(ws.ReadJSON(&msg))
@@ -82,8 +105,8 @@ func main() {
 	}
 	peers := make([]counters, len(b.Tickets))
 	for i, t := range b.Tickets {
-		go connect(b.Port, b.Origin, t.Ticket, &peers[i])
-		time.Sleep(12 * time.Millisecond)
+		go connect(b, t.Ticket, &peers[i])
+		time.Sleep(140 * time.Millisecond)
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for i := range peers {
@@ -119,4 +142,50 @@ func main() {
 		}
 	}
 	fmt.Println(float64(bytes) * 8 / time.Since(start).Seconds() / 1e6)
+}
+
+// Loopback only. One classroom publisher per group; answer with gathered ICE.
+func galene(ws *websocket.Conn, pc *webrtc.PeerConnection, b batch) {
+	var nonce [16]byte
+	var pending []webrtc.ICECandidateInit
+	_, err := rand.Read(nonce[:])
+	must(err)
+	id := fmt.Sprintf("%x", nonce)
+	must(ws.WriteJSON(map[string]any{"type": "handshake", "version": []string{"2"}, "id": id}))
+	for {
+		var m struct {
+			Type, Kind, ID, SDP, Error string
+			Candidate                  webrtc.ICECandidateInit
+		}
+		must(ws.ReadJSON(&m))
+		switch m.Type {
+		case "handshake":
+			must(ws.WriteJSON(map[string]string{"type": "join", "kind": "join", "group": b.Group, "username": id, "password": b.Password}))
+		case "joined":
+			if m.Kind != "join" {
+				panic(m.Error)
+			}
+			must(ws.WriteJSON(map[string]any{"type": "request", "request": map[string][]string{"": {"audio", "video"}}}))
+		case "ping":
+			must(ws.WriteJSON(map[string]string{"type": "pong"}))
+		case "offer":
+			must(pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: m.SDP}))
+			for _, c := range pending {
+				must(pc.AddICECandidate(c))
+			}
+			pending = nil
+			a, e := pc.CreateAnswer(nil)
+			must(e)
+			done := webrtc.GatheringCompletePromise(pc)
+			must(pc.SetLocalDescription(a))
+			<-done
+			must(ws.WriteJSON(map[string]string{"type": "answer", "id": m.ID, "sdp": pc.LocalDescription().SDP}))
+		case "ice":
+			if pc.RemoteDescription() == nil {
+				pending = append(pending, m.Candidate)
+				continue
+			}
+			must(pc.AddICECandidate(m.Candidate))
+		}
+	}
 }

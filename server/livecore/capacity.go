@@ -11,6 +11,7 @@ import (
 
 // Aggregate only. Retain at most 30 minutes, never media, names or room IDs.
 type loadPoint struct {
+	Traffic                                      [3]float64
 	Degraded                                     bool
 	At                                           float64
 	CPU, Memory, Total, Idle, TX, UDP, RX, Steal int64
@@ -60,6 +61,9 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 				if r.Poor+r.Warning+r.Stalls > 0 || r.LossSamples < r.Online || r.MediaReports < r.Online {
 					p.Degraded = true
 				}
+				p.Traffic[0] += float64(r.Audio + r.Video)
+				p.Traffic[1] += float64(r.Frames)
+				p.Traffic[2] += float64(r.Subscriptions)
 				p.X[0]++
 				p.X[1] += r.Online
 				p.X[2] += r.Mics

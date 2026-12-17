@@ -46,7 +46,7 @@ async function run(){
  if(gal){
     if(!process.argv[3])throw Error('Galène requires pupil count');
     for(const d of ['groups','data','static'])fs.mkdirSync(dir+'/'+d);
-    fs.writeFileSync(dir+'/groups/test.json',JSON.stringify({'wildcard-user':{password,permissions:'present'},codecs:['opus','vp8']}));
+    for(let j=0;j<Number(process.env.CLASSES||1);j++)fs.writeFileSync(dir+'/groups/test'+j+'.json',JSON.stringify({'wildcard-user':{password,permissions:'present'},codecs:['opus','vp8']}));
     service=spawn(path.resolve(process.argv[2]),['-insecure','-turn','','-http','127.0.0.1:'+port],{cwd:dir,stdio:'inherit'});
  }else service=spawn(process.argv[2],[...(process.env.PORTAL_FIXTURE?['-journal',dir]:[]),'-pion-config',cfg,'-port',String(port),'-socket',socketPath,'-origin',origin],{stdio:'inherit'});
  browser=await puppeteer.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--ignore-certificate-errors','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling'],headless:true});
@@ -66,7 +66,7 @@ async function run(){
     }
     return;
  }
- async function page(user,lesson){const p=await browser.newPage();p.on('pageerror',e=>console.error(e));p.on('console',m=>console.log(user,m.text()));await p.exposeFunction("issue",()=>ticket(user,'ticket',lesson));await p.goto(origin);
+ async function page(user,lesson){const p=await browser.newPage();if(gal)await p.evaluateOnNewDocument(group=>window.benchmarkGroup=group,'test'+(lesson.split('-')[1]||0));p.on('pageerror',e=>console.error(e));p.on('console',m=>console.log(user,m.text()));await p.exposeFunction("issue",()=>ticket(user,'ticket',lesson));await p.goto(origin);
  await p.evaluate(async user=>{
  const {PionRoom}=await import('/media.mjs');window.tracks={};window.received=[];
  window.room=new PionRoom(user,(member,name,track)=>{
@@ -76,7 +76,8 @@ async function run(){
  room.connect(()=>issue());
  },user);await p.waitForFunction(()=>!!room.media,{timeout:5000});return p;}
  const classes=Number(process.env.CLASSES||1);
- if(!Number.isInteger(classes)||classes<1||classes>8||classes>1&&(!process.argv[3]||gal||!process.env.COMPARE))throw Error('CLASSES needs COMPARE=1 and Pion fanout');
+ if(!Number.isInteger(classes)||classes<1||classes>8||classes>1&&(!process.argv[3]||!process.env.COMPARE))throw Error('CLASSES needs COMPARE=1 and fanout');
+
  let ready=0,release;
  const together=new Promise(ok=>release=ok);
  function barrier(){if(++ready===classes)release();return together;}
@@ -107,12 +108,12 @@ async function run(){
  if(gal)await teacher.waitForFunction(()=>room.up?.pc.connectionState==="connected",{timeout:5000});
  if(process.env.RTP_DRIVER){
     const count=Number(process.argv[3]),seconds=Number(process.argv[4]||30);
-    if(!process.env.COMPARE||gal||!Number.isInteger(count)||count<2||count>59)throw Error('invalid RTP test');
+    if(!process.env.COMPARE||!Number.isInteger(count)||count<2||count>59)throw Error('invalid RTP test');
     await pupil.waitForFunction(()=>tracks.camera?.videoWidth===320&&tracks.mic?.currentTime>0,{timeout:15000});
     const driver=spawn(process.env.RTP_DRIVER,[],{stdio:['pipe','pipe','inherit']});drivers.push(driver);
     const lines=require('node:readline').createInterface({input:driver.stdout})[Symbol.asyncIterator]();
-    const tickets=await Promise.all(Array.from({length:count-1},(_,i)=>ticket('peer-'+i,'ticket',lesson)));
-    driver.stdin.write(JSON.stringify({port,origin,tickets})+'\n');
+    const tickets=gal?Array(count-1).fill({}):await Promise.all(Array.from({length:count-1},(_,i)=>ticket('peer-'+i,'ticket',lesson)));
+    driver.stdin.write(JSON.stringify({port,origin,tickets,lanes:true,...(gal?{group:'test'+index,password}:{})})+'\n');
     if((await lines.next()).value!=='ready')throw Error('RTP setup failed');
     const result=await require('./fanout.cjs')(pupil,null,service,1,seconds,async()=>{
         await barrier();driver.stdin.end(seconds+'\n');
@@ -133,7 +134,7 @@ async function run(){
  }
  if(process.env.LOSS_TEST){
     await pupil.evaluate(()=>room.ws.close());
-    await pupil.waitForFunction(()=>[...room.receivers.values()].some(r=>r.name==='av'),{timeout:3000});
+    await pupil.waitForFunction(()=>room.sharedCamera||[...room.receivers.values()].some(r=>r.name==='av'),{timeout:3000});
     await playable();
     await pupil.evaluate(()=>{window.originalMic=tracks.mic;window.startAudio=tracks.mic.currentTime;});
     await pupil.waitForFunction(()=>room.media.weak,{timeout:15000});
@@ -148,8 +149,9 @@ async function run(){
  console.log('PASS thumbnail received low resolution only');
  await pupil.evaluate(()=>room.view('teacher',false));await pupil.waitForFunction(()=>!tracks.camera&&!tracks.cameraLow&&!!tracks.mic,{timeout:3000});
  await pupil.evaluate(()=>room.view('teacher',true));await playable();console.log('PASS hide and resume video');
- await pupil.evaluate(()=>room.ws.close());await pupil.waitForFunction(()=>Object.keys(tracks).length===0,{timeout:3000});await pupil.waitForFunction(()=>room.ws.readyState===1&&room.receivers.size>=1,{timeout:4000});await playable();console.log('PASS automatic receiver reconnect');
+ await pupil.evaluate(()=>room.ws.close());await pupil.waitForFunction(()=>Object.keys(tracks).length===0,{timeout:3000});await pupil.waitForFunction(()=>room.ws.readyState===1&&(room.receivers.size>=1||room.sharedCamera),{timeout:4000});await playable();console.log('PASS automatic receiver reconnect');
  await pupil.evaluate(()=>{
+    if(!room.sharedCamera||room.media.links.size!==1)throw Error('expected camera and 3 lanes on one PC');
     if(!room.lanes.size&&![...room.receivers.values()].some(r=>r.name==='av'))throw Error('no audio route');
     window.savedMic=tracks.mic;room.setAudioOnly(true);
  });

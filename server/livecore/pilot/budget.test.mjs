@@ -103,4 +103,16 @@ test('weak transport cannot raise planned capacity; history restores first poll 
  assert.match(ids['estimate-note'].textContent,/مرجع سالم/);
  d.models=[];await poll();assert.match(ids['estimate-note'].textContent,/برای پذیرش معتبر نیست/);
  assert.equal(ids.forecast.children.length,1);assert.equal(ids.extra.textContent,'نامعتبر');
+ Object.assign(d.rooms[0],{Poor:0,Warning:1,Samples:4,LossSamples:4,MediaReports:4,Audio:200,Video:100,Frames:60,Subscriptions:8});await poll();
+ assert.match(ids['estimate-note'].textContent,/هشدار منفرد/);assert.notEqual(ids.extra.textContent,'نامعتبر');
+ assert.ok(ids.forecast.children.some(c=>/با ضبط: نامعلوم/.test(c.textContent)));
+ d.models=[{At:5,N:10,X,Mean:[.1,12,.3],TrafficN:10,Traffic:[150,30,4]}];await poll();
+ assert.match(ids['estimate-note'].textContent,/ذخیرهٔ اضافه/);
+});
+
+test('independent variation supports multiple regression but not collinear activities',()=>{
+ const php=readFileSync(new URL('monitor.php',import.meta.url),'utf8');
+ const profile=vm.runInNewContext('('+php.slice(php.indexOf('function profile(d)'),php.indexOf('function scenarios('))+')');
+ const models=Array.from({length:12},(_,i)=>({At:1,N:10,X:[1,i+5,i%3,i%3,0,0],Mean:[.1+i*.01+(i%3)*.02,10+i*3,1]}));
+ const p=profile({at:2,rooms:[],models});assert.ok(Math.abs(p.costs[1][1]-3)<1e-6);assert.equal(p.costs[2],null);assert.equal(p.costs[3],null);
 });

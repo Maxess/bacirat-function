@@ -1,0 +1,40 @@
+release26-30
+  receiverPCs: 30,
+  peakFD: 38,
+TOTAL {"classes":1,"browserReceivers":29,"users":30,"peakKiB":27728,"cpu":4.348080241698996,"minFPS":11.994704115031716,"minPlayback":20.01,"Mbps":1.2403043825454447,"lost":0}
+release26-60
+  receiverPCs: 60,
+  peakFD: 68,
+TOTAL {"classes":1,"browserReceivers":59,"users":60,"peakKiB":40268,"cpu":6.193869171100243,"minFPS":11.988133879548856,"minPlayback":20.02,"Mbps":2.516666947311378,"lost":0}
+release26-300
+  receiverPCs: 2,
+  peakFD: 308,
+  receiverPCs: 2,
+  peakFD: 308,
+  receiverPCs: 2,
+  peakFD: 308,
+  receiverPCs: 2,
+  peakFD: 308,
+  receiverPCs: 2,
+  peakFD: 308,
+TOTAL {"classes":5,"browserReceivers":5,"users":300,"peakKiB":168028,"cpu":24.86532006102668,"minFPS":10.145050584898884,"minPlayback":19.993,"Mbps":50.86768140115673,"lost":0}
+galbin-30
+  receiverPCs: 29,
+  peakFD: 107,
+TOTAL {"classes":1,"browserReceivers":29,"users":30,"peakKiB":24612,"cpu":4.498339792784503,"minFPS":11.995572780758677,"minPlayback":20.01,"Mbps":1.2409623966432124,"lost":0}
+galbin-60
+  receiverPCs: 59,
+  peakFD: 197,
+TOTAL {"classes":1,"browserReceivers":59,"users":60,"peakKiB":35632,"cpu":7.2399853597549795,"minFPS":11.983424043732377,"minPlayback":20.03,"Mbps":2.523479421315867,"lost":0}
+galbin-300
+  receiverPCs: 1,
+  peakFD: 917,
+  receiverPCs: 1,
+  peakFD: 917,
+  receiverPCs: 1,
+  peakFD: 917,
+  receiverPCs: 1,
+  peakFD: 917,
+  receiverPCs: 1,
+  peakFD: 917,
+TOTAL {"classes":5,"browserReceivers":5,"users":300,"peakKiB":120388,"cpu":23.907538629185208,"minFPS":10.184491578574299,"minPlayback":19.863,"Mbps":50.31240816159104,"lost":0}

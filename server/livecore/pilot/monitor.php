@@ -115,6 +115,12 @@ function monitorHealth(ClassroomStore $s): array
     $read=static fn($file)=>(string)@file_get_contents($file);
     $root='/sys/fs/cgroup/system.slice/baci-live.service/';
     $cpu=preg_match('/^usage_usec (\d+)/m',$read($root.'cpu.stat'),$m)?(int)$m[1]:null;
+    // Read only named system units; never collect command lines or credentials.
+    $services=[];
+    foreach(['baci-movies','php8.3-fpm','nginx','mariadb','mysql','apache2','coturn','baci-portal'] as $unit){
+        $counter=$read('/sys/fs/cgroup/system.slice/'.$unit.'.service/cpu.stat');
+        if(preg_match('/^usage_usec (\d+)/m',$counter,$m))$services[$unit]=(int)$m[1];
+    }
     $memory=trim($read($root.'memory.current'));
     $stat=$read('/proc/stat');
     $cores=preg_match_all('/^cpu\d+ /m',$stat);
@@ -158,7 +164,7 @@ function monitorHealth(ClassroomStore $s): array
         $rooms[]=['name'=>(string)($row['class_name']??'—'),'recording'=>isset($row['movie'])]+$h;
     }
     $disk=@disk_free_space('/var/lib/baci-live');
-    return compact('models','series','ram','free','total','steal','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
+    return compact('services','models','series','ram','free','total','steal','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
         'disk'=>$disk===false?null:$disk,'udp'=>$errors,'connected'=>is_array($live),'rooms'=>$rooms,
         'rx'=>$net?array_sum(array_column($net,0)):null,'tx'=>$net?array_sum(array_column($net,1)):null,
         'movies'=>iterator_count($s->scan('pion_movies')),'notices'=>iterator_count($s->scan('portal-outbox'))];
@@ -208,9 +214,28 @@ if(($_GET['pulse']??'')==='js'){
         // The engine already includes this window: never count it twice.
         if(Array.isArray(d.models))groups.clear();
         for(const b of d.models||[]){
-            if(b.N>=6&&d.at-b.At<604800&&b.At<=d.at)groups.set(b.X.join(),{x:b.X,n:b.N,sum:b.Mean.map(v=>v*b.N),at:b.At});
+            if(b.N>=6&&d.at-b.At<604800&&b.At<=d.at)groups.set(b.X.join(),{x:b.X,n:b.N,sum:b.Mean.map(v=>v*b.N),traffic:b.TrafficN>=6?b.Traffic:null,at:b.At});
         }
         const valid=[...groups.values()].filter(g=>g.n>=6);
+        // Residualize one activity against all others. A collinear activity
+        // cannot be priced independently (even with many repeated samples).
+        function partial(j){
+            if(valid.length<8)return null;
+            const dot=(a,b)=>a.reduce((sum,v,i)=>sum+v*b[i],0);
+            const basis=[];
+            const residual=col=>{
+                for(const u of basis){const gain=dot(u,col);col=col.map((v,i)=>v-gain*u[i]);}
+                return col;
+            };
+            for(const k of [-1,...x.keys()]){
+                if(k===j)continue;
+                const v=residual(valid.map(g=>k<0?1:g.x[k]));
+                const norm=Math.sqrt(dot(v,v));if(norm>1e-6)basis.push(v.map(n=>n/norm));
+            }
+            const z=residual(valid.map(g=>g.x[j])),power=dot(z,z);
+            if(power<.5||valid.length-basis.length<3)return null;
+            return [0,1,2].map(k=>dot(z,valid.map(g=>g.sum[k]/g.n))/power);
+        }
         const costs=x.map((_,j)=>{
             const pairs=[];
             for(const a of valid){
@@ -220,7 +245,7 @@ if(($_GET['pulse']??'')==='js'){
                     pairs.push(b.sum.map((v,k)=>(v/b.n-a.sum[k]/a.n)/diff));
                 }
             }
-            if(!pairs.length)return null;
+            if(!pairs.length)return partial(j);
             return [0,1,2].map(k=>{
                 const vals=pairs.map(p=>p[k]).sort((a,b)=>a-b);
                 return vals[Math.floor(vals.length/2)];
@@ -234,7 +259,7 @@ if(($_GET['pulse']??'')==='js'){
         const {base,costs,x}=model;
         const line=text=>{const p=document.createElement('p');p.textContent=text;panel.append(p);};
         const measured=costs.every(c=>c&&c[0]>0&&c[1]>0)&&base;
-        const fair=!model.weak&&measured&&history.length>=10&&x[1]>=10&&known&&!drops;
+        const fair=!model.warning&&!model.weak&&measured&&history.length>=10&&x[1]>=10&&known&&!drops;
         const margin=fair ? .2 : .5;
         if(model.weak&&!model.reference){line('به علت کیفیت نامناسب یا گزارش ناقص و نبود مرجع سالم، پیش‌بینی کلاس و بازهٔ ظرفیت فعلاً معتبر نیست.');return;}
         line('بازهٔ برنامه‌ریزی: '+fmt(Math.floor(cap*(1-margin)))+' تا '+fmt(cap,'نفر')+' · اطمینان '+(fair?'متوسط':'کم')+' · حاشیهٔ احتیاط '+fmt(margin*100,'%')+'، نه فاصلهٔ اطمینان آماری');
@@ -255,10 +280,13 @@ if(($_GET['pulse']??'')==='js'){
         line('کلاس جدید با ۲۹ دانش‌آموز، یک مدرس، یک میکروفون، یک دوربین و یک صفحه:');
         for(const rec of [0,1]){
             const weights=[1,30,1,1,1,rec];
+            if(rec&&!(costs[5]?.[0]>0&&costs[5]?.[1]>0)){
+                line('با ضبط: نامعلوم؛ هزینهٔ ضبط هنوز مستقل اندازه‌گیری نشده است.');continue;
+            }
             const ready=weights.every((w,i)=>!w||costs[i]?.[0]>0&&costs[i]?.[1]>0);
             line((rec?'با ضبط: ':'بدون ضبط: ')+fmt(count(weights),'کلاس')+(ready?'':' · تقریبی بر پایهٔ بار فعلی؛ هزینه‌های نامعلوم ممکن است ظرفیت را کاهش دهند'));
         }
-        line('تاریخچهٔ زنده: ۳۰ دقیقه؛ خلاصهٔ بار سالم: تا ۷ روز از آخرین مشاهده. هزینه‌ها از اختلاف میانگین دوره‌های همسان با حداقل ۶ نمونه در هر حالت برآورد می‌شوند. تبدیل نهایی فیلم و فضای دیسک لحاظ نشده‌اند.');
+        line('تاریخچهٔ زنده: ۳۰ دقیقه؛ خلاصهٔ بار سالم: تا ۷ روز از آخرین مشاهده. هزینه‌ها از دوره‌های همسان یا برازش چندمتغیره با تغییر مستقل با حداقل ۶ نمونه در هر حالت برآورد می‌شوند. تبدیل نهایی فیلم و فضای دیسک لحاظ نشده‌اند.');
     }
     function estimate(d){
         document.getElementById('forecast')?.replaceChildren();
@@ -270,7 +298,9 @@ if(($_GET['pulse']??'')==='js'){
         if(!users){note.textContent='برای محاسبهٔ میانگین، منتظر اتصال کاربران هستیم.';return;}
         if(history.length<3){note.textContent='در حال نمونه‌گیری از مصرف کاربران؛ نمونهٔ '+fmt(history.length)+' از ۳ ثبت شده است.';return;}
         const model=profile(d);
-        model.weak=d.rooms.some(r=>r.Poor||r.Warning||r.Stalls||r.Samples<r.Online||r.LossSamples<r.Online||r.MediaReports<r.Online);
+        const warnings=d.rooms.reduce((n,r)=>n+(r.Warning||0),0);
+        model.warning=warnings>0;
+        model.weak=warnings>1||d.rooms.some(r=>r.Poor||r.Stalls||r.Samples<r.Online||r.LossSamples<r.Online||r.MediaReports<r.Online);
         const ref=model.reference?.n>=6?model.reference:null;
         const mean=k=>history.reduce((a,v)=>a+v[k],0)/history.length;
         const latest=history.at(-1);
@@ -299,8 +329,13 @@ if(($_GET['pulse']??'')==='js'){
         const instant=drops?0:lowest.n;
         // Reserve what current participants would consume again after recovery.
         const restored=k=>ref.sum[k]/ref.n;
+        // Charge only upward deviations from measured healthy media per
+        // identical mix. A broken stream must never make users cheaper.
+        const current=d.rooms.reduce((v,r)=>[v[0]+r.Audio+r.Video,v[1]+r.Frames,v[2]+r.Subscriptions],[0,0,0]);
+        const pressure=ref?.traffic?.reduce((sum,v,i)=>sum+(v>0&&Number.isFinite(current[i])?Math.max(0,current[i]/v-1):0),0)/3||0;
+        const cpuCost=ref?restored(0)*(1+pressure):0;
         const normal=ref?Math.max(0,Math.floor(Math.min(
-            (available('cpuFree')-Math.max(0,restored(0)-mean('core')*users))/Math.max(.0025,restored(0)/users),
+            (available('cpuFree')-Math.max(0,cpuCost-mean('core')*users))/Math.max(.0025,cpuCost/users),
             (available('memFree')/2**20-Math.max(0,restored(1)-mean('ram')*users/2**20))/Math.max(3,restored(1)/users),
             known?(mbps*.8-Math.max(latest.tx,mean('tx'),restored(2)))/Math.max(.45,restored(2)/users):Infinity
         ))):NaN;
@@ -310,7 +345,7 @@ if(($_GET['pulse']??'')==='js'){
         if(!model.weak||ref)limit('محافظه‌کارانه',Math.floor(planned*.5),false);
         value.textContent=model.weak&&!ref&&!drops?'نامعتبر':fmt(planned);
         scenarios(d,model,planned,known,mbps,available,Math.max(latest.tx,mean('tx')),drops);
-        note.textContent=(model.weak?(ref?'ارتباط نامناسب؛ محدود به مرجع سالم. ':'فقط لحظه‌ای؛ برای پذیرش معتبر نیست. '):'')+(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
+        note.textContent=(model.warning&&!model.weak?'هشدار منفرد؛ برآورد اولیه با اطمینان کم. ':'')+(pressure>0?'ذخیرهٔ اضافه برای نرخ بسته، فریم و اشتراک: '+fmt(pressure*100,'%')+' · ':'')+(model.weak?(ref?'ارتباط نامناسب؛ محدود به مرجع سالم. ':'فقط لحظه‌ای؛ برای پذیرش معتبر نیست. '):'')+(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
             (known?'':' سقف شبکه محاسبه نشده است.')+' این برآورد برای کل سرور با الگوی مصرف فعلی است.'+(users<5?' نمونهٔ کم؛ هزینهٔ ثابت کلاس و ضبط بین تعداد کمی تقسیم شده است.':'');
     }
     async function poll(){
@@ -392,7 +427,13 @@ if(($_GET['pulse']??'')==='js'){
                 'جریان‌های دریافتی فعال: '+fmt(total('Flows'))+' · مجموع فریم رمزگشایی‌شده در ثانیه: '+fmt(total('Frames')),
                 'ارسال مجدد در ثانیه: '+fmt(total('Retries'))+' · توقف تشخیص داده‌شده: '+fmt(total('Stalls')));
             card('پردازندهٔ میزبان','کل VPS: '+fmt(100*(1-delta('idle')/host),'%')+' · زمان ربوده‌شده (Steal): '+fmt(steal,'%'),
+                'خارج از موتور (سایر فرایندها و زمان غیرآزاد سیستم): '+fmt(Math.max(0,100*(1-delta('idle')/host)-cpu/d.cores),'% کل VPS'),
                 'هستهٔ مجازی: '+fmt(d.cores)+' · سقف موتور برحسب هسته: '+fmt(d.cpuLimit));
+            if(!fallback&&dt>0&&dt<20&&d.cores>0){
+                const units=Object.entries(d.services||{}).map(([unit,n])=>[unit,(n-last?.services?.[unit])/dt/10000/d.cores])
+                    .filter(([,pct])=>Number.isFinite(pct)&&pct>=0).sort((a,b)=>b[1]-a[1]);
+                if(units.length)card('سهم سرویس‌های قابل سنجش از کل VPS',...units.map(([unit,pct])=>unit+' · '+fmt(pct,'%')));
+            }
             card('روند پردازندهٔ موتور','تا ۱ دقیقه ('+fmt(span)+' ثانیه) · میانگین: '+fmt(avg,'%'),
                 'کمینه: '+fmt(min,'%')+' · بیشینه: '+fmt(max,'%'),
                 'تا ۵ دقیقه ('+fmt(elapsed)+' ثانیه) · میانگین: '+fmt(long,'%'));

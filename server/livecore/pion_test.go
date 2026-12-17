@@ -206,3 +206,20 @@ func TestBundleRevocation(t *testing.T) {
 		}
 	}
 }
+
+func TestLaneCameraWithdrawalKeepsAudio(t *testing.T) {
+	pc, e := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer pc.Close()
+	cam := &link{source: Camera, pc: pc}
+	st := state{}
+	mixed := &link{source: Camera | Mic, listen: &st.lanes[0], camera: cam}
+	listener := &Session{links: map[string]*link{"mixed": mixed}}
+	st.people = map[string]*Session{"listener": listener, "publisher": {links: map[string]*link{"video": cam}}}
+	st.detach(cam)
+	if !cam.stopped.Load() || mixed.stopped.Load() || listener.links["mixed"] != mixed {
+		t.Fatal("lost audio or stale camera")
+	}
+}

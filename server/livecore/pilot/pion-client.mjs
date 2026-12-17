@@ -129,7 +129,7 @@ export class ClassroomMedia {
             }
         };
         const stop=()=>{this.intents.delete(want);want.reset();track?.removeEventListener('ended',stop);};
-        if(source==='av')stop.video=enabled=>{
+        if(source==='av'||member?.laneVideo)stop.video=enabled=>{
             if(!!want.paused===!enabled)return;
             want.paused=!enabled;
             // A resumed sender retains its sequence space. The intentional gap
@@ -181,7 +181,7 @@ export class ClassroomMedia {
                         });
                     }
                     stats.forEach(row=>{
-                        if(['inbound-rtp','outbound-rtp'].includes(row.type)&&!w.paused){
+                        if(['inbound-rtp','outbound-rtp'].includes(row.type)&&(!w.paused||row.kind==='audio')){
                             let map=streamsByPC.get(pc);
                             if(!map){map=new Map();streamsByPC.set(pc,map);}
                             const key=row.type+':'+row.ssrc,prev=map.get(key);
@@ -200,12 +200,14 @@ export class ClassroomMedia {
                                     media.Frames+=rate('framesDecoded');
                                     if(packets>0)media.Flows++;
                                     // Never replace bundled audio, silent Opus or a static slide.
-                                    if(w.source==='camera'&&w.member&&row.kind==='video'&&!this.weak){
+                                    if((w.source==='camera'||w.member?.laneVideo)&&w.member&&row.kind==='video'&&!this.weak){
                                         w.frozen=packets>0&&Number.isFinite(row.framesDecoded)&&row.framesDecoded===prev.framesDecoded?(w.frozen||0)+1:0;
                                         if(w.frozen>=3){
                                             media.Stalls++;
                                             if(!w.lastRepair||performance.now()-w.lastRepair>60000){
-                                                w.lastRepair=performance.now();w.frozen=0;w.repair?.();return;
+                                                w.lastRepair=performance.now();w.frozen=0;
+                                                if(w.member.laneVideo)w.member.split();else w.repair?.();
+                                                return;
                                             }
                                         }
                                     }
@@ -334,7 +336,7 @@ export class ClassroomMedia {
         return this.open(source, null, member, onTrack);
     }
     async open(source, track, member, onTrack) {
-        const Rights = {dual:6,av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32, archive:64, screenLow:128}[source];
+        const Rights = member?.laneVideo?3:{dual:6,av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32, archive:64, screenLow:128}[source];
         const kind = Rights === 3 || Rights === 1 || Rights === 16 ? 'audio' : 'video';
         if (!Rights || ((source==='av'||source==='dual')&&track) || (track ? track.kind !== kind : !member?.SID&&!member?.Slot)) throw Error('invalid media source');
         const ID = crypto.randomUUID();
@@ -351,7 +353,7 @@ export class ClassroomMedia {
         const timeout = setTimeout(detach,15000);
         try {
             const routes=[];
-            for(const mediaKind of member?.voiceBundle?['audio','audio','audio']:source==='dual'?['video','video']:source==='av'?['audio','video']:[kind]){
+            for(const mediaKind of member?.laneVideo?['audio','audio','audio','video']:member?.voiceBundle?['audio','audio','audio']:source==='dual'?['video','video']:source==='av'?['audio','video']:[kind]){
                 const tr = pc.addTransceiver(track || mediaKind, {direction:track?'sendonly':'recvonly'});
                 const codecs = RTCRtpReceiver.getCapabilities(mediaKind).codecs.filter(c =>
                     c.mimeType.toLowerCase() === (mediaKind==='audio'?'audio/opus':'video/vp8'));
@@ -378,7 +380,7 @@ export class ClassroomMedia {
             const sdp = await new Promise((resolve,reject) => {
                 Object.assign(entry,{resolve,reject});
                 this.socket.send(JSON.stringify({ID,Rights,SDP:pc.localDescription.sdp,
-                    ...(track ? {Op:'publish',...(this.composite?{Composite:true}:{})} : member.Slot?{Op:'subscribe',Slot:member.Slot}:{Op:'subscribe',User:member.User,SID:member.SID})}));
+                    ...(track ? {Op:'publish',...(this.composite?{Composite:true}:{})} : member.Slot?{Op:'subscribe',Slot:member.Slot,...(member.laneVideo?{User:member.User,SID:member.SID}:{})}:{Op:'subscribe',User:member.User,SID:member.SID})}));
             });
             await pc.setRemoteDescription({type:'answer',sdp});
             if (track) await this.limit(pc,source).catch(()=>{
@@ -417,6 +419,8 @@ export class PionRoom {
                 lane.stop();if(lane.member)this.onTrack(lane.member,'mic',null);
             }
             this.lanes.clear();
+            if(this.sharedCamera)this.onTrack(this.sharedCamera.member,'camera',null);
+            this.sharedCamera=null;
             for (const entry of this.receivers.values()) {
                 entry.stop();
                 for(const name of entry.name==='dual'?['screen','camera']:entry.name==='av'?['mic','camera']:[entry.name])this.onTrack(entry.member,name,null);
@@ -438,6 +442,7 @@ export class PionRoom {
                     this.recovery.tries=0;
                 }
                 this.stableAudio=packet.audioSlots>=2;
+                this.laneVideo=packet.laneVideo===true;
                 this.voiceBundle=packet.voiceBundle===true&&packet.audioSlots===3;
                 this.bundleAV=packet.bundleAV===true;
                 this.dualVideo=packet.dualVideo===true;
@@ -549,9 +554,15 @@ export class PionRoom {
             const lanes=[1,2,3].map(k=>{
                 const lane={stop:()=>{}};this.lanes.set(k,lane);return lane;
             });
+            const attach=this.laneVideo&&(m.Sources&2)&&!(m.Sources&4)&&!this.media.weak&&!this.audioOnly&&!this.hidden.has(user)&&!this.small.has(user)&&!this.receivers.has(JSON.stringify([user,'camera']));
+            const shared=attach?{member:m,show:true}:null;
+            if(shared)this.sharedCamera=shared;
             const fallback=()=>{
                 if(this.lanes.get(1)!==lanes[0])return;
-                this.voiceBundle=false;
+                if(shared){
+                    this.laneVideo=false;
+                    if(this.sharedCamera===shared){this.sharedCamera=null;this.onTrack(m,'camera',null);}
+                }else this.voiceBundle=false;
                 lanes[0].stop();
                 this.lanes.clear();
                 for(const lane of lanes)if(lane.member){
@@ -559,7 +570,15 @@ export class PionRoom {
                     this.sync(lane.member.User);
                 }
             };
-            lanes[0].stop=this.media.maintain('mic',null,{Slot:1,voiceBundle:true,fallback},(t,k)=>{
+            const split=()=>{
+                if(!shared||this.sharedCamera!==shared)return;
+                this.sharedCamera=null;lanes[0].stop.video(false);
+                this.onTrack(m,'camera',null);this.sync(user);
+            };
+            lanes[0].stop=this.media.maintain('mic',null,{Slot:1,voiceBundle:true,fallback,...(shared?{laneVideo:true,User:user,SID:m.SID,split}:{})},(t,k)=>{
+                if(k===4&&shared&&this.sharedCamera===shared){
+                    shared.video=t;t?.addEventListener?.('ended',()=>{if(shared.video===t)split();},{once:true});if(shared.show)this.onTrack(m,'camera',t);return;
+                }
                 const lane=lanes[k-1];
                 if(!lane||this.lanes.get(k)!==lane)return;
                 lane.track=t;
@@ -632,11 +651,21 @@ export class PionRoom {
         if (user===this.identity || !this.media) return;
         const m=this.people.get(user);
         const routed=this.stableAudio&&this.syncVoice(user,m);
-        const mask=(m?.Sources||0)&(routed?~1:~0);
+        let mask=(m?.Sources||0)&(routed?~1:~0);
         const low=(this.small.has(user)||this.media.economy||this.media.weak)&&!!(mask&32);
         const avKey=JSON.stringify([user,'av']);
         let av=this.receivers.get(avKey);
         const show=!this.audioOnly&&!this.hidden.has(user)&&!low&&!this.media.weak;
+        const shared=this.sharedCamera;
+        if(shared?.member.User===user){
+            const valid=!!(mask&2)&&m.SID===shared.member.SID;
+            if(shared.show!==(valid&&show)){
+                shared.show=valid&&show;this.lanes.get(1)?.stop.video(shared.show);
+                if(shared.video)this.onTrack(shared.member,'camera',shared.show?shared.video:null);
+            }
+            if(valid)mask&=~2;
+            else this.sharedCamera=null;
+        }
         if(av&&((mask&3)!==3||av.sid!==m.SID)){
             av.stop();this.receivers.delete(avKey);
             this.onTrack(av.member,'mic',null);this.onTrack(av.member,'camera',null);av=null;
