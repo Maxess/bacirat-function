@@ -114,10 +114,13 @@ func main() {
 			cancel()
 		}
 	}
+	stopSampling := make(chan struct{})
+	go g.SampleCapacity(stopSampling)
 	go serve(control, http.HandlerFunc(g.Control))
 	go serve(public, g)
 	<-ctx.Done()
 	control.Close()
 	public.Close()
+	close(stopSampling)
 	g.Stop()
 }

@@ -49,8 +49,8 @@ test('admin monitor uses counter deltas and does not interpret room names as mar
  })})});
  await new Promise(setImmediate);await poll();
  const cards=box.tree.children;
- assert.ok(status.textContent.includes('UDP'));assert.equal(cards[4].children[0].textContent,'<test>');
- assert.match(cards[1].children[1].textContent,/۵۰/);assert.match(cards[2].children[1].textContent,/۱ Mbps.*۲ Mbps/);
+ assert.ok(status.textContent.includes('UDP'));assert.equal(cards[6].children[0].textContent,'<test>');
+ assert.match(cards[3].children[1].textContent,/۵۰/);assert.match(cards[4].children[1].textContent,/۱ Mbps.*۲ Mbps/);
 });
 
 test('capacity waits for samples, applies 20% reserve, ignores seats, network, UDP and stale guard',async()=>{
@@ -74,4 +74,16 @@ test('capacity waits for samples, applies 20% reserve, ignores seats, network, U
  udp++;await poll();assert.match(ids['estimate-note'].textContent,/UDP/);
  recording=true;await poll();assert.equal(result(),'—');
  connected=false;await poll();assert.equal(result(),'—');
+});
+
+test('server window: matched marginal costs, idle baseline, stale rejection and CPU quota',()=>{
+ const php=readFileSync(new URL('monitor.php',import.meta.url),'utf8');
+ const profile=vm.runInNewContext('('+php.slice(php.indexOf('function profile(d)'),php.indexOf('function scenarios('))+')');
+ const series=[];let at=0,cpu=0;
+ function period(X,n){for(let j=0;j<8;j++)series.push({At:at+=5,X,CPU:cpu+=n*50000,Memory:n*2**20,Total:at*400,Idle:at*350,TX:at*1000,UDP:0});}
+ period([0,0,0,0,0,0],1);period([1,2,0,0,0,0],4);period([1,2,1,0,0,0],6);period([1,2,1,1,0,0],9);
+ const d={at,series,cores:4,cpuLimit:1,rooms:[{Online:2,Mics:1,Cameras:1}]};
+ const p=profile(d);assert.equal(p.base[1],1);assert.equal(p.costs[2][1],2);assert.equal(p.costs[3][1],3);assert.equal(p.costs[1],null);
+ assert.equal(p.recent.length,7);assert.ok(Math.abs(p.recent[0].cpuFree-.71)<1e-6);
+ assert.equal(profile({...d,at:at+20}).recent.length,0);
 });

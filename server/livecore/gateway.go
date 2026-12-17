@@ -18,6 +18,7 @@ import (
 // Gateway has two trust boundaries. Control is ONLY for a filesystem-protected
 // Unix socket. Public sockets cannot specify identities, roles or room names.
 type Gateway struct {
+	load        loadWindow
 	network     *pionNetwork
 	Capture     *Capture
 	Movies      string
@@ -186,6 +187,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	Speaking              *bool
 	NoLossData            bool
 	RTT, Loss             int
 	ReceiveLoss, SendLoss *int
@@ -230,7 +232,7 @@ func (g *Gateway) execute(s *Session, c command) error {
 			}
 		}
 		if last := s.quality.Load(); last == nil || time.Since(last.at) >= 5*time.Second {
-			s.quality.Store(&linkSample{time.Now(), c.RTT, c.Loss, c.ReceiveLoss, c.SendLoss, c.NoLossData && c.Loss == 0 && c.ReceiveLoss == nil && c.SendLoss == nil})
+			s.quality.Store(&linkSample{c.Speaking, time.Now(), c.RTT, c.Loss, c.ReceiveLoss, c.SendLoss, c.NoLossData && c.Loss == 0 && c.ReceiveLoss == nil && c.SendLoss == nil})
 			if c.Enabled {
 				return s.requestScreenLayer()
 			}

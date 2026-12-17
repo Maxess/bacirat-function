@@ -145,7 +145,8 @@ export class ClassroomMedia {
     // Only report bounded aggregate estimates on a negotiated classroom socket.
     monitor() {
         clearInterval(this.monitorTimer);
-        let busy=false,unmeasured=0;
+        let busy=false,unmeasured=0,speaking=null;
+        const audioStats=new WeakMap();
         const previous=new WeakMap();
         const sample=async()=>{
             if (busy) return;
@@ -178,6 +179,12 @@ export class ClassroomMedia {
                         });
                     }
                     stats.forEach(row=>{
+                        if(w.track&&w.source==='mic'&&row.type==='media-source'&&row.kind==='audio'){
+                            const prev=audioStats.get(pc);audioStats.set(pc,row);
+                            const duration=row.totalSamplesDuration-prev?.totalSamplesDuration;
+                            const energy=row.totalAudioEnergy-prev?.totalAudioEnergy;
+                            if(duration>0&&energy>=0)speaking=!!speaking||energy/duration>0.0001;
+                        }
                         if(row.type==='candidate-pair'&&row.nominated&&row.currentRoundTripTime!=null){
                             measure(null,row.currentRoundTripTime);
                         }
@@ -213,8 +220,8 @@ export class ClassroomMedia {
                 const now=performance.now();
                 if(this.reportHealth&&readings.some(Boolean)&&now-(this.lastReport||0)>=10000&&this.socket.readyState===1&&this.socket.bufferedAmount<2048){
                     const peak=i=>Math.max(...readings.map(v=>v?.[i]||0));
-                    this.socket.send(JSON.stringify({Op:'quality',NoLossData:losses.every(x=>x===null),ReceiveLoss:losses[0],SendLoss:losses[1],Enabled:!!this.screenLayers&&this.weak,RTT:Math.min(60000,Math.round(peak(1)*1000)),Loss:Math.min(1000,Math.round(peak(0)*1000))}));
-                    this.lastReport=now;
+                    this.socket.send(JSON.stringify({Op:'quality',Speaking:speaking,NoLossData:losses.every(x=>x===null),ReceiveLoss:losses[0],SendLoss:losses[1],Enabled:!!this.screenLayers&&this.weak,RTT:Math.min(60000,Math.round(peak(1)*1000)),Loss:Math.min(1000,Math.round(peak(0)*1000))}));
+                    this.lastReport=now;speaking=null;
                 }
                 if(readings[1])this.uplink(this.up.sample(...readings[1]));
                 if(readings[0]){

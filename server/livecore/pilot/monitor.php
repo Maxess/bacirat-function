@@ -144,18 +144,20 @@ function monitorHealth(ClassroomStore $s): array
         $i=array_search('RcvbufErrors',explode(' ',$m[1]),true);
         if($i!==false)$errors=(int)(explode(' ',$m[2])[$i]??0);
     }
-    $ch=curl_init('http://localhost/health?details=1');
+    $ch=curl_init('http://localhost/health?details=1&capacity=1');
     curl_setopt_array($ch,[CURLOPT_UNIX_SOCKET_PATH=>'/run/baci-live/control.sock',CURLOPT_PROXY=>'',
         CURLOPT_POSTFIELDS=>'{}',CURLOPT_TIMEOUT_MS=>750,CURLOPT_RETURNTRANSFER=>true]);
     $raw=curl_exec($ch);
     $live=is_string($raw)&&curl_getinfo($ch,CURLINFO_RESPONSE_CODE)===200?json_decode($raw,true):null;
+    $series=$live['series']??[];
+    if(isset($live['live']))$live=$live['live'];
     $rooms=[];
     foreach($s->scan('pion_active') as $row){
         $h=$live[$row['epoch']??'']??[];
         $rooms[]=['name'=>(string)($row['class_name']??'—'),'recording'=>isset($row['movie'])]+$h;
     }
     $disk=@disk_free_space('/var/lib/baci-live');
-    return compact('total','steal','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
+    return compact('series','ram','free','total','steal','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
         'disk'=>$disk===false?null:$disk,'udp'=>$errors,'connected'=>is_array($live),'rooms'=>$rooms,
         'rx'=>$net?array_sum(array_column($net,0)):null,'tx'=>$net?array_sum(array_column($net,1)):null,
         'movies'=>iterator_count($s->scan('pion_movies')),'notices'=>iterator_count($s->scan('portal-outbox'))];
@@ -182,7 +184,75 @@ if(($_GET['pulse']??'')==='js'){
             if(last)estimate(last);
         };
     }
+    // Compare stable periods differing in exactly one activity. Never attribute
+    // a simultaneous camera + microphone change to either one independently.
+    function profile(d){
+        const groups=new Map(),recent=[];
+        const x=[d.rooms.length,...['Online','Mics','Cameras','Screens'].map(k=>d.rooms.reduce((n,r)=>n+(r[k]||0),0)),d.rooms.filter(r=>r.recording).length];
+        const series=d.series||[];
+        for(let i=1;i<series.length;i++){
+            const a=series[i-1],b=series[i],dt=b.At-a.At,key=b.X.join(),ticks=b.Total-a.Total;
+            if(dt<4||dt>7||key!==a.X.join()||ticks<=0||b.Idle<a.Idle||b.CPU<a.CPU||b.TX<a.TX||b.UDP<a.UDP||d.at-b.At>1800){recent.length=0;continue;}
+            const core=(b.CPU-a.CPU)/1e6/dt,tx=(b.TX-a.TX)*8e-6/dt;
+            if(!groups.has(key))groups.set(key,{x:b.X,n:0,sum:[0,0,0]});
+            const g=groups.get(key);g.n++;g.sum[0]+=core;g.sum[1]+=b.Memory/2**20;g.sum[2]+=tx;
+            if(key!==x.join()||d.at-b.At>61){recent.length=0;continue;}
+            const users=x[1]||1;
+            recent.push({core:core/users,ram:b.Memory/users,traffic:tx/users,tx,udp:b.UDP-a.UDP,
+                cpuFree:Math.min(.8*d.cpuLimit-core,d.cores*((b.Idle-a.Idle)/ticks-.2)),memFree:d.memFree});
+        }
+        if(!(d.at-series.at(-1)?.At<8))recent.length=0;
+        const valid=[...groups.values()].filter(g=>g.n>=6);
+        const costs=x.map((_,j)=>{
+            const pairs=[];
+            for(const a of valid){
+                for(const b of valid){
+                    const diff=b.x[j]-a.x[j];
+                    if(diff<=0||a.x.some((v,k)=>j!==k&&v!==b.x[k]))continue;
+                    pairs.push(b.sum.map((v,k)=>(v/b.n-a.sum[k]/a.n)/diff));
+                }
+            }
+            if(!pairs.length)return null;
+            return [0,1,2].map(k=>{
+                const vals=pairs.map(p=>p[k]).sort((a,b)=>a-b);
+                return vals[Math.floor(vals.length/2)];
+            });
+        });
+        const idle=groups.get('0,0,0,0,0,0');
+        return {costs,recent:recent.slice(-12),base:idle?.n>=6?idle.sum.map(v=>v/idle.n):null,x};
+    }
+    function scenarios(d,model,cap,known,mbps,available,tx,drops){
+        const panel=document.getElementById('forecast');if(!panel)return;
+        const {base,costs,x}=model;
+        const line=text=>{const p=document.createElement('p');p.textContent=text;panel.append(p);};
+        const measured=costs.every(c=>c&&c[0]>0&&c[1]>0)&&base;
+        const fair=measured&&history.length>=10&&x[1]>=10&&known&&!drops;
+        const margin=fair ? .2 : .5;
+        line('بازهٔ برنامه‌ریزی: '+fmt(Math.floor(cap*(1-margin)))+' تا '+fmt(cap,'نفر')+' · اطمینان '+(fair?'متوسط':'کم')+' · حاشیهٔ احتیاط '+fmt(margin*100,'%')+'، نه فاصلهٔ اطمینان آماری');
+        const show=c=>c?[(c[0]>0?fmt(c[0]*100,'% هسته'):'نامشخص'),(c[1]>0?fmt(c[1],'MiB'):'نامشخص')].join(' · '):'کالیبره‌نشده';
+        line('پایهٔ موتور بدون کلاس: '+show(base));
+        ['اتاق','شنونده','میکروفون','دوربین','اشتراک صفحه','ضبط زنده'].forEach((label,i)=>line(label+': '+show(costs[i])));
+        const budget=[available('cpuFree'),available('memFree')/2**20,known?mbps*.8-tx:Infinity];
+        function count(weights){
+            // Until matched activity samples exist, retain observed full-load
+            // per-person expense as a floor for the entire room.
+            const floor=weights[1],unit=[Math.max(.0025,...history.map(h=>h.core)),Math.max(3,...history.map(h=>h.ram/2**20)),Math.max(.45,...history.map(h=>h.traffic))];
+            const limits=budget.map((v,k)=>{
+                const load=weights.reduce((n,w,i)=>n+w*Math.max(0,costs[i]?.[k]||0),0);
+                return v/Math.max(unit[k]*floor,load);
+            });
+            return drops?0:Math.max(0,Math.floor(Math.min(cap/floor,...limits)));
+        }
+        line('کلاس جدید با ۲۹ دانش‌آموز، یک مدرس، یک میکروفون، یک دوربین و یک صفحه:');
+        for(const rec of [0,1]){
+            const weights=[1,30,1,1,1,rec];
+            const ready=weights.every((w,i)=>!w||costs[i]?.[0]>0&&costs[i]?.[1]>0);
+            line((rec?'با ضبط: ':'بدون ضبط: ')+fmt(count(weights),'کلاس')+(ready?'':' · تقریبی بر پایهٔ بار فعلی؛ هزینه‌های نامعلوم ممکن است ظرفیت را کاهش دهند'));
+        }
+        line('تاریخچهٔ موتور: حداکثر ۳۰ دقیقه تا راه‌اندازی مجدد. هزینه‌ها از اختلاف میانگین دوره‌های همسان با حداقل ۶ نمونه در هر حالت برآورد می‌شوند. تبدیل نهایی فیلم و فضای دیسک لحاظ نشده‌اند.');
+    }
     function estimate(d){
+        document.getElementById('forecast')?.replaceChildren();
         const value=document.getElementById('extra'),note=document.getElementById('estimate-note');
         const list=document.getElementById('limits');
         list.replaceChildren();value.textContent='—';
@@ -190,6 +260,7 @@ if(($_GET['pulse']??'')==='js'){
         const users=d.rooms.reduce((sum,r)=>sum+r.Online,0);
         if(!users){note.textContent='برای محاسبهٔ میانگین، منتظر اتصال کاربران هستیم.';return;}
         if(history.length<3){note.textContent='در حال نمونه‌گیری از مصرف کاربران؛ نمونهٔ '+fmt(history.length)+' از ۳ ثبت شده است.';return;}
+        const model=profile(d);
         const mean=k=>history.reduce((a,v)=>a+v[k],0)/history.length;
         const latest=history.at(-1);
         const available=(k)=>Math.min(latest[k],mean(k));
@@ -203,16 +274,19 @@ if(($_GET['pulse']??'')==='js'){
             }else number.textContent='نامشخص';
             item.append(number);list.append(item);
         }
-        limit('پردازنده',available('cpuFree')/Math.max(.0025,mean('core')));
-        limit('حافظه',available('memFree')/Math.max(3*2**20,mean('ram')));
+        // Keep the observed per-user floor until attribution has been validated at scale.
+        const marginal=k=>model.costs.reduce((n,c,i)=>n+Math.max(0,c?.[k]||0)*model.x[i]/users,0);
+        limit('پردازنده',available('cpuFree')/Math.max(.0025,mean('core'),marginal(0)));
+        limit('حافظه',available('memFree')/Math.max(3*2**20,mean('ram'),marginal(1)*2**20));
         const mbps=Number(speed.value);
         const known=mbps>0&&Number.isFinite(mbps)&&Number.isFinite(mean('traffic'));
-        limit('خروجی شبکه',known?(mbps*.8-Math.max(latest.tx,mean('tx')))/Math.max(.45,mean('traffic')):NaN);
+        limit('خروجی شبکه',known?(mbps*.8-Math.max(latest.tx,mean('tx')))/Math.max(.45,mean('traffic'),marginal(2)):NaN);
         limit('جای خالی کلاس‌های باز (اطلاعاتی)',d.rooms.reduce((a,r)=>a+Math.max(0,d.seatLimit-r.Online),0),false);
         if(limits.length<(known?3:2)){note.textContent='دادهٔ کافی از پردازنده یا حافظهٔ سرور در دسترس نیست.';return;}
         const lowest=limits.sort((a,b)=>a.n-b.n)[0];
         const drops=history.some(v=>v.udp>0);
         value.textContent=fmt(drops?0:lowest.n);
+        scenarios(d,model,drops?0:lowest.n,known,mbps,available,Math.max(latest.tx,mean('tx')),drops);
         note.textContent=(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
             (known?'':' سقف شبکه محاسبه نشده است.')+' این برآورد برای کل سرور با الگوی مصرف فعلی است.'+(users<5?' نمونهٔ کم؛ هزینهٔ ثابت کلاس و ضبط بین تعداد کمی تقسیم شده است.':'');
     }
@@ -226,7 +300,14 @@ if(($_GET['pulse']??'')==='js'){
             const cpu=delta('cpu')/dt/10000,udp=delta('udp');
             const alerts=[];
             const host=delta('total'),steal=100*delta('steal')/host;
-            if(!Number.isFinite(cpu))trend.length=0;
+            if(!Number.isFinite(cpu)){
+                trend.length=0;
+                const samples=d.series||[];
+                for(let i=1;i<samples.length;i++){
+                    const a=samples[i-1],b=samples[i],dt=b.At-a.At;
+                    if(b.At>d.at-300&&b.At<=d.at&&dt>=4&&dt<=7&&b.CPU>=a.CPU)trend.push({at:b.At,dt,cpu:(b.CPU-a.CPU)/dt/10000});
+                }
+            }
             else trend.push({at:d.at,dt,cpu});
             while(trend.length&&trend[0].at<=d.at-300)trend.shift();
             function windowCPU(seconds){
@@ -256,6 +337,8 @@ if(($_GET['pulse']??'')==='js'){
             }
             const total=k=>d.connected&&d.rooms.every(r=>r[k]!=null)?d.rooms.reduce((a,r)=>a+r[k],0):NaN;
             card('کلاس‌ها: '+fmt(d.rooms.length),'متصل: '+fmt(total('Online')),'میکروفون: '+fmt(total('Mics'))+' · دوربین: '+fmt(total('Cameras'))+' · صفحه: '+fmt(total('Screens')));
+            card('منابع سرور','رم کل: '+fmt(d.ram/2**30,'GiB')+' · در دسترس: '+fmt(d.free/2**30,'GiB'),'هسته‌ها: '+fmt(d.cores)+' · سقف موتور: '+fmt(d.cpuLimit));
+            card('فعالیت صوتی اخیر','صدای فعال: '+fmt(total('Speaking'))+' · میکروفون‌های دارای سنجش: '+fmt(total('VoiceReports')),'بر اساس انرژی صوتی مرورگر در دورهٔ گزارش؛ نویز هم ممکن است شمرده شود.');
             card('سرویس کلاس','پردازنده: '+fmt(cpu,'%')+' (هر هسته ۱۰۰٪)','حافظه: '+fmt((d.memory??NaN)/2**20,'MiB'));
             card('شبکهٔ میزبان','ورودی: '+fmt(delta('rx')*8e-6/dt,'Mbps')+' · خروجی: '+fmt(delta('tx')*8e-6/dt,'Mbps'),'خطای بافر UDP از نمونهٔ قبل: '+fmt(udp));
             card('فضای آزاد ضبط: '+fmt((d.disk??NaN)/2**30,'GiB'),'فیلم در صف: '+fmt(d.movies),'گزارش در انتظار مدرسه: '+fmt(d.notices));
@@ -299,6 +382,10 @@ if(($_GET['pulse']??'')==='js'){
                     history.push({core:cpu/100/users,ram:d.memory/users,traffic:tx/users,tx,udp,cpuFree,memFree:d.memFree});
                     if(history.length>12)history.shift();
                 }
+                if(d.connected&&users&&d.cores&&Number.isFinite(d.memFree)&&d.series?.length){
+                    const {recent}=profile(d);
+                    if(recent.length>history.length&&recent.length>=3&&Number.isFinite(d.memory)&&!history.some(h=>h.udp>0))history.splice(0,history.length,...recent);
+                }
                 estimate(d);
             }
             box.replaceChildren(fragment);last=d;
@@ -329,11 +416,12 @@ $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 <small>فقط در همین مرورگر ذخیره می‌شود. بدون این عدد، تخمین شبکه لحاظ نمی‌شود.</small></div>
 <small>حداکثر ۱۲ نمونهٔ اخیر، با ۲۰٪ ذخیرهٔ منابع. جای خالی در تخمین منابع دخالت ندارد. سقف فعلی هر اتاق Pion با احتساب مدرس ۶۰ نفر است. این عدد مجوز ورود نیست و با تغییر تعداد دوربین‌ها یا اشتراک صفحه تغییر می‌کند.</small>
 </section>
+<details open><summary>پیش‌بینی کلاس و هزینهٔ فعالیت‌ها</summary><div id="forecast"></div></details>
 <div class="grid" id="health"></div>
 <details><summary>کیفیت ارتباط هر کاربر · ۳۰ ثانیهٔ اخیر</summary>
 <p>دریافت و ارسال از دید مرورگر کاربر است. افت هر نفر بیشترین افت مسیرهای اوست؛ میانگین کلاس بر اساس همین مقادیر است. خط تیره یعنی جهت مورد نظر اندازه‌گیری نشده است.</p>
 <div style="overflow-x:auto"><table><thead><tr><th>کلاس</th><th>نام و نقش</th><th>رفت‌وبرگشت</th><th>افت دریافت</th><th>افت ارسال</th><th>بیشینه</th><th>وضعیت</th></tr></thead><tbody id="people-health"></tbody></table></div>
-<small>هشدار از ۲٫۵٪ افت یا ۲۵۰ میلی‌ثانیه؛ ضعیف بالاتر از ۷٪ یا ۴۵۰ میلی‌ثانیه. فقط گزارش‌های تازه نمایش داده می‌شوند. روند پردازنده از هنگام بازشدن این صفحه جمع‌آوری می‌شود.</small></details>
+<small>هشدار از ۲٫۵٪ افت یا ۲۵۰ میلی‌ثانیه؛ ضعیف بالاتر از ۷٪ یا ۴۵۰ میلی‌ثانیه. فقط گزارش‌های تازه نمایش داده می‌شوند. تاریخچهٔ پردازنده در حافظهٔ موتور نگهداری می‌شود.</small></details>
 <small>هر ۵ ثانیه · تعداد میکروفون‌ها و تصویرها نشان‌دهندهٔ منابع متصل است، نه تعداد گویندگان. کیفیت از گزارش مرورگرها در ۳۰ ثانیهٔ اخیر است، نه معیار حضور. خط تیره یعنی داده در دسترس نیست. وضعیت ارسال نهایی پیام در پنل مدرسه است.</small>
 <script defer src="/?monitor=1&amp;pulse=js"></script>
 <h2>اتصال ربات‌ها</h2><a href="/?app=room&view=recordings">ثبت ربات و گروه یا تغییر تخصیص کلاس</a>

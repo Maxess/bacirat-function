@@ -171,12 +171,15 @@ test('quality report separates incoming 5.9 percent from measured zero outgoing 
  t.mock.method(globalThis,'setInterval',fn=>{sample=fn;return undefined});
  const socket=Object.assign(new EventTarget(),{readyState:1,bufferedAmount:0,send:s=>sent.push(JSON.parse(s))});
  const media=new ClassroomMedia(socket);media.reportHealth=true;
- const pc=rows=>({connectionState:'connected',getStats:async()=>rows});
+ const pc=rows=>({connectionState:'connected',getStats:async()=>rows.map(r=>({...r}))});
  const rows=[{type:'candidate-pair',nominated:true,currentRoundTripTime:.074},{type:'inbound-rtp',ssrc:1,packetsReceived:0,packetsLost:0}];
+ const audio={type:'media-source',kind:'audio',totalSamplesDuration:0,totalAudioEnergy:0};
+ media.intents.add({source:'mic',track:{},live:{pc:pc([audio])}});
  media.intents.add({live:{pc:pc(rows)}});media.monitor();media.lastReport=-20000;await sample();
- assert.equal(sent[0].NoLossData,true);
+ assert.equal(sent[0].NoLossData,true);assert.equal(sent[0].Speaking,null);
+ audio.totalSamplesDuration=3;audio.totalAudioEnergy=.02;
  rows[1]={...rows[1],packetsReceived:941,packetsLost:59};
  media.intents.add({track:{},live:{pc:pc([{type:'remote-inbound-rtp',fractionLost:0}])}});
  media.lastReport=-20000;await sample();
- assert.equal(sent[1].ReceiveLoss,59);assert.equal(sent[1].SendLoss,0);assert.equal(sent[1].RTT,74);
+ assert.equal(sent[1].Speaking,true);assert.equal(sent[1].ReceiveLoss,59);assert.equal(sent[1].SendLoss,0);assert.equal(sent[1].RTT,74);
 });

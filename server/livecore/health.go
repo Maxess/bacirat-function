@@ -1,6 +1,7 @@
 package livecore
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 // Advisory only. Never journal these browser estimates or use them for rights.
 type linkSample struct {
+	speaking      *bool
 	at            time.Time
 	rtt, loss     int
 	receive, send *int
@@ -22,6 +24,8 @@ type diagnostic struct {
 	ReceiveLoss, SendLoss *int
 }
 type roomHealth struct {
+	Recording                                                                          bool
+	Speaking, VoiceReports                                                             int
 	Online, Mics, Cameras, Screens, Samples, Poor, MaxRTT, MaxLoss                     int
 	Warning, LossSamples, LossSum, Connections, VoiceBundles, VideoBundles, Publishers int
 	Details                                                                            []diagnostic `json:",omitempty"`
@@ -31,6 +35,16 @@ type roomHealth struct {
 // counters on each room actor without serializing the roster or whiteboard.
 func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 	details := req.URL.Query().Get("details") == "1"
+	result, _ := g.snapshotHealth(req.Context(), details)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", "application/json")
+	if req.URL.Query().Get("capacity") == "1" {
+		json.NewEncoder(w).Encode(map[string]any{"live": result, "series": g.load.snapshot()})
+		return
+	}
+	json.NewEncoder(w).Encode(result)
+}
+func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]roomHealth, bool) {
 	g.core.mu.Lock()
 	var rooms []*Room
 	for name, r := range g.core.rooms {
@@ -41,11 +55,12 @@ func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 	g.core.mu.Unlock()
 	result := map[string]roomHealth{}
 	for _, r := range rooms {
-		if req.Context().Err() != nil {
-			return
+		if ctx.Err() != nil {
+			return result, false
 		}
 		h := roomHealth{}
 		err := r.do(func(st *state) error {
+			h.Recording = st.movie != nil
 			for _, s := range st.people {
 				h.Online++
 				if s.member.Sources&(Mic|Camera|Screen|ScreenSound) != 0 {
@@ -74,6 +89,12 @@ func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 				}
 				if q := s.quality.Load(); q != nil && time.Since(q.at) < 30*time.Second {
 					h.Samples++
+					if q.speaking != nil && time.Since(q.at) < 15*time.Second && s.member.Sources&Mic != 0 {
+						h.VoiceReports++
+						if *q.speaking {
+							h.Speaking++
+						}
+					}
 					if !q.missing {
 						h.LossSamples++
 						h.LossSum += q.loss
@@ -96,9 +117,7 @@ func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 			result[r.key.Epoch] = h
 		}
 	}
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+	return result, len(result) == len(rooms)
 }
 
 // A renewal is only a hint. Only actual screen subscribers can request it;
