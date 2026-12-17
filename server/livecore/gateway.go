@@ -186,17 +186,19 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
-	RTT, Loss           int
-	Slot                int
-	Composite           bool
-	View                View
-	Enabled             bool
-	Ink                 uint8
-	Page                Page
-	ID, SDP             string
-	Op, User, SID, Text string
-	Rights              Rights
-	Points              []Point
+	NoLossData            bool
+	RTT, Loss             int
+	ReceiveLoss, SendLoss *int
+	Slot                  int
+	Composite             bool
+	View                  View
+	Enabled               bool
+	Ink                   uint8
+	Page                  Page
+	ID, SDP               string
+	Op, User, SID, Text   string
+	Rights                Rights
+	Points                []Point
 }
 
 func (g *Gateway) execute(s *Session, c command) error {
@@ -219,8 +221,16 @@ func (g *Gateway) execute(s *Session, c command) error {
 		if c.RTT < 0 || c.RTT > 60000 || c.Loss < 0 || c.Loss > 1000 {
 			return ErrInvalid
 		}
+		for _, loss := range []*int{c.ReceiveLoss, c.SendLoss} {
+			if loss != nil {
+				if *loss < 0 || *loss > 1000 {
+					return ErrInvalid
+				}
+				c.Loss = max(c.Loss, *loss)
+			}
+		}
 		if last := s.quality.Load(); last == nil || time.Since(last.at) >= 5*time.Second {
-			s.quality.Store(&linkSample{time.Now(), c.RTT, c.Loss})
+			s.quality.Store(&linkSample{time.Now(), c.RTT, c.Loss, c.ReceiveLoss, c.SendLoss, c.NoLossData && c.Loss == 0 && c.ReceiveLoss == nil && c.SendLoss == nil})
 			if c.Enabled {
 				return s.requestScreenLayer()
 			}

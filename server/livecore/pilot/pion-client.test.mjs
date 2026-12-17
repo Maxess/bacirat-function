@@ -165,3 +165,18 @@ test('dual video handles reversed callbacks, fallback and stale tracks',()=>{
  const n=seen.length;calls[0].cb({id:3},2);assert.equal(seen.length,n);
  room.clearReceivers();
 });
+
+test('quality report separates incoming 5.9 percent from measured zero outgoing loss',async t=>{
+ let sample;const sent=[];
+ t.mock.method(globalThis,'setInterval',fn=>{sample=fn;return undefined});
+ const socket=Object.assign(new EventTarget(),{readyState:1,bufferedAmount:0,send:s=>sent.push(JSON.parse(s))});
+ const media=new ClassroomMedia(socket);media.reportHealth=true;
+ const pc=rows=>({connectionState:'connected',getStats:async()=>rows});
+ const rows=[{type:'candidate-pair',nominated:true,currentRoundTripTime:.074},{type:'inbound-rtp',ssrc:1,packetsReceived:0,packetsLost:0}];
+ media.intents.add({live:{pc:pc(rows)}});media.monitor();media.lastReport=-20000;await sample();
+ assert.equal(sent[0].NoLossData,true);
+ rows[1]={...rows[1],packetsReceived:941,packetsLost:59};
+ media.intents.add({track:{},live:{pc:pc([{type:'remote-inbound-rtp',fractionLost:0}])}});
+ media.lastReport=-20000;await sample();
+ assert.equal(sent[1].ReceiveLoss,59);assert.equal(sent[1].SendLoss,0);assert.equal(sent[1].RTT,74);
+});

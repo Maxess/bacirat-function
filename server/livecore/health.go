@@ -9,14 +9,28 @@ import (
 
 // Advisory only. Never journal these browser estimates or use them for rights.
 type linkSample struct {
-	at        time.Time
-	rtt, loss int
+	at            time.Time
+	rtt, loss     int
+	receive, send *int
+	missing       bool
 }
-type roomHealth struct{ Online, Mics, Cameras, Screens, Samples, Poor, MaxRTT, MaxLoss int }
+type diagnostic struct {
+	Name                  string
+	Staff                 bool
+	RTT, Loss             int
+	NoLossData            bool
+	ReceiveLoss, SendLoss *int
+}
+type roomHealth struct {
+	Online, Mics, Cameras, Screens, Samples, Poor, MaxRTT, MaxLoss                     int
+	Warning, LossSamples, LossSum, Connections, VoiceBundles, VideoBundles, Publishers int
+	Details                                                                            []diagnostic `json:",omitempty"`
+}
 
 // Unix control socket only. Copy references under the core lock, then read
 // counters on each room actor without serializing the roster or whiteboard.
 func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
+	details := req.URL.Query().Get("details") == "1"
 	g.core.mu.Lock()
 	var rooms []*Room
 	for name, r := range g.core.rooms {
@@ -34,6 +48,21 @@ func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 		err := r.do(func(st *state) error {
 			for _, s := range st.people {
 				h.Online++
+				if s.member.Sources&(Mic|Camera|Screen|ScreenSound) != 0 {
+					h.Publishers++
+				}
+				for _, l := range s.links {
+					if !l.connected || l.stopped.Load() {
+						continue
+					}
+					h.Connections++
+					if len(l.extra) > 0 {
+						h.VoiceBundles++
+					}
+					if l.camera != nil && l.source == Camera|Screen {
+						h.VideoBundles++
+					}
+				}
 				if s.member.Sources&Mic != 0 {
 					h.Mics++
 				}
@@ -45,10 +74,19 @@ func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 				}
 				if q := s.quality.Load(); q != nil && time.Since(q.at) < 30*time.Second {
 					h.Samples++
+					if !q.missing {
+						h.LossSamples++
+						h.LossSum += q.loss
+					}
+					if details {
+						h.Details = append(h.Details, diagnostic{s.member.Name, s.member.Staff, q.rtt, q.loss, q.missing, q.receive, q.send})
+					}
 					h.MaxRTT = max(h.MaxRTT, q.rtt)
 					h.MaxLoss = max(h.MaxLoss, q.loss)
 					if q.rtt > 450 || q.loss > 70 {
 						h.Poor++
+					} else if q.loss >= 25 || q.rtt >= 250 {
+						h.Warning++
 					}
 				}
 			}
@@ -58,6 +96,7 @@ func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 			result[r.key.Epoch] = h
 		}
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
 }

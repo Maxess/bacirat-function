@@ -59,10 +59,10 @@ test('capacity waits for samples, applies 20% reserve, ignores seats, network, U
  const node=()=>({style:{},append(){},replaceChildren(){}});
  const ids=Object.fromEntries(['health','pulse','port-speed','extra','estimate-note','limits'].map(k=>[k,node()]));
  const document={getElementById:id=>ids[id],createDocumentFragment:node,createElement:node};
- let poll,i=0,udp=0,connected=true,memFree=1024**3,idle=0,idleStep=300;
+ let recording=false,poll,i=0,udp=0,connected=true,memFree=1024**3,idle=0,idleStep=300;
  vm.runInNewContext(script,{document,setTimeout:f=>poll=f,AbortSignal,fetch:async()=>({ok:true,json:async()=>({
     at:++i*5,cpu:i*500000,total:i*500,idle:idle+=idleStep,cpuLimit:1,cores:1,memory:100*2**20,
-    memFree,rx:0,tx:i*6250000,udp,connected,seatLimit:40,rooms:[{Online:20}]
+    memFree,rx:0,tx:i*6250000,udp,connected,seatLimit:40,rooms:[{Online:20,recording}]
  })})});
  await new Promise(setImmediate);await poll();await poll();
  const result=()=>ids.extra.textContent.trim();assert.equal(result(),'—');
@@ -71,5 +71,6 @@ test('capacity waits for samples, applies 20% reserve, ignores seats, network, U
  speed.value='100';memFree=10*2**20;await poll();assert.equal(result(),'۲');
  idleStep=50;await poll();assert.equal(result(),'۰');
  udp++;await poll();assert.match(ids['estimate-note'].textContent,/UDP/);
+ recording=true;await poll();assert.equal(result(),'—');
  connected=false;await poll();assert.equal(result(),'—');
 });

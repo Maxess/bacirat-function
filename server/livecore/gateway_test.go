@@ -208,3 +208,45 @@ func TestPrivateHealth(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 }
+
+func TestDiagnosticQuality(t *testing.T) {
+	g := &Gateway{}
+	defer g.Stop()
+	k := Key{"pion:bell-7-b", "b"}
+	end := time.Now().Add(time.Minute)
+	if _, err := g.core.Open(k, end); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := g.core.Join(Admission{Room: k, User: "learner", Name: "sample-name", SID: "private", Until: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, rx, tx := 1001, 59, 0
+	if g.execute(s, command{Op: "quality", SendLoss: &bad}) != ErrInvalid {
+		t.Fatal("invalid loss")
+	}
+	if err = g.execute(s, command{Op: "quality", ReceiveLoss: &rx, SendLoss: &tx, RTT: 74}); err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) roomHealth {
+		w := httptest.NewRecorder()
+		g.Control(w, httptest.NewRequest("POST", path, nil))
+		var rooms map[string]roomHealth
+		if json.Unmarshal(w.Body.Bytes(), &rooms) != nil || strings.Contains(w.Body.String(), "private") {
+			t.Fatal(w.Body.String())
+		}
+		return rooms["b"]
+	}
+	if len(read("/health").Details) > 0 {
+		t.Fatal("default response exposed names")
+	}
+	h := read("/health?details=1")
+	if h.Warning != 1 || h.Poor != 0 || h.LossSum != 59 || len(h.Details) != 1 || h.Details[0].Name != "sample-name" || *h.Details[0].ReceiveLoss != 59 || *h.Details[0].SendLoss != 0 {
+		t.Fatal(h)
+	}
+	s.quality.Store(&linkSample{at: time.Now().Add(-31 * time.Second), loss: 90})
+	h = read("/health?details=1")
+	if h.Samples != 0 || len(h.Details) > 0 {
+		t.Fatal(h)
+	}
+}

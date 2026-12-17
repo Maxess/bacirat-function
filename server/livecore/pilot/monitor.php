@@ -120,6 +120,7 @@ function monitorHealth(ClassroomStore $s): array
     $cores=preg_match_all('/^cpu\d+ /m',$stat);
     $ticks=preg_split('/\s+/',trim(explode("\n",$stat)[0]));
     $total=count($ticks)>=9?array_sum(array_slice($ticks,1,8)):null;
+    $steal=isset($ticks[8])?(int)$ticks[8]:null;
     $idle=isset($ticks[4])?(int)$ticks[4]:null;
     $mem=$read('/proc/meminfo');
     $ram=preg_match('/^MemTotal:\s+(\d+)/m',$mem,$m)?1024*(int)$m[1]:null;
@@ -143,7 +144,7 @@ function monitorHealth(ClassroomStore $s): array
         $i=array_search('RcvbufErrors',explode(' ',$m[1]),true);
         if($i!==false)$errors=(int)(explode(' ',$m[2])[$i]??0);
     }
-    $ch=curl_init('http://localhost/health');
+    $ch=curl_init('http://localhost/health?details=1');
     curl_setopt_array($ch,[CURLOPT_UNIX_SOCKET_PATH=>'/run/baci-live/control.sock',CURLOPT_PROXY=>'',
         CURLOPT_POSTFIELDS=>'{}',CURLOPT_TIMEOUT_MS=>750,CURLOPT_RETURNTRANSFER=>true]);
     $raw=curl_exec($ch);
@@ -154,7 +155,7 @@ function monitorHealth(ClassroomStore $s): array
         $rooms[]=['name'=>(string)($row['class_name']??'—'),'recording'=>isset($row['movie'])]+$h;
     }
     $disk=@disk_free_space('/var/lib/baci-live');
-    return compact('total','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
+    return compact('total','steal','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
         'disk'=>$disk===false?null:$disk,'udp'=>$errors,'connected'=>is_array($live),'rooms'=>$rooms,
         'rx'=>$net?array_sum(array_column($net,0)):null,'tx'=>$net?array_sum(array_column($net,1)):null,
         'movies'=>iterator_count($s->scan('pion_movies')),'notices'=>iterator_count($s->scan('portal-outbox'))];
@@ -169,7 +170,9 @@ if(($_GET['pulse']??'')==='js'){
     const box=document.getElementById('health'),status=document.getElementById('pulse');
     let last;
     const fmt=(n,u='')=>Number.isFinite(n)?n.toLocaleString('fa-IR',{maximumFractionDigits:1})+' '+u:'—';
-    const history=[];
+    const history=[],trend=[];
+    const shape=d=>JSON.stringify(d.rooms.map(r=>JSON.stringify([r.name,r.Online,r.Mics,r.Cameras,r.Screens,r.recording,r.Connections])).sort());
+    const percent=x=>fmt(Number.isFinite(x)?x/10:NaN,'%');
     const speed=document.getElementById('port-speed');
     const storageKey='baci.capacity.mbps';
     if(speed){
@@ -211,7 +214,7 @@ if(($_GET['pulse']??'')==='js'){
         const drops=history.some(v=>v.udp>0);
         value.textContent=fmt(drops?0:lowest.n);
         note.textContent=(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
-            (known?'':' سقف شبکه محاسبه نشده است.')+' این برآورد برای کل سرور با الگوی مصرف فعلی است.';
+            (known?'':' سقف شبکه محاسبه نشده است.')+' این برآورد برای کل سرور با الگوی مصرف فعلی است.'+(users<5?' نمونهٔ کم؛ هزینهٔ ثابت کلاس و ضبط بین تعداد کمی تقسیم شده است.':'');
     }
     async function poll(){
         try{
@@ -222,9 +225,25 @@ if(($_GET['pulse']??'')==='js'){
             const delta=k=>dt>0&&dt<20&&last[k]!=null&&d[k]!=null&&d[k]>=last[k]?d[k]-last[k]:NaN;
             const cpu=delta('cpu')/dt/10000,udp=delta('udp');
             const alerts=[];
+            const host=delta('total'),steal=100*delta('steal')/host;
+            if(!Number.isFinite(cpu))trend.length=0;
+            else trend.push({at:d.at,dt,cpu});
+            while(trend.length&&trend[0].at<=d.at-300)trend.shift();
+            function windowCPU(seconds){
+                let sum=0,duration=0,min=Infinity,max=-Infinity;
+                for(const t of trend){
+                    const weight=Math.min(t.dt,t.at-d.at+seconds);
+                    if(weight<=0)continue;
+                    min=Math.min(min,t.cpu);max=Math.max(max,t.cpu);sum+=weight*t.cpu;duration+=weight;
+                }
+                return [sum/duration,min,max,duration];
+            }
+            const [avg,min,max,span]=windowCPU(60),[long,,,elapsed]=windowCPU(300);
+            if(steal>=5)alerts.push('زمان پردازندهٔ واگذارنشده به VPS');
             if(!d.connected)alerts.push('ارتباط با موتور قطع است');
             if(udp>0)alerts.push('افت بستهٔ UDP');
             if(d.disk!=null&&d.disk<5*2**30)alerts.push('کمبود فضای ضبط');
+            if(d.rooms.some(r=>r.Warning))alerts.push('هشدار کیفیت ارتباط');
             if(d.rooms.some(r=>r.Poor))alerts.push('ارتباط ضعیف در کلاس');
             status.textContent=new Date().toLocaleTimeString('fa-IR')+' · '+(alerts.join(' · ')||'دریافت آمار');
             status.style.color=alerts.length?'#ffadb7':'';
@@ -240,10 +259,40 @@ if(($_GET['pulse']??'')==='js'){
             card('سرویس کلاس','پردازنده: '+fmt(cpu,'%')+' (هر هسته ۱۰۰٪)','حافظه: '+fmt((d.memory??NaN)/2**20,'MiB'));
             card('شبکهٔ میزبان','ورودی: '+fmt(delta('rx')*8e-6/dt,'Mbps')+' · خروجی: '+fmt(delta('tx')*8e-6/dt,'Mbps'),'خطای بافر UDP از نمونهٔ قبل: '+fmt(udp));
             card('فضای آزاد ضبط: '+fmt((d.disk??NaN)/2**30,'GiB'),'فیلم در صف: '+fmt(d.movies),'گزارش در انتظار مدرسه: '+fmt(d.notices));
-            for(const r of d.rooms)card(r.name+(r.recording?' · ضبط':''),'متصل: '+fmt(r.Online)+' · میکروفون: '+fmt(r.Mics)+' · دوربین: '+fmt(r.Cameras)+' · صفحه: '+fmt(r.Screens),'گزارش کیفیت: '+fmt(r.Samples)+' · ضعیف: '+fmt(r.Poor),'بیشترین زمان رفت‌وبرگشت: '+fmt(r.Samples?r.MaxRTT:NaN,'ms')+' · افت: '+fmt(r.Samples?r.MaxLoss/10:NaN,'%'));
+            for(const r of d.rooms){
+                const lines=[
+                    'متصل: '+fmt(r.Online)+' · میکروفون: '+fmt(r.Mics)+' · دوربین: '+fmt(r.Cameras)+' · صفحه: '+fmt(r.Screens),
+                    'گزارش: '+fmt(r.Samples)+' · هشدار: '+fmt(r.Warning)+' · ضعیف: '+fmt(r.Poor),
+                    'بیشترین رفت‌وبرگشت: '+fmt(r.Samples?r.MaxRTT:NaN,'ms'),
+                    'افت گزارش‌شده · بیشینه: '+percent((r.LossSamples??r.Samples)?r.MaxLoss:null)+' · میانگین: '+percent((r.LossSamples??r.Samples)?r.LossSum/(r.LossSamples??r.Samples):null),
+                    'ناشر رسانه: '+fmt(r.Publishers)+' · بدون انتشار: '+fmt(r.Online-r.Publishers),
+                    'اتصال WebRTC: '+fmt(r.Connections)+' · تجمیع صوت: '+fmt(r.VoiceBundles)+' · دو تصویر: '+fmt(r.VideoBundles)
+                ];
+                card(r.name+(r.recording?' · ضبط':''),...lines);
+            }
+            card('پردازندهٔ میزبان','کل VPS: '+fmt(100*(1-delta('idle')/host),'%')+' · زمان ربوده‌شده (Steal): '+fmt(steal,'%'),
+                'هستهٔ مجازی: '+fmt(d.cores)+' · سقف موتور برحسب هسته: '+fmt(d.cpuLimit));
+            card('روند پردازندهٔ موتور','تا ۱ دقیقه ('+fmt(span)+' ثانیه) · میانگین: '+fmt(avg,'%'),
+                'کمینه: '+fmt(min,'%')+' · بیشینه: '+fmt(max,'%'),
+                'تا ۵ دقیقه ('+fmt(elapsed)+' ثانیه) · میانگین: '+fmt(long,'%'));
+            const people=document.getElementById('people-health');
+            if(people){
+                const rows=document.createDocumentFragment();
+                for(const r of d.rooms){
+                    for(const q of (r.Details||[]).sort((a,b)=>b.Loss-a.Loss||a.Name.localeCompare(b.Name,'fa'))){
+                        const row=document.createElement('tr');
+                        const bad=q.Loss>70||q.RTT>450,warn=q.Loss>=25||q.RTT>=250;
+                        for(const text of [r.name,(q.Name||'بدون نام')+' · '+(q.Staff?'کادر':'دانش‌آموز'),fmt(q.RTT,'ms'),percent(q.ReceiveLoss),percent(q.SendLoss),percent(q.NoLossData?null:q.Loss),bad?'ضعیف':warn?'هشدار':q.NoLossData?'ناقص':'عادی']){
+                            const cell=document.createElement('td');cell.textContent=text;row.append(cell);
+                        }
+                        row.style.color=bad?'#ffadb7':warn?'#ffcf78':'#b5ec63';rows.append(row);
+                    }
+                }
+                people.replaceChildren(rows);
+            }
             if(speed){
                 const users=total('Online'),tx=delta('tx')*8e-6/dt;
-                if(!d.connected||!users||!(dt>0&&dt<20)||!Number.isFinite(cpu)||!Number.isFinite(d.memory)||
+                if(!d.connected||!last?.connected||shape(d)!==shape(last)||!users||!(dt>0&&dt<20)||!Number.isFinite(cpu)||!Number.isFinite(d.memory)||
                     !Number.isFinite(d.memFree)||!(delta('total')>0)||!Number.isFinite(delta('idle'))||!d.cores) history.length=0;
                 else{
                     const cpuFree=Math.min(.8*d.cpuLimit-cpu/100,d.cores*(delta('idle')/delta('total')-.2));
@@ -253,7 +302,7 @@ if(($_GET['pulse']??'')==='js'){
                 estimate(d);
             }
             box.replaceChildren(fragment);last=d;
-        }catch{status.textContent='آمار زنده در دسترس نیست؛ صفحه را تازه کنید.';box.replaceChildren();last=null;history.length=0;if(speed)estimate({connected:false});}
+        }catch{status.textContent='آمار زنده در دسترس نیست؛ صفحه را تازه کنید.';box.replaceChildren();document.getElementById('people-health')?.replaceChildren();trend.length=0;last=null;history.length=0;if(speed)estimate({connected:false});}
         finally{setTimeout(poll,5000);}
     }
     poll();
@@ -281,6 +330,10 @@ $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 <small>حداکثر ۱۲ نمونهٔ اخیر، با ۲۰٪ ذخیرهٔ منابع. جای خالی در تخمین منابع دخالت ندارد. سقف فعلی هر اتاق Pion با احتساب مدرس ۶۰ نفر است. این عدد مجوز ورود نیست و با تغییر تعداد دوربین‌ها یا اشتراک صفحه تغییر می‌کند.</small>
 </section>
 <div class="grid" id="health"></div>
+<details><summary>کیفیت ارتباط هر کاربر · ۳۰ ثانیهٔ اخیر</summary>
+<p>دریافت و ارسال از دید مرورگر کاربر است. افت هر نفر بیشترین افت مسیرهای اوست؛ میانگین کلاس بر اساس همین مقادیر است. خط تیره یعنی جهت مورد نظر اندازه‌گیری نشده است.</p>
+<div style="overflow-x:auto"><table><thead><tr><th>کلاس</th><th>نام و نقش</th><th>رفت‌وبرگشت</th><th>افت دریافت</th><th>افت ارسال</th><th>بیشینه</th><th>وضعیت</th></tr></thead><tbody id="people-health"></tbody></table></div>
+<small>هشدار از ۲٫۵٪ افت یا ۲۵۰ میلی‌ثانیه؛ ضعیف بالاتر از ۷٪ یا ۴۵۰ میلی‌ثانیه. فقط گزارش‌های تازه نمایش داده می‌شوند. روند پردازنده از هنگام بازشدن این صفحه جمع‌آوری می‌شود.</small></details>
 <small>هر ۵ ثانیه · تعداد میکروفون‌ها و تصویرها نشان‌دهندهٔ منابع متصل است، نه تعداد گویندگان. کیفیت از گزارش مرورگرها در ۳۰ ثانیهٔ اخیر است، نه معیار حضور. خط تیره یعنی داده در دسترس نیست. وضعیت ارسال نهایی پیام در پنل مدرسه است.</small>
 <script defer src="/?monitor=1&amp;pulse=js"></script>
 <h2>اتصال ربات‌ها</h2><a href="/?app=room&view=recordings">ثبت ربات و گروه یا تغییر تخصیص کلاس</a>

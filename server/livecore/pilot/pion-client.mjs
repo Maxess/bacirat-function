@@ -151,14 +151,15 @@ export class ClassroomMedia {
             if (busy) return;
             busy=true;
             try {
-                const readings=[null,null];
+                const readings=[null,null],losses=[null,null];
                 for(const w of this.intents){
                     const pc=w.live?.pc;
                     if(!pc||pc.connectionState!=='connected') continue;
                     const stats=await pc.getStats().catch(()=>null);
                     if(!stats||w.live?.pc!==pc)continue;
                     const direction=w.track?1:0;
-                    const measure=(loss=0,rtt=0,jitter=0)=>{
+                    const measure=(loss=null,rtt=0,jitter=0)=>{
+                        if(Number.isFinite(loss))losses[direction]=Math.max(losses[direction]??0,Math.min(1000,Math.round(loss*1000)));
                         const v=readings[direction]??=[0,0,0];
                         v[0]=Math.max(v[0],loss);v[1]=Math.max(v[1],rtt);v[2]=Math.max(v[2],jitter);
                     };
@@ -178,7 +179,7 @@ export class ClassroomMedia {
                     }
                     stats.forEach(row=>{
                         if(row.type==='candidate-pair'&&row.nominated&&row.currentRoundTripTime!=null){
-                            measure(0,row.currentRoundTripTime);
+                            measure(null,row.currentRoundTripTime);
                         }
                         if(row.type==='remote-inbound-rtp'&&Number.isFinite(row.fractionLost)){
                             measure(row.fractionLost);
@@ -212,7 +213,7 @@ export class ClassroomMedia {
                 const now=performance.now();
                 if(this.reportHealth&&readings.some(Boolean)&&now-(this.lastReport||0)>=10000&&this.socket.readyState===1&&this.socket.bufferedAmount<2048){
                     const peak=i=>Math.max(...readings.map(v=>v?.[i]||0));
-                    this.socket.send(JSON.stringify({Op:'quality',Enabled:!!this.screenLayers&&this.weak,RTT:Math.min(60000,Math.round(peak(1)*1000)),Loss:Math.min(1000,Math.round(peak(0)*1000))}));
+                    this.socket.send(JSON.stringify({Op:'quality',NoLossData:losses.every(x=>x===null),ReceiveLoss:losses[0],SendLoss:losses[1],Enabled:!!this.screenLayers&&this.weak,RTT:Math.min(60000,Math.round(peak(1)*1000)),Loss:Math.min(1000,Math.round(peak(0)*1000))}));
                     this.lastReport=now;
                 }
                 if(readings[1])this.uplink(this.up.sample(...readings[1]));
