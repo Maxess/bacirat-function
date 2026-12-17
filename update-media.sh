@@ -22,8 +22,8 @@ room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/43be8790f454b6c747afb2e4a4aca267522ab689/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "34761dda3cd883d2c1154e127ecd2c6373b660a6fba951f514bcd5e26593ce2d  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/bc009d4f119d4cc136b325687876081c5502c109/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "4fa9c913bc04bb891c18d0e0f0468617c99b29f868175b0ebbd05b00ead94b81  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -42,7 +42,7 @@ if [[ ${1:-} == --monitor ]];then
   monitor_files
   if ! cmp -s "$work/monitor/dashboard.php" "$portal/dashboard.php";then
     case $(sha256sum "$portal/dashboard.php" | cut -d' ' -f1) in
-      cc58ebc67867c040f2eca589fc5bbc41c3c107da9899eb7e8430af87174dd799|2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
+      be8630f21f37cbe9c8672272587b4aa7eb036cbf9f453ac9b0e7ae3437ffd8cc|cc58ebc67867c040f2eca589fc5bbc41c3c107da9899eb7e8430af87174dd799|2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
       *) fail 'Unexpected dashboard';;
     esac
   fi
