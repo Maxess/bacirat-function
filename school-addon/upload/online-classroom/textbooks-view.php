@@ -28,7 +28,9 @@ try {
         $op = $get('op');
         $grade = cl_id($get('grade'));
         $redirect = ['view'=>'textbooks','year'=>$editYear,'saved'=>$op];
-        if ($op === 'sync-local' && !empty(cl_context()['portal']) && $editYear === $activeYear) {
+        if ($op==='remove-local' && !empty(cl_context()['portal']) && $editYear===$activeYear && $get('confirm')==='yes') {
+            cl_remove_local($s,$get('digest'));
+        } elseif ($op === 'sync-local' && !empty(cl_context()['portal']) && $editYear === $activeYear) {
             // A generation survives a concurrent tick finishing its previous job.
             $s->put('portal','book-request',['token'=>bin2hex(random_bytes(12))]);
         } elseif ($op === 'class-grade' && $class !== null) {
@@ -63,9 +65,9 @@ try {
         } elseif ($op !== 'year') throw new ClassroomError(422,'عملیات معتبر نیست.');
         if ($op !== 'probe') { header('Location: ' . cl_href($redirect),true,303); return; }
     } elseif (!in_array($method,['GET','HEAD'],true)) throw new ClassroomError(405,'نوع درخواست مجاز نیست.');
-    if ($method !== 'POST' && $get('saved') !== '' && $get('saved') !== 'year') $notice = $get('saved') === 'sync-local'
+    if ($method !== 'POST' && $get('saved') !== '' && $get('saved') !== 'year') $notice = $get('saved')==='remove-local' ? 'فایل محلی حذف شد.' : ($get('saved') === 'sync-local'
         ? 'همگام‌سازی کتاب‌های سال جاری در صف قرار گرفت. برای مشاهدهٔ پیشرفت، وضعیت را به‌روزرسانی کنید.'
-        : 'تغییر ذخیره شد؛ شروع زنگ‌های بعدی با تنظیم جدید انجام می‌شود.';
+        : 'تغییر ذخیره شد؛ شروع زنگ‌های بعدی با تنظیم جدید انجام می‌شود.');
 } catch (ClassroomError $error) {
     http_response_code($error->status);
     $errorMessage = $error->getMessage();
@@ -151,6 +153,20 @@ if ($editYear !== '') {
         $pending = $requested !== ($cache['token'] ?? '') || empty($cache['done']); ?>
     <section class="card">
         <h2>نسخهٔ محلی کتاب‌های سال جاری</h2>
+        <?php $locals=cl_local_editions($editions); ?>
+        <h3>مدیریت دانلودها · <?= count($locals) ?> فایل · <?= number_format(array_sum(array_column($locals,'size'))/1048576,1) ?> MiB</h3>
+        <p>حذف فقط نسخهٔ ذخیره‌شده روی سرور را پاک می‌کند. تنظیمات درس باقی می‌ماند. برای دریافت دوباره، همگام‌سازی کتاب‌ها را بزنید.</p>
+        <?php foreach($locals as $digest=>$local): ?>
+        <details class="book-download"><summary><?= cl_html($local['title']) ?> · <bdi><?= number_format($local['size']/1048576,2) ?> MiB</bdi> · مدیریت</summary>
+            <form method="post" action="<?= cl_html($action) ?>" class="actions">
+                <input type="hidden" name="csrf" value="<?= cl_html($csrf) ?>"><input type="hidden" name="year" value="<?= cl_html($editYear) ?>">
+                <input type="hidden" name="digest" value="<?= cl_html($digest) ?>">
+                <label><input type="checkbox" required name="confirm" value="yes"> حذف این فایل از سرور را تأیید می‌کنم</label>
+                <button name="op" value="remove-local" class="danger">حذف نسخهٔ محلی</button>
+            </form>
+        </details>
+        <?php endforeach; ?>
+
         <p>کتاب‌های موجود نگه داشته می‌شوند. نسخه‌های جدید و ناموفق از پایگاه رسمی در پس‌زمینه، خارج از زمان کلاس، دریافت می‌شوند.</p>
         <form method="post" action="<?= cl_html($action) ?>" class="actions">
             <input type="hidden" name="csrf" value="<?= cl_html($csrf) ?>">
@@ -159,7 +175,7 @@ if ($editYear !== '') {
             <a href="<?= cl_html($action) ?>">به‌روزرسانی وضعیت</a>
         </form>
         <?php if (($cache['blocked']??'')==='disk'): ?><p role="alert">فضای آزاد سرور برای دریافت کتاب کافی نیست.</p><?php endif; ?>
-        <p role="status"><?= $pending ? 'در صف یا در حال دریافت' : 'بررسی انجام شد' ?> · آماده: <?= (int)($cache['ready']??0) ?> · دارای خطا: <?= count($cache['failures']??[]) ?></p>
+        <p role="status"><?= $pending ? 'در صف یا در حال دریافت' : 'بررسی انجام شد' ?> · فایل محلی: <?= count($locals) ?> · دارای خطا: <?= count($cache['failures']??[]) ?></p>
     </section>
     <?php endif; ?>
     <section class="card" id="edition">

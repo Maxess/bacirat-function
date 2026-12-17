@@ -208,6 +208,34 @@ function cl_portal_book_path(array $edition): string
     return cl_context()['plugin_dir'].'/edition-'.$id.'.pdf';
 }
 
+// Only operate on the private edition cache, never a submitted path.
+function cl_local_editions(array $editions): array
+{
+    $names=[];$files=[];
+    foreach($editions as $e)if(!empty($e['pdf']))$names[basename(cl_portal_book_path($e))][]=$e['name'].' · '.$e['code'];
+    foreach(glob(cl_context()['plugin_dir'].'/edition-*.pdf')?:[] as $path){
+        $base=basename($path);
+        if(!preg_match('/^edition-([a-f0-9]{64})\.pdf$/D',$base,$m)||is_link($path)||!is_file($path))continue;
+        $files[$m[1]]=['title'=>isset($names[$base])?implode(' / ',$names[$base]):'خارج از فهرست سال جاری · '.substr($m[1],0,10),'size'=>filesize($path)];
+    }
+    return $files;
+}
+function cl_remove_local(ClassroomStore $s,string $id): void
+{
+    if(!preg_match('/^[a-f0-9]{64}$/D',$id))throw new ClassroomError(422,'شناسهٔ نسخه معتبر نیست.');
+    $dir=cl_context()['plugin_dir'];
+    $lock=@fopen($dir.'/tick.lock','c');
+    if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))throw new ClassroomError(409,'همگام‌سازی در حال اجراست؛ کمی بعد تلاش کنید.');
+    try{
+        cl_room_lock($s->db,'pion-school-import',static function()use($s,$dir,$id){
+            if($s->rows('active',1)||$s->rows('pion_active',1))throw new ClassroomError(409,'حذف نسخهٔ محلی فقط پس از بسته شدن کلاس‌ها ممکن است.');
+            $path=$dir.'/edition-'.$id.'.pdf';
+            if(is_link($path)||!is_file($path)||!@unlink($path))throw new ClassroomError(409,'حذف فایل انجام نشد؛ فهرست را تازه کنید.');
+            $s->put('book-removed',$id,['token'=>$s->get('portal','book-request')['token']??'']);
+        });
+    }finally{fclose($lock);}
+}
+
 function cl_portal_book_copy(array $edition,$out,callable $needed): int
 {
     $path=cl_portal_book_path($edition);
@@ -245,6 +273,7 @@ function cl_portal_book_warm(ClassroomStore $s,string $version,?callable $fetch=
         $path=cl_portal_book_path($edition);
         $key=basename($path);
         if (is_file($path) && !is_link($path) && filesize($path)>0) { $progress['ready']++; continue; }
+        if (($s->get('book-removed',substr($key,8,64))['token']??null)===$token) continue;
         if (($progress['failures'][$key] ?? 0)>=3) continue;
         if (disk_free_space(dirname($path)) < CL_BOOK_LIMIT*4) {
             $progress['blocked']='disk';

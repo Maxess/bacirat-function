@@ -313,7 +313,7 @@ function routeDeck(){
 }
 function closeDeck(reset=true){
     const d=deck;if(!d)return;deck=null;timeline.hidden=closeFile.hidden=true;
-    clearInterval(d.timer);d.video?.pause();d.image?.close();d.pdf?.destroy();
+    clearInterval(d.timer);d.video?.pause();d.image?.close();disposePDF(d.pdf);
     if(d.url)URL.revokeObjectURL(d.url);
     if(local.get('screen')?.deck)stop('screen');
     chooseFile.textContent='ارائه فایل';playFile.hidden=true;
@@ -337,7 +337,7 @@ fileInput.onchange=async()=>{
             const [pdf,first]=await Promise.all([pdfRuntime(),file.slice(0,chunk).arrayBuffer()]);
             const read=async(offset,length)=>({bytes:new Uint8Array(await file.slice(offset,offset+length).arrayBuffer()),size:file.size});
             d.pdf=await openDocument(pdf,{bytes:new Uint8Array(first),size:file.size},read,()=>{if(deck===d)closeDeck();});
-            if(deck!==d){d.pdf.destroy();return;}
+            if(deck!==d){disposePDF(d.pdf);return;}
         }else if(['image/jpeg','image/png','image/webp'].includes(file.type))d.image=await createImageBitmap(file);
         else if(['video/mp4','video/webm'].includes(file.type)){
             const v=d.video=document.createElement('video');v.playsInline=true;v.src=d.url=URL.createObjectURL(file);
@@ -402,21 +402,28 @@ function bookReader(fetchPart){
         return pending.get(key);
     };
 }
-async function loadPDF(){
+const isText=id=>id==='official'||id.startsWith('text-');
+let pdfId;
+async function loadPDF(id=book){
+    if(id!==pdfId){
+        pdfTask?.then(disposePDF).catch(()=>{});
+        pdfTask=null;pdfId=id;textbookPages=0;previousBookPage=undefined;
+    }
     if(!pdfTask)pdfTask=(async()=>{
         const runtime=pdfRuntime();
         const read=bookReader(async(offset,length,edition)=>{
             const response=await fetch(root.dataset.api,{method:'POST',priority:'low',headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
-                body:JSON.stringify({action:'pion-document',class:Number(root.dataset.class),epoch,offset,length,edition}),signal:AbortSignal.timeout(30000)});
+                body:JSON.stringify({action:'pion-document',class:Number(root.dataset.class),epoch,book:id,offset,length,edition}),signal:AbortSignal.timeout(30000)});
             if(!response.ok||!response.headers.get('content-type')?.startsWith('application/pdf'))throw Error('unavailable');
             const bytes=new Uint8Array(await response.arrayBuffer()),size=Number(response.headers.get('X-Book-Size'));
             if(size&&bytes.length!==Math.min(length,size-offset))throw Error('incomplete');
             return {bytes,size,edition:response.headers.get('X-Book-Edition')};
         });
         const [pdf,first]=await Promise.all([runtime,read(0,chunk)]);
-        const doc=await openDocument(pdf,first,read,()=>{pdfTask=null;});
+        const doc=await openDocument(pdf,first,read,()=>{if(pdfId===id)pdfTask=null;});
+        if(pdfId!==id){disposePDF(doc);throw Error('superseded');}
         textbookPages=doc.numPages;return doc;
-    })().catch(e=>{pdfTask=null;throw e;});
+    })().catch(e=>{if(pdfId===id)pdfTask=null;throw e;});
     return pdfTask;
 }
 async function openDocument(pdf,first,read,onFailure){
@@ -441,7 +448,14 @@ async function openDocument(pdf,first,read,onFailure){
         };
         task=pdf.getDocument({...opts,range,length:first.size,rangeChunkSize:chunk,disableAutoFetch:true,disableStream:true});
     }else task=pdf.getDocument({...opts,data:first.bytes});
-    return task.promise;
+    const doc=await task.promise;
+    pdfJobs.set(doc,task);return doc;
+}
+// The bundled PDF.js exposes destroy() on the loading task, not the proxy.
+const pdfJobs=new WeakMap();
+function disposePDF(doc){
+    const job=pdfJobs.get(doc);if(!job)return;
+    pdfJobs.delete(doc);job.destroy().catch(()=>{});
 }
 // Keep only the two most recent rasterized pages per document.
 const rasterCache=new WeakMap();
@@ -466,7 +480,7 @@ async function renderRaster(doc,n){
 let previousBookPage,bookIdle;
 async function background(){
     clearTimeout(bookIdle);
-    caption(bookSwitch,book==='official'?'بستن کتاب':'کتاب درس');
+    caption(bookSwitch,isText(book)?'بستن کتاب':'کتاب درس');
     arrange();
     const turn=++serial;
     updatePageControl();
@@ -478,7 +492,7 @@ async function background(){
         watch();return;
     }
     el('board-stage').classList.remove('has-document');
-    rendered=book!=='official';watch();
+    rendered=!isText(book);watch();
     if(rendered)return;
     try{
         const pdf=await loadPDF();if(turn!==serial)return;
@@ -497,7 +511,7 @@ async function background(){
         if(turn===serial){el('board-stage').classList.add('has-document');rendered=true;watch();}
     }catch{if(turn===serial){pdfTask=null;info('دریافت کتاب ممکن نشد. برای تلاش دوباره روی شماره صفحه بزنید.');}}
 }
-label.onclick=()=>{if(!rendered&&book==='official')background();};
+label.onclick=()=>{if(!rendered&&isText(book))background();};
 async function flip(n,b=book){
     if(isDeck()&&b===book){
         const d=deck;if(!d?.pdf||n<1||n>Math.min(d.pdf.numPages,4096)||d.busy)return;
@@ -506,8 +520,8 @@ async function flip(n,b=book){
         catch{info('صفحه بارگذاری نشد.');}finally{d.busy=false;}
         return;
     }
-    if(b==='official'){
-        try{const pdf=await loadPDF();if(n<1||n>pdf.numPages)return info('شماره صفحه خارج از کتاب است.');}catch{info('کتاب این درس در حافظهٔ محلی نیست.');return;}
+    if(isText(b)){
+        try{const pdf=await loadPDF(b);if(n<1||n>pdf.numPages)return info('شماره صفحه خارج از کتاب است.');}catch{info('کتاب این درس در حافظهٔ محلی نیست.');return;}
     }else b=n?'notes':'';
     if(deck)closeDeck(false);
     if(n>=0&&n<=4096)send({Op:'page',Page:{Book:b,Number:n}});
@@ -515,10 +529,59 @@ async function flip(n,b=book){
 const teach=document.createElement('input');teach.type='checkbox';
 teach.onchange=()=>{teach.checked=teaching;send({Op:'teach',Enabled:!teaching});};
 function boardState(on){teaching=!!on;teach.checked=teaching;}
+let offerBook=false;
+async function chooseTextbook(){
+    if(!ready||!staff||document.getElementById('lesson-library'))return;
+    const dialog=document.createElement('dialog');dialog.id='lesson-library';
+    dialog.style.cssText='width:min(92vw,420px);max-height:82dvh;overflow:auto;background:#101d30;color:#eff6ff;border:1px solid #41546e;border-radius:22px;padding:20px;box-shadow:0 0 0 100vmax #02081799';
+    dialog.setAttribute('aria-label','کتاب این زنگ');
+    const title=document.createElement('h3'),list=document.createElement('div');
+    title.textContent='کتاب این زنگ';title.style.margin='0 0 14px';
+    list.style.cssText='display:grid;gap:10px';
+    const cancel=button('ادامه بدون تغییر',()=>dialog.close());
+    cancel.style.cssText='margin-top:14px;min-height:42px;background:transparent;color:#bfd3ed';
+    dialog.append(title,list,cancel);dialog.onclose=()=>dialog.remove();
+    el('board').append(dialog);dialog.showModal();list.textContent='در حال دریافت فهرست…';
+    function option(text,click,primary=false){
+        const b=button(text,click);list.append(b);
+        b.style.cssText='display:block;width:100%;text-align:start;white-space:normal;min-height:50px;padding:12px;border-radius:14px;border:1px solid #41546e;background:'+(primary?'#aadd76;color:#10260b':'#20344d;color:white');
+        return b;
+    }
+    try{
+        const {items,linked,subject}=await request('pion-books',{epoch},AbortSignal.timeout(8000));
+        const current=items.find(i=>i.id===linked);
+        async function select(item){
+            list.inert=true;title.textContent='در حال باز کردن کتاب…';
+            try{
+                const result=await request('pion-select',{epoch,book:item.id},AbortSignal.timeout(8000));
+                if(!dialog.open||!ready)return;
+                dialog.close();await flip(1,result.book);
+            }catch(e){list.inert=false;title.textContent=e.message;}
+        }
+        function home(){
+            title.textContent='کتاب این زنگ · '+subject;list.replaceChildren();
+            option(current?`کتاب درس · ${current.name} · ${current.code}`:'کتاب درس · تنظیم یا همگام نشده',()=>select(current),true).disabled=!current;
+            option('انتخاب سایر کتب',grades);
+        }
+        function grades(){
+            title.textContent='پایه تحصیلی';list.replaceChildren();
+            const groups=new Map(items.map(i=>[i.grade,i.label]));
+            if(!groups.size)list.textContent='هنوز کتابی روی سرور همگام نشده است.';
+            for(const [grade,label] of [...groups].sort(([a],[b])=>a-b))option('پایه '+label,()=>{
+                title.textContent='کتاب‌های پایه '+label;list.replaceChildren();
+                for(const item of items.filter(i=>i.grade===grade))option(item.name+' · '+item.code,()=>select(item));
+                option('بازگشت به پایه‌ها',grades);
+            });
+            option('بازگشت',home);
+        }
+        home();
+    }catch{list.textContent='فهرست آماده نیست. از نوار تخته دوباره تلاش کنید.';}
+}
 const bookSwitch=button('کتاب درس',async()=>{
-    if(book==='official')return flip(0,'');
+    if(isText(book))return flip(0,'');
+    if(scheduled)return chooseTextbook();
     bookSwitch.disabled=true;bookSwitch.textContent='در حال باز کردن…';
-    try{await flip(1,'official');}finally{bookSwitch.disabled=false;caption(bookSwitch,book==='official'?'بستن کتاب':'کتاب درس');arrange();}
+    try{await flip(1,'official');}finally{bookSwitch.disabled=false;caption(bookSwitch,isText(book)?'بستن کتاب':'کتاب درس');arrange();}
 });
 bookSwitch.onpointerenter=()=>pdfRuntime().catch(()=>{});
 bar.style.cssText='display:flex;gap:6px;padding:8px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid #94a3b84d;border-radius:15px;box-shadow:0 3px 14px #12364c0c';
@@ -534,17 +597,17 @@ jump.style.cssText='align-items:center;gap:5px;padding:3px 5px;border-radius:11p
 jump.append(pageInput,totalPages,goPage);if(staff)label.after(jump);
 function updatePageControl(){
     jump.style.display=isDeck()&&!deck?.pdf?'none':'inline-flex';
-    pageInput.value=String(isDeck()||book==='official'?page:page+1);
-    const count=isDeck()?deck?.pdf?.numPages:book==='official'?textbookPages:0;
+    pageInput.value=String(isDeck()||isText(book)?page:page+1);
+    const count=isDeck()?deck?.pdf?.numPages:isText(book)?textbookPages:0;
     totalPages.textContent=count?'از '+count.toLocaleString('fa-IR'):'';
 }
 jump.onsubmit=e=>{
     e.preventDefault();const raw=pageInput.value.trim().replace(/[۰-۹٠-٩]/g,d=>String(d.charCodeAt(0)&15));
-    const n=Number(raw),max=isDeck()?deck?.pdf?.numPages:book==='official'?textbookPages:4097;
-    if(!/^\d+$/.test(raw)||n<1||n>Math.min(max||4096,book==='official'||isDeck()?4096:4097)){
+    const n=Number(raw),max=isDeck()?deck?.pdf?.numPages:isText(book)?textbookPages:4097;
+    if(!/^\d+$/.test(raw)||n<1||n>Math.min(max||4096,isText(book)||isDeck()?4096:4097)){
         info('شماره صفحه معتبر نیست.');updatePageControl();return;
     }
-    pageInput.blur();flip(isDeck()||book==='official'?n:n-1);
+    pageInput.blur();flip(isDeck()||isText(book)?n:n-1);
 };
 const compact=matchMedia('(max-width: 680px)');
 function arrange(){
@@ -580,7 +643,7 @@ penBox.append(picker,erase,palette);
 const swatches=['سبز','آبی','قرمز','مشکی','برجسته‌ساز'].map((name,i)=>{
     const b=document.createElement('button');b.type='button';b.title=name;b.dataset.ink=i;
     b.setAttribute('aria-label',name);b.onclick=()=>chooseInk(i);
-    b.style.cssText=`background:${colors[i]};border:1px solid #64748b66;border-radius:5px;min-width:24px;width:24px;height:24px;min-height:24px;padding:0;cursor:pointer;color:#334155`;
+    b.style.cssText=`background:${colors[i]};border:1px solid #64748b66;border-radius:50%;min-width:36px;width:36px;height:36px;min-height:36px;padding:0;cursor:pointer;color:#334155`;
     b.style.margin='4px';palette.append(b);return b;
 });
 function chooseInk(i){
@@ -591,7 +654,7 @@ function chooseInk(i){
 }
 chooseInk(0);bar.append(penBox);
 for(const b of bar.querySelectorAll('button:not([data-ink])')){
-    b.style.borderRadius='10px';b.style.minHeight='34px';b.style.cursor='pointer';
+    b.style.borderRadius='10px';b.style.minHeight=matchMedia('(pointer:coarse)').matches?'42px':'34px';b.style.cursor='pointer';
     b.style.fontSize='12px';b.style.fontWeight='600';b.style.transition='background .15s,box-shadow .15s';
     b.onpointerenter=()=>b.style.boxShadow='0 0 0 2px #13988b55';b.onpointerleave=()=>b.style.boxShadow='';
 }
@@ -617,13 +680,13 @@ function boardNotice(e){
     const name=displayName(e.Member.User);
     if(e.Kind===1){
         clearTimeout(joinTimeout);joinToast.textContent=name+' وارد کلاس شد';joinToast.hidden=false;
-        joinTimeout=setTimeout(()=>joinToast.hidden=true,4000);return;
+        joinTimeout=setTimeout(()=>joinToast.hidden=true,2000);return;
     }
     if(!detail.hidden){pendingChat=e;return;}
     const chars=Array.from(e.Text);
     el('board-chat-snippet').textContent=name+' • '+chars.slice(0,100).join('')+(chars.length>100?'…':'');
     el('board-chat-sender').textContent=name;el('board-chat-full').textContent=e.Text;
-    toast.hidden=false;clearTimeout(chatTimeout);chatTimeout=setTimeout(dismissMessage,4000);
+    toast.hidden=false;clearTimeout(chatTimeout);chatTimeout=setTimeout(dismissMessage,3000);
 }
 preview.onclick=()=>{
     clearTimeout(chatTimeout);preview.hidden=true;preview.setAttribute('aria-expanded','true');detail.hidden=false;
@@ -731,7 +794,7 @@ const boardFrames=new Map();
 function paint(){
     for(const user of previews.keys())dropPreview(user);
     for(const user of writers.keys())hideWriter(user);
-    label.textContent=(isDeck()?'فایل • ':book==='official'?'کتاب • ':'تخته • ')+(book==='official'||isDeck()?page:page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1280,800);
+    label.textContent=(isDeck()?'فایل • ':isText(book)?'کتاب • ':'تخته • ')+(isText(book)||isDeck()?page:page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1280,800);
     const key=pageKey(book,page),lines=pages.get(key)||[],tail=lines.at(-1);
     const cached=boardFrames.get(key);
     boardFrames.delete(key);
@@ -760,7 +823,7 @@ function draw(e,final=false){
         const p={X:unit((sample.clientX-r.left)/r.width),Y:unit((sample.clientY-r.top)/r.height)},prev=points.at(-1);
         if(prev){
             const dx=(p.X-prev.X)*r.width/65535,dy=(p.Y-prev.Y)*r.height/65535;
-            if(dx*dx+dy*dy<(final?0.000001:0.36))continue;
+            if(dx*dx+dy*dy<(final?0.000001:e.pointerType==='pen'?0.09:0.36))continue;
         }
         path.push(p);points.push(p);
         if(points.length===96){pathSplit=true;send({Op:'draw',Points:points,Ink:ink,Page:currentPage()});points=[p];}
@@ -772,6 +835,50 @@ function draw(e,final=false){
         send({Op:'preview',Points:previewPoints(points),Ink:ink,Page:currentPage()});lastPreview=now;
     }
 }
+// Anchor the document coordinate under the original midpoint to the moving midpoint.
+const fingers=new Map();let pinch=null,penId=null,lastPen=-Infinity;
+canvas.style.touchAction='none';
+function pair(){
+    const [a,b]=fingers.values();
+    return {x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2,d:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY))};
+}
+function abandonStroke(){activePointer=null;drag=null;points=[];paint();}
+function updatePinch(final=false){
+    const p=pinch;if(!p||!ready||!(rights&8))return;
+    const m=pair(),r=p.rect,z=Math.max(100,Math.min(400,Math.round(p.zoom*m.d/p.d))),k=z/100;
+    const origin=(pos,size,anchor)=>k===1?500:Math.max(0,Math.min(1000,Math.round(1000*(k*anchor-pos/size)/(k-1))));
+    view={Zoom:z,X:origin(m.x-r.left,r.width,p.u),Y:origin(m.y-r.top,r.height,p.v)};renderView();
+    const now=performance.now();
+    if(final||now-lastPan>=100){lastPan=now;publishView(view);}
+}
+function contact(e){
+    if(e.pointerType==='pen'){
+        lastPen=performance.now();
+        if(e.type==='pointerdown'&&e.button===0){
+            if(fingers.size){fingers.clear();pinch=null;abandonStroke();}
+            penId=e.pointerId;
+        }else if(e.type!=='pointermove'&&penId===e.pointerId)penId=null;
+        return;
+    }
+    if(e.pointerType!=='touch')return;
+    const id=e.pointerId;
+    if(e.type==='pointerdown'&&ready&&(rights&8)&&penId===null&&performance.now()-lastPen>450&&fingers.size<2){
+        fingers.set(id,e);canvas.setPointerCapture(id);
+        if(fingers.size===1)return;
+        abandonStroke();
+        const rect=el('board-bed').getBoundingClientRect(),m=pair(),k=view.Zoom/100;
+        pinch={...m,rect,zoom:view.Zoom,u:((m.x-rect.left)/rect.width+(k-1)*view.X/1000)/k,v:((m.y-rect.top)/rect.height+(k-1)*view.Y/1000)/k};
+    }else if(fingers.has(id)){
+        if(e.type==='pointermove'){
+            fingers.set(id,e);if(!pinch)return;updatePinch();
+        }else{
+            if(pinch){updatePinch(true);pinch=null;fingers.clear();}
+            else{fingers.delete(id);return;}
+        }
+    }
+    e.stopImmediatePropagation();
+}
+for(const type of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,contact,true);
 canvas.onpointerdown=e=>{
     if(!ready||!(rights&8)||activePointer!=null||e.button!==0)return;
     activePointer=e.pointerId;canvas.setPointerCapture(e.pointerId);
@@ -829,7 +936,8 @@ function event({Snapshot:s,Event:e,error,Preview}){
         lastWatch=undefined;ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
         info(scheduled?'کلاس آزمایشی • گزارش محلی بر اساس اتصال رسانه یا مشاهدهٔ تخته در زمان تدریس':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
         boardFrames.clear();pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
-        drag=null;view=s.View?.Zoom?s.View:{Zoom:100,X:500,Y:500};renderView();boardState(s.Teaching);book=s.Page.Book;page=s.Page.Number;pages.set(pageKey(book,page),s.Board||[]);points=[];paint();background();watch();refreshViews();
+        fingers.clear();pinch=null;activePointer=penId=null;drag=null;view=s.View?.Zoom?s.View:{Zoom:100,X:500,Y:500};renderView();boardState(s.Teaching);book=s.Page.Book;page=s.Page.Number;pages.set(pageKey(book,page),s.Board||[]);points=[];paint();background();watch();refreshViews();
+        if(offerBook){offerBook=false;chooseTextbook();}
         el('chat-log').replaceChildren();el('chat-empty').hidden=true;
         for(const m of s.Chat||[])chat(m.User,m.Text);
         room.setAudioOnly(el('audio-only').checked);
@@ -850,9 +958,9 @@ function event({Snapshot:s,Event:e,error,Preview}){
     const key=pageKey(book,page);
     if(e.Kind===5){if(!pages.has(key))pages.set(key,[]);pages.get(key).push(e);if(e.Ink===5&&e.Points.length===1)paint();else if(e.Member.User!==identity)stroke(e.Points,e.Ink);}
     if(e.Kind===6){points=[];pages.delete(key);paint();}
-    if(e.Kind===11){book=e.Page.Book;page=e.Page.Number;points=[];paint();background();}
+    if(e.Kind===11){pinch=null;fingers.clear();activePointer=null;drag=null;book=e.Page.Book;page=e.Page.Number;points=[];paint();background();}
     if(e.Kind===13)boardState(e.Enabled);
-    if(e.Kind===15){view=e.View;renderView();}
+    if(e.Kind===15&&!pinch){view=e.View;renderView();}
     if(e.Kind===14){pages.get(key)?.pop();paint();}
     if([5,6,11,14,15].includes(e.Kind))refreshArchive?.();
     if(e.Kind===7)finish(bellEnd&&Date.now()>=bellEnd-1000?'زمان زنگ به پایان رسید.':'کلاس پایان یافت.');
@@ -988,7 +1096,7 @@ function archiveBoard(){
         g.save();try{
             g.fillStyle='white';g.fillRect(0,0,1280,800);
             g.translate((1-z)*view.X*1.28,(1-z)*view.Y*.8);g.scale(z,z);
-            if(rendered&&book==='official')g.drawImage(paper,0,0,1280,800);
+            if(rendered&&isText(book))g.drawImage(paper,0,0,1280,800);
             g.drawImage(canvas,0,0);
         }finally{g.restore();}
     }
@@ -1131,7 +1239,7 @@ async function enter(slot){
         if(result.ticket&&result.epoch){
             if(staff)el('staff-start').hidden=true;
             el('join').hidden=true;el('wait-message').textContent=result.period+' • '+result.subject;
-            connect(result);return;
+            offerBook=!!slot&&staff;connect(result);return;
         }
         el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'پس از شروع زنگ، ورود را بزنید.';
         if(staff)el('staff-start').hidden=false;

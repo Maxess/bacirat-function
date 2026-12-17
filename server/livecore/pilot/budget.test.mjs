@@ -28,7 +28,7 @@ test('authenticated edition cache merges concurrent reads and limits concurrency
 
 test('board frame reuse invalidates a replacement of equal length',()=>{
  const lines=Array.from({length:40},()=>({Points:[{}]}));
- const api={pageKey:()=>1,pages:new Map([[1,lines]]),book:'',page:1,previews:new Map(),writers:new Map(),label:{},isDeck:()=>false,
+ const api={pageKey:()=>1,pages:new Map([[1,lines]]),book:'',page:1,previews:new Map(),writers:new Map(),label:{},isText:()=>false,isDeck:()=>false,
     ctx:{clearRect(){},drawImage(){}},canvas:{width:1280,height:800},document:{createElement:()=>({getContext:()=>({drawImage(){}})})},
     visibleLines:v=>v,stroke:()=>calls++};let calls=0;
  const paint=vm.runInNewContext(src.slice(src.indexOf('const boardFrames='),src.indexOf('function draw(e,'))+'\npaint',api);

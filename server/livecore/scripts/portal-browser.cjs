@@ -5,6 +5,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
     const read=name=>fs.readFileSync(path.join(fixture,name),'utf8');
     const errors=[],requests=[];
     let started=false;
+    const selected={};
     const bookBytes={teacher:0,student:0};
     async function enter(role){
         const p=await browser.newPage();
@@ -24,9 +25,13 @@ module.exports=async function test(browser,origin,ticket,fixture){
                 if(body.action==='pion-document'&&process.env.PDF_CASE){
                     const bytes=fs.readFileSync(path.join(process.env.PDF_CASE,'sample.pdf'));
                     assert.ok(body.length<=1048576&&body.offset>=0);
+                    selected[role]=body.book;
                     bookBytes[role]+=bytes.subarray(body.offset,body.offset+body.length).byteLength;
                     return req.respond({contentType:'application/pdf',headers:{'X-Book-Size':String(bytes.length),'X-Book-Edition':'test'},body:bytes.subarray(body.offset,body.offset+body.length)});
                 }
+                if(body.action==='pion-books')return reply('application/json',JSON.stringify({ok:true,linked:'text-a',subject:'ریاضی',items:[
+                    {id:'text-a',name:'ریاضی',grade:7,label:'هفتم',code:'705'},{id:'text-b',name:'علوم',grade:8,label:'هشتم',code:'806'}]}));
+                if(body.action==='pion-select')return reply('application/json',JSON.stringify({ok:true,book:body.book}));
                 requests.push(body.action);
                 if(body.action==='pion-close'){
                     assert.equal(role,'teacher');assert.equal(body.epoch,'test');
@@ -70,6 +75,12 @@ module.exports=async function test(browser,origin,ticket,fixture){
     }
     try{
         const a=await enter('teacher');
+        const library='#lesson-library div button';
+        await a.waitForSelector(library,{visible:true,timeout:4000});
+        assert.match(await a.$eval(library,n=>n.textContent),/705/);
+        await a.click(library+':nth-child(2)');await a.click(library+':nth-child(2)');
+        assert.match(await a.$eval(library,n=>n.textContent),/806/);
+        await a.click('#lesson-library > button');
         await a.click('#board-expand');
         const b=await enter('student');
         await a.waitForSelector('#board-join-toast',{visible:true,timeout:4000});
@@ -78,7 +89,12 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.waitForSelector('#board-chat-preview',{visible:true,timeout:3000});
         await a.click('#board-chat-preview');
         assert.ok(await a.$eval('#board-chat-full',n=>n.textContent.length>100));
-        await a.click('#board-chat-close');await a.click('#board-expand');
+        await a.waitForSelector('#board-join-toast',{hidden:true,timeout:2600});
+        await a.click('#board-chat-close');
+        await b.evaluate(()=>{document.querySelector('#chat-text').value='پیام دوم';document.querySelector('#chat-form').requestSubmit();});
+        await a.waitForSelector('#board-chat-preview',{visible:true,timeout:2000});
+        const shown=Date.now();await a.waitForSelector('#board-chat-toast',{hidden:true,timeout:3600});
+        assert.ok(Date.now()-shown>2700);await a.click('#board-expand');
         console.log('PASS fullscreen join and message preview, unsupported sharing hidden');
         await a.waitForFunction(()=>document.querySelectorAll('#people li').length===2);
         await a.evaluate(()=>{document.querySelector('#chat-text').value='سلام';document.querySelector('#chat-form').requestSubmit();});
@@ -94,6 +110,15 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await a.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
         const box=await a.$eval('#board-ink',e=>e.getBoundingClientRect().toJSON());
         assert.ok(box.width>100&&box.height>60);
+        const touch=await a.createCDPSession();
+        await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
+        const gesture=async(type,d=0,offset=0)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:d?[-1,1].map((sign,id)=>({id:id+1,x:box.left+box.width/2+sign*d+offset,y:box.top+box.height/2})):[]});
+        await gesture('touchStart',25);await gesture('touchMove',50,10);await gesture('touchEnd');
+        await b.waitForFunction(()=>document.querySelector('#board-stage').style.transform==='scale(2)',{timeout:3000});
+        await gesture('touchStart',50);await gesture('touchMove',20);await gesture('touchEnd');
+        await b.waitForFunction(()=>document.querySelector('#board-stage').style.transform==='scale(1)',{timeout:3000});
+        await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+        console.log('PASS two-finger zoom + pan and reset');
         await a.mouse.move(box.left+20,box.top+20);
         await b.waitForSelector('.ink-tip',{timeout:3000});
         assert.ok(!await b.$eval('#board-ink',c=>c.getContext('2d').getImageData(0,0,1280,800).data.some(v=>v)));
@@ -170,12 +195,20 @@ module.exports=async function test(browser,origin,ticket,fixture){
         console.log('PASS remote file presentation');
         if(process.env.PDF_CASE){
             await a.evaluate(()=>document.querySelector('[title="کتاب درس"]').click());
+            await a.waitForSelector(library);await a.click(library);
             await b.waitForFunction(()=>document.querySelector('#board-stage.has-document')&&document.querySelector('.board-toolbar').textContent.includes('کتاب'),{timeout:6000});
             if(process.env.LONG_BOOK){
                 console.log('book first page bytes',bookBytes,fs.statSync(path.join(process.env.PDF_CASE,'sample.pdf')).size);
                 await jump('۱۰۰');
                 await b.waitForFunction(()=>document.querySelector('#board-stage.has-document')&&document.querySelector('.board-toolbar').textContent.includes('۱۰۰'),{timeout:6000});
             }
+            await a.evaluate(()=>document.querySelector('[title="بستن کتاب"]').click());
+            await b.waitForSelector('#board-stage:not(.has-document)',{timeout:4000});
+            assert.deepEqual(selected,{teacher:'text-a',student:'text-a'});
+            await a.evaluate(()=>document.querySelector('[title="کتاب درس"]').click());
+            await a.waitForSelector(library);await a.click(library+':nth-child(2)');await a.click(library+':nth-child(2)');await a.click(library);
+            await b.waitForSelector('#board-stage.has-document',{timeout:6000});
+            assert.deepEqual(selected,{teacher:'text-b',student:'text-b'});
             await a.evaluate(()=>document.querySelector('[title="بستن کتاب"]').click());
             await b.waitForSelector('#board-stage:not(.has-document)',{timeout:4000});
             if(process.env.LONG_BOOK){

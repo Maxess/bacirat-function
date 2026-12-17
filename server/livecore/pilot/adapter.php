@@ -119,7 +119,7 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
     $id=(string)$class['id'];
     $staff=cl_is_staff($actor);
     $action=$body['action'] ?? '';
-    if (!in_array($action,['pion-open','pion-ticket','pion-close','pion-invite'],true)
+    if (!in_array($action,['pion-open','pion-ticket','pion-close','pion-invite','pion-books','pion-select'],true)
         || !cl_access_class($s->db,$class,$actor) || cl_active($s,$class['id'])) {
         throw new ClassroomError(403,'امکان ورود به این اتاق وجود ندارد.');
     }
@@ -130,6 +130,17 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
     $requested=$body['epoch'] ?? null;
     if ($requested!==null && (!$current || $requested!==$current['epoch'])) {
         throw new ClassroomError(410,'این زنگ دیگر فعال نیست.');
+    }
+    if (in_array($action,['pion-books','pion-select'],true)) {
+        if (!$staff||!$requested||!$current) throw new ClassroomError(403,'فقط کادر کلاس می‌تواند کتاب انتخاب کند.');
+        $library=pionLibrary($s,$class,$current);
+        if ($action==='pion-books') return $library;
+        foreach ($library['items'] as $item) if($item['id']===($body['book']??null)){
+            $current['allowed_books'][$item['id']]=$item['key'];
+            $s->put('pion_active',$id,$current);
+            return ['book'=>$item['id']];
+        }
+        throw new ClassroomError(404,'کتاب همگام‌شده در دسترس نیست.');
     }
     if ($action==='pion-invite') {
         if (!$staff || !$requested || $current['host']!==$actor['identity']) throw new ClassroomError(403,'فقط برگزارکننده مجاز است.');
@@ -337,13 +348,39 @@ function pionGuestEntry(ClassroomStore $s,array $cfg,int $class,string $token): 
     });
 }
 
+// The public page id is opaque. Only editions approved by a teacher for
+// this particular bell may be fetched by class members.
+function pionLibrary(ClassroomStore $s,array $class,array $bell): array
+{
+    $year=$class['year'];
+    $linked=cl_book_for_slot($s,$class,$bell['subject'])['edition']['book']??null;
+    $items=[];$default=null;
+    foreach(array_replace(cl_book_seed($year),iterator_to_array($s->scan('textbook:'.$year))) as $key=>$edition){
+        $grade=(int)explode(':',(string)$key)[0];
+        if(!isset(CL_BOOK_GRADES[$grade])||($edition['year']??null)!==$year||empty($edition['pdf']))continue;
+        $path=cl_portal_book_path($edition);
+        if(is_link($path)||!is_file($path)||!filesize($path)||filesize($path)>CL_BOOK_LIMIT)continue;
+        $id='text-'.hash('sha256',$key.'|'.basename($path));
+        $items[$id]=['id'=>$id,'grade'=>$grade,'label'=>CL_BOOK_GRADES[$grade],'name'=>$edition['name'],'code'=>$edition['code'],'key'=>$key];
+        if($key===$linked)$default=$id;
+    }
+    return ['linked'=>$default,'subject'=>$bell['subject'],'items'=>array_values($items)];
+}
+
 // Authenticated same-origin POST only. No URL, filename or edition from the client.
 function pionBook(ClassroomStore $s,array $class,array $actor,array $body): never
 {
     $bell=$s->get('pion_active',(string)$class['id']);
     if (!$bell || $bell['end']<=time() || $bell['epoch']!==($body['epoch']??null) || $bell['year']!==$class['year']
         || $actor['role']==='guest' || !cl_access_class($s->db,$class,$actor)) throw new ClassroomError(403,'دسترسی به کتاب مجاز نیست.');
-    $book=cl_book_for_slot($s,$class,$bell['subject']);
+    $ref=$body['book']??'official';
+    if ($ref==='official') $book=cl_book_for_slot($s,$class,$bell['subject']);
+    else {
+        $key=is_string($ref)?($bell['allowed_books'][$ref]??null):null;
+        $edition=$key?cl_book_edition($s,$class['year'],$key):null;
+        if(!$edition||$ref!=='text-'.hash('sha256',$key.'|'.basename(cl_portal_book_path($edition))))throw new ClassroomError(403,'کتاب این زنگ نیست.');
+        $book=['edition'=>$edition];
+    }
     if (!isset($book['edition'])) throw new ClassroomError(404,'برای درس کتاب محلی تعیین نشده است.');
     $path=cl_portal_book_path($book['edition']);
     if (is_link($path) || !is_file($path) || filesize($path)>CL_BOOK_LIMIT) throw new ClassroomError(404,'نسخهٔ محلی در دسترس نیست.');
