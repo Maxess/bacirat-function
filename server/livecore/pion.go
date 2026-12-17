@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -25,14 +26,17 @@ type link struct {
 	peer            *Session
 	connected       bool
 	pc              *webrtc.PeerConnection
-	track           *webrtc.TrackLocalStaticRTP
-	upstream        *link
-	camera          *link // second dependency for a bundled mic + camera subscription
-	videoSender     *webrtc.RTPSender
-	source          Rights
-	stopped         atomic.Bool
-	ssrc            atomic.Uint32
-	lastPLI         atomic.Int64
+	track           interface {
+		webrtc.TrackLocal
+		WriteRTP(*rtp.Packet) error
+	}
+	upstream    *link
+	camera      *link // second dependency for a bundled mic + camera subscription
+	videoSender *webrtc.RTPSender
+	source      Rights
+	stopped     atomic.Bool
+	ssrc        atomic.Uint32
+	lastPLI     atomic.Int64
 }
 
 const (
@@ -163,10 +167,14 @@ func (s *Session) offer(c command) (string, error) {
 	}
 	l := &link{pc: pc, source: c.Rights}
 	if pub || c.Slot != 0 {
-		l.track, err = webrtc.NewTrackLocalStaticRTP(codec, c.ID, "class")
-		if err != nil {
+		t, e := webrtc.NewTrackLocalStaticRTP(codec, c.ID, "class")
+		if e != nil {
 			pc.Close()
-			return "", err
+			return "", e
+		}
+		l.track = t
+		if c.Slot != 0 {
+			l.track = &voiceTrack{TrackLocalStaticRTP: t}
 		}
 	}
 	err = s.apply(func(st *state) error {
@@ -202,7 +210,7 @@ func (s *Session) offer(c command) (string, error) {
 					if e != nil {
 						return e
 					}
-					l.extra = append(l.extra, &link{track: t, peer: s, listen: &st.lanes[i], source: Mic})
+					l.extra = append(l.extra, &link{track: &voiceTrack{TrackLocalStaticRTP: t}, peer: s, listen: &st.lanes[i], source: Mic})
 				}
 			}
 			l.peer = s

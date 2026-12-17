@@ -25,8 +25,13 @@ func negotiate(t *testing.T, s *Session, pc *webrtc.PeerConnection, c command) e
 	}
 	return pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer})
 }
-func TestPionRelay(t *testing.T) {
+func TestPionRelay(t *testing.T)        { testRelay(t, false) }
+func TestVoiceBundleRelay(t *testing.T) { testRelay(t, true) }
+func testRelay(t *testing.T, bundled bool) {
 	for _, source := range []Rights{Mic, Camera, Screen, ScreenSound, CameraLow, ScreenLow} {
+		if bundled && source != Mic {
+			continue
+		}
 		t.Run(map[Rights]string{Mic: "opus", Camera: "camera", Screen: "screen", ScreenSound: "sound", CameraLow: "low", ScreenLow: "screenLow"}[source], func(t *testing.T) {
 			r, e := New(Key{"pion:lab", "one"}, time.Now().Add(time.Minute))
 			if e != nil {
@@ -87,7 +92,16 @@ func TestPionRelay(t *testing.T) {
 			if _, e = down.AddTransceiverFromKind(kind, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); e != nil {
 				t.Fatal(e)
 			}
-			if e = negotiate(t, teacher, down, command{Op: "subscribe", ID: "down", User: "student", SID: "P", Rights: source}); e != nil {
+			sub := command{Op: "subscribe", ID: "down", User: "student", SID: "P", Rights: source}
+			if bundled {
+				sub.User, sub.SID, sub.Slot = "", "", 1
+				for i := 1; i < voiceSlots; i++ {
+					if _, e = down.AddTransceiverFromKind(kind, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
+			if e = negotiate(t, teacher, down, sub); e != nil {
 				t.Fatal(e)
 			}
 			tick := time.NewTicker(20 * time.Millisecond)
