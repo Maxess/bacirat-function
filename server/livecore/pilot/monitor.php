@@ -488,7 +488,7 @@ foreach(MONITOR_QUEUES as $bucket=>$label){
 }
 $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 ?>
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=533">
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=534">
 <main class="panel"><header><strong><b>ب</b> مانیتور</strong><input class="rail-switch" id="rail-switch" type="checkbox" aria-label="منوی پرتال"><label class="rail-handle" for="rail-switch">☰ منوی پرتال</label><nav class="portal-rail"><a href="/">پنل مدیر</a><a href="/?app=room&amp;view=classes">کلاس‌ها</a><a href="/?app=room&amp;view=reports">حضور و غیاب</a><a href="/?app=room&amp;view=textbooks">کتاب‌های درسی</a><a href="/?app=room&amp;view=recordings">گروه‌ها و ضبط</a><a href="/?monitor=1">تازه‌سازی</a></nav></header>
 <?php if(isset($_SESSION['monitorNotice'])): ?><p role="status"><?=cl_html($_SESSION['monitorNotice'])?></p><?php unset($_SESSION['monitorNotice']);endif ?>
 <h2>وضعیت زندهٔ کلاس‌ها</h2><p id="pulse" role="status">در حال دریافت آمار…</p>

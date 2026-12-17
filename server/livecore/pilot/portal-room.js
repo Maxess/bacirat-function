@@ -678,11 +678,34 @@ const laserButton=button('',()=>{
 laserButton.id='board-laser';laserButton.title='نشانگر لیزری';laserButton.setAttribute('aria-label',laserButton.title);laserButton.append(glyph('laser'));
 penBox.append(thickness,weight,laserButton);
 // A cursor-only preview never enters the page journal or undo stack.
+let laserPulse,laserRelease;
+function finishLaser(){
+    clearInterval(laserPulse);laserPulse=null;
+    const tag=writers.get(identity);
+    if(!tag?.classList.contains('laser-name'))return;
+    traceLaser(identity,tag.point,Number(thickness.value));
+    clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(identity),500);
+    // Five identical points signal release. Respect the 80ms preview gate.
+    const page=currentPage(),p=tag.point,width=Number(thickness.value);
+    laserRelease=setTimeout(()=>{
+        if(ready&&(rights&8))send({Op:'preview',Points:sizedPath(Array(5).fill(p),2,width),Ink:2,Page:page});
+    },Math.max(0,95-performance.now()+lastHover));
+}
 function pointLaser(e){
     const r=canvas.getBoundingClientRect(),unit=x=>Math.round(Math.max(0,Math.min(1,x))*65535);
     if(!r.width||!r.height)return;
     const p={X:unit((e.clientX-r.left)/r.width),Y:unit((e.clientY-r.top)/r.height)};
-    if(laserStart)breakTrail(identity);
+    if(laserStart){
+        clearTimeout(laserRelease);clearInterval(laserPulse);breakTrail(identity);
+        laserPulse=setInterval(()=>{
+            if(!laser||!ready||!(rights&8)||activePointer==null)return finishLaser();
+            const tag=writers.get(identity);
+            if(tag&&performance.now()-lastHover>=250){
+                lastHover=performance.now();writer(identity,tag.point,6,Number(thickness.value));
+                send({Op:'preview',Points:sizedPath(Array(3).fill(tag.point),2,Number(thickness.value)),Ink:2,Page:currentPage()});
+            }
+        },250);
+    }
     const width=Number(thickness.value);
     writer(identity,p,6,width);
     const now=performance.now();
@@ -706,7 +729,7 @@ function closePalette(){palette.hidden=true;picker.setAttribute('aria-expanded',
 document.addEventListener('pointerdown',e=>{if(!palette.contains(e.target)&&!picker.contains(e.target))closePalette();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!palette.hidden){closePalette();picker.focus();}});
 window.addEventListener('resize',closePalette);
-const erase=button('پاک‌کن',()=>{chooseInk(5);info('برای حذف یک گام، روی خط بزنید.');});
+const erase=button('پاک‌کن',()=>{chooseInk(5);info('روی خط بزنید یا از روی آن بکشید؛ هر حرکت یک خط را کامل پاک می‌کند.');});
 erase.id='board-eraser';erase.title='پاک‌کن • حذف یک خط در هر لمس';
 penBox.append(picker,erase,palette);
 const swatches=['سبز','آبی','قرمز','مشکی','برجسته‌ساز'].map((name,i)=>{
@@ -846,7 +869,7 @@ function writer(user,p,style=ink,width=4){
     Object.assign(tag.tip.style,{left:tag.style.left,top:tag.style.top,background:style===6?'#ff284e':style===5?'#ffffff44':colors[style],width:style===5?'4.375%':(1000/view.Zoom)+'px',aspectRatio:'1'});
     tag.style.fontSize='11px';tag.style.transformOrigin=(p.X>32767?'right':'left')+' '+(p.Y>32767?'bottom':'top');
     tag.style.transform=`translate(${p.X>32767?'-100%':'0'},${p.Y>32767?'-100%':'0'}) scale(${100/view.Zoom}) translate(${p.X>32767?-7:7}px,${p.Y>32767?-7:7}px)`;
-    clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(user),style===6?2000:950);
+    clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(user),style===6?850:950);
 }
 // Drop only transient ink, never the durable stroke or undo history.
 function previewDelay(){
@@ -952,6 +975,37 @@ function paint(){
         boardFrames.set(key,{tail,length:lines.length,bitmap});
     }
 }
+// Snap a sweep to actual ink in screen-space, then send the existing
+// one-point erase command. Empty gestures must not consume undo history.
+function snapErase(lines,samples,radius){
+    const paths=[];
+    for(const line of visibleLines(lines)){
+        if(line.Ink===5)continue;
+        let left=65535,right=0,top=65535,bottom=0;
+        for(const {X,Y} of line.Points){
+            left=Math.min(left,X);right=Math.max(right,X);top=Math.min(top,Y);bottom=Math.max(bottom,Y);
+        }
+        const pad=radius*65535/1124;
+        paths.push({pts:line.Points,left:left-pad,right:right+pad,top:top-pad,bottom:bottom+pad});
+    }
+    paths.reverse();
+    for(const p of samples){
+        let best=radius*radius,target=null;
+        for(const {pts,left,right,top,bottom} of paths){
+            if(p.X<left||p.X>right||p.Y<top||p.Y>bottom)continue;
+            for(let i=1;i<pts.length;i++){
+                const a=pts[i-1],b=pts[i];
+                const dx=(b.X-a.X)*1200/65535,dy=(b.Y-a.Y)*1124/65535;
+                const x=(p.X-a.X)*1200/65535,y=(p.Y-a.Y)*1124/65535;
+                const t=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy||1)));
+                const d=(x-t*dx)**2+(y-t*dy)**2;
+                if(d<best){best=d;target={X:Math.round(a.X+t*(b.X-a.X)),Y:Math.round(a.Y+t*(b.Y-a.Y))};}
+            }
+        }
+        if(target)return target;
+    }
+    return null;
+}
 function strokePacket(){
     return sizedPath(pathSplit?[points[0],...points]:points,ink,lineWidth);
 }
@@ -959,7 +1013,22 @@ function draw(e,final=false){
     const r=canvas.getBoundingClientRect(),unit=n=>Math.round(65535*Math.max(0,Math.min(n,1)));
     if(!r.width||!r.height)return;
     if(ink===5){
-        if(!points.length)points=[{X:unit((e.clientX-r.left)/r.width),Y:unit((e.clientY-r.top)/r.height)}];
+        const p={X:unit((e.clientX-r.left)/r.width),Y:unit((e.clientY-r.top)/r.height)};
+        const a=points.at(-1)??p;
+        const distance=Math.hypot((p.X-a.X)*r.width,(p.Y-a.Y)*r.height)/65535;
+        if(!points.length||distance>=4||final)points.push(p);
+        writer(identity,p,5);
+        if(final){
+            const radius=e.pointerType==='touch'?24:15;
+            const samples=[points[0]];
+            for(let i=1;i<points.length;i++){
+                const a=points[i-1],b=points[i];
+                const n=Math.ceil(Math.hypot((b.X-a.X)*r.width,(b.Y-a.Y)*r.height)/65535/radius);
+                for(let j=1;j<=n;j++)samples.push({X:a.X+(b.X-a.X)*j/n,Y:a.Y+(b.Y-a.Y)*j/n});
+            }
+            const hit=snapErase(pages.get(pageKey(book,page))||[],samples,radius*1200/r.width);
+            points=hit?[hit]:[];hideWriter(identity);
+        }
         return;
     }
     const samples=e.getCoalescedEvents?.()||[];
@@ -991,7 +1060,7 @@ function pair(){
     const [a,b]=fingers.values();
     return {x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2,d:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY))};
 }
-function abandonStroke(){activePointer=null;drag=null;points=[];paint();}
+function abandonStroke(){activePointer=null;if(laserPulse)return finishLaser();drag=null;points=[];paint();}
 function updatePinch(final=false){
     const p=pinch;if(!p||!ready||!(rights&8))return;
     const m=pair(),r=p.rect,z=Math.max(100,Math.min(400,Math.round(p.zoom*m.d/p.d))),k=z/100;
@@ -1010,6 +1079,7 @@ function contact(e){
         return;
     }
     if(e.pointerType!=='touch')return;
+    if(e.type==='lostpointercapture'&&e.pointerId===activePointer){fingers.delete(e.pointerId);return;}
     const id=e.pointerId;
     if(e.type==='pointerdown'&&ready&&(rights&8)&&penId===null&&performance.now()-lastPen>450&&fingers.size<2){
         fingers.set(id,e);canvas.setPointerCapture(id);
@@ -1055,20 +1125,22 @@ canvas.onpointermove=e=>{
     if(drag){if(performance.now()-lastPan>100){lastPan=performance.now();shiftView(e);}return;}
     if(points.length)draw(e);
 };
-canvas.onpointerleave=()=>{if(activePointer==null)hideWriter(identity);};
+canvas.onpointerleave=()=>{if(activePointer==null&&!laser)hideWriter(identity);};
 canvas.onpointerup=e=>{
     if(e.pointerId!==activePointer)return;
     activePointer=null;
+    if(laserPulse)return finishLaser();
     if(drag){shiftView(e);drag=null;return;}
     if(!points.length)return;
     draw(e,true);
+    if(!points.length)return;
     if(points.length===1&&pathSplit){points=[];return;}
     if(points.length===1&&ink!==5){points.push(points[0]);stroke(points,ink,ctx,lineWidth);}
     send({Op:'draw',Points:strokePacket(),Ink:ink,Page:currentPage()});points=[];
 };
 canvas.onlostpointercapture=canvas.onpointercancel=e=>{
     if(e.pointerId!==activePointer)return;
-    activePointer=null;drag=null;points=[];paint();
+    activePointer=null;drag=null;points=[];if(laserPulse)return finishLaser();paint();
 };
 function event({Snapshot:s,Event:e,error,Preview}){
     if(Preview){
@@ -1076,7 +1148,12 @@ function event({Snapshot:s,Event:e,error,Preview}){
         dropPreview(user);
         if(Preview.Ink===2){
             const width=pathWidth(Preview.Points,2),path=width===4?Preview.Points:Preview.Points.slice(2);
-            if([3,4].includes(path.length)&&path.every(p=>p.X===path[0].X&&p.Y===path[0].Y)){
+            if([3,4,5].includes(path.length)&&path.every(p=>p.X===path[0].X&&p.Y===path[0].Y)){
+                if(path.length===5){
+                    writer(user,path[0],6,width);
+                    const tag=writers.get(user);
+                    clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(user),500);return;
+                }
                 if(path.length===4)breakTrail(user);
                 return writer(user,path[0],6,width);
             }
