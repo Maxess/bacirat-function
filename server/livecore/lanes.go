@@ -21,23 +21,38 @@ type audioLane struct {
 	at               time.Time
 }
 
-func (a *audioLane) update(st *state) {
-	var out []*link
-	for _, s := range st.people {
-		for _, l := range s.links {
-			for _, v := range l.extra {
-				if v.listen == a && !v.stopped.Load() {
-					out = append(out, v)
-					st.markMedia(s)
-				}
-			}
-			if l.listen == a && !l.stopped.Load() {
-				out = append(out, l)
-				st.markMedia(s)
-			}
+// Membership changes are serialized by the room actor. Copy only the
+// affected slot, never rescan all participants and their media links.
+func (a *audioLane) membership(listener *link, add bool) {
+	var old []*link
+	if snapshot := a.listeners.Load(); snapshot != nil {
+		old = *snapshot
+	}
+	next := make([]*link, 0, len(old)+1)
+	for _, l := range old {
+		if l != listener {
+			next = append(next, l)
 		}
 	}
-	a.listeners.Store(&out)
+	if add {
+		next = append(next, listener)
+	}
+	a.listeners.Store(&next)
+}
+func (l *link) subscribeLanes(add bool) {
+	l.listen.membership(l, add)
+	for _, v := range l.extra {
+		v.listen.membership(v, add)
+	}
+}
+
+// Speaker changes affect attendance, not listener membership.
+func (a *audioLane) notify(st *state) {
+	if list := a.listeners.Load(); list != nil {
+		for _, l := range *list {
+			st.markMedia(l.peer)
+		}
+	}
 }
 func (st *state) attachMic(s *Session, l *link) {
 	for i := range st.lanes {
@@ -51,7 +66,7 @@ func (st *state) attachMic(s *Session, l *link) {
 		l.peer = s
 		l.slot = i + 1
 		a.owner.Store(l)
-		a.update(st)
+		a.notify(st)
 		return
 	}
 }

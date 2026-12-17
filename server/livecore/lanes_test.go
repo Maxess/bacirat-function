@@ -67,8 +67,9 @@ func TestBundleListenersAndPresence(t *testing.T) {
 	for i := 1; i < voiceSlots; i++ {
 		l.extra = append(l.extra, &link{peer: p, listen: &st.lanes[i]})
 	}
+	l.subscribeLanes(true)
 	for i := range st.lanes {
-		st.lanes[i].update(st)
+		st.lanes[i].notify(st)
 		if len(*st.lanes[i].listeners.Load()) != 1 {
 			t.Fatal(i)
 		}
@@ -87,5 +88,60 @@ func TestBundleListenersAndPresence(t *testing.T) {
 		if len(*st.lanes[i].listeners.Load()) != 0 {
 			t.Fatal("stale listener", i)
 		}
+	}
+}
+
+func TestVoiceMembershipSnapshot(t *testing.T) {
+	var lane audioLane
+	a, b := &link{peer: &Session{}}, &link{peer: &Session{}}
+	lane.membership(a, true)
+	lane.membership(b, true)
+	before := lane.listeners.Load()
+	st := &state{}
+	lane.notify(st)
+	if lane.listeners.Load() != before || len(st.dirty) != 2 {
+		t.Fatal("speaker change rebuilt listeners or skipped attendance")
+	}
+	lane.membership(a, false)
+	lane.membership(b, true)
+	if !slices.Equal(*before, []*link{a, b}) || !slices.Equal(*lane.listeners.Load(), []*link{b}) {
+		t.Fatal("membership snapshot")
+	}
+}
+
+func BenchmarkVoiceNotification(b *testing.B) {
+	st := &state{people: make(map[string]*Session)}
+	var lane audioLane
+	for i := 0; i < 59; i++ {
+		p := &Session{links: make(map[string]*link)}
+		st.people[string(rune(i))] = p
+		for j := 0; j < 6; j++ {
+			p.links[string(rune(j))] = &link{peer: p}
+		}
+		l := &link{peer: p, listen: &lane}
+		p.links["mic"] = l
+		lane.membership(l, true)
+	}
+	for _, mode := range []string{"scan", "snapshot"} {
+		b.Run(mode, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				clear(st.dirty)
+				if mode == "snapshot" {
+					lane.notify(st)
+					continue
+				}
+				var out []*link
+				for _, p := range st.people {
+					for _, l := range p.links {
+						if l.listen == &lane && !l.stopped.Load() {
+							out = append(out, l)
+							st.markMedia(p)
+						}
+					}
+				}
+				lane.listeners.Store(&out)
+			}
+		})
 	}
 }

@@ -314,6 +314,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	welcome := map[string]any{"Snapshot": snap}
 	if pionRoom {
 		welcome["bundleAV"] = true
+		welcome["dualVideo"] = true
 		welcome["linkHealth"] = true
 		welcome["screenLayers"] = hello.ScreenLayers
 		welcome["audioSlots"] = voiceSlots

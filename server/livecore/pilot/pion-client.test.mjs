@@ -151,3 +151,17 @@ test('unsupported bundled offer restores independent receivers',()=>{
  calls[0].fallback();calls[0].fallback();
  assert.equal(room.voiceBundle,false);assert.deepEqual(calls.map(m=>m.Slot),[1,2,3]);room.clearReceivers();
 });
+
+test('dual video handles reversed callbacks, fallback and stale tracks',()=>{
+ const calls=[],seen=[];
+ const room=new PionRoom('me',(_,source,t)=>seen.push([source,t?.id]));
+ room.dualVideo=true;
+ room.media={maintain(source,_,member,cb){calls.push({source,member,cb});return ()=>{}}};
+ room.people.set('teacher',{User:'teacher',SID:'sid',Sources:6});room.sync('teacher');
+ assert.deepEqual(calls.map(x=>x.source),['dual']);
+ calls[0].cb({id:2},2);calls[0].cb({id:1},1);
+ assert.deepEqual(seen,[['camera',2],['screen',1]]);
+ calls[0].member.fallback();assert.deepEqual(calls.map(x=>x.source),['dual','screen','camera']);
+ const n=seen.length;calls[0].cb({id:3},2);assert.equal(seen.length,n);
+ room.clearReceivers();
+});

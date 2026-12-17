@@ -162,13 +162,21 @@ func TestBundleRequiresBothSources(t *testing.T) {
 	if _, e := pupil.offer(c); e != ErrDenied {
 		t.Fatal("absent sources", e)
 	}
+	c.Rights = Camera | Screen
+	if _, e := pupil.offer(c); e != ErrInvalid {
+		t.Fatal("dual video with audio", e)
+	}
+	c.SDP = "v=0\r\nm=video 9 RTP/AVP 96\r\nm=video 9 RTP/AVP 96\r\n"
+	if _, e := pupil.offer(c); e != ErrDenied {
+		t.Fatal("dual video missing sources", e)
+	}
 	if err := pupil.bundleVideo("bad", true); err != ErrDenied {
 		t.Fatal("missing subscription", err)
 	}
 }
 
 func TestBundleRevocation(t *testing.T) {
-	for _, revoked := range []Rights{Camera, Mic} {
+	for _, revoked := range []Rights{Camera, Mic, Screen} {
 		mk := func() *link {
 			pc, e := webrtc.NewPeerConnection(webrtc.Configuration{})
 			if e != nil {
@@ -179,6 +187,9 @@ func TestBundleRevocation(t *testing.T) {
 		}
 		mic, cam, pair := mk(), mk(), mk()
 		mic.source = Mic
+		if revoked == Screen {
+			mic.source = Screen
+		}
 		cam.source = Camera
 		pair.upstream = mic
 		pair.camera = cam

@@ -92,6 +92,18 @@ export class ClassroomMedia {
                     if (state==='connected') {clearTimeout(want.grace);want.tries=0;}
                     else if (state==='disconnected') {clearTimeout(want.grace);want.grace=setTimeout(retry,4500);}
                 };
+                if(source==='dual'){
+                    for(const r of live.pc.getReceivers())r.track.addEventListener('ended',()=>{
+                        if(generation===want.generation)member.fallback();
+                    },{once:true});
+                    want.firstFrame=setTimeout(async()=>{
+                        const stats=await live.pc.getStats().catch(()=>null);
+                        if(generation!==want.generation||!stats)return;
+                        const decoded=new Set();
+                        stats.forEach(r=>{if(r.type==='inbound-rtp'&&r.framesDecoded>0)decoded.add(r.ssrc);});
+                        if(decoded.size<2)member.fallback();
+                    },8000);
+                }
                 if(['screen','screenLow'].includes(source)&&member){
                     want.recover=retry;want.stalls=0;
                     // A late join can miss the only keyframe of a static slide.
@@ -110,7 +122,7 @@ export class ClassroomMedia {
                 live.pc.onconnectionstatechange=check;
                 check();
             } catch (e) {
-                if(member?.voiceBundle&&generation===want.generation&&this.socket.readyState===1){
+                if((member?.voiceBundle||source==='dual')&&generation===want.generation&&this.socket.readyState===1){
                     member.fallback();return;
                 }
                 if (e.message!=='media denied'||['screen','screenLow','screenAudio'].includes(source)) retry();
@@ -178,6 +190,12 @@ export class ClassroomMedia {
                             const last=streams.get(row.ssrc);streams.set(row.ssrc,row);
                             if(row.kind==='video'&&w.resetVideoStats){w.resetVideoStats=false;return;}
                             if(!last||last.ssrc!==row.ssrc) return;
+                            if(w.source==='dual'&&w.member&&w.live?.pc===pc&&Number.isFinite(row.framesDecoded)){
+                                const frozen=row.bytesReceived>last.bytesReceived&&row.framesDecoded===last.framesDecoded;
+                                const stalls=w.dualStalls??=new Map();
+                                stalls.set(row.ssrc,frozen?(stalls.get(row.ssrc)||0)+1:0);
+                                if(stalls.get(row.ssrc)>=2){w.member.fallback();return;}
+                            }
                             if(['screen','screenLow'].includes(w.source)&&w.member&&w.live?.pc===pc&&Number.isFinite(row.framesDecoded)){
                                 // Static slides can legitimately produce no new RTP. Recover
                                 // only if incoming video cannot be decoded for two samples.
@@ -271,9 +289,9 @@ export class ClassroomMedia {
         return this.open(source, null, member, onTrack);
     }
     async open(source, track, member, onTrack) {
-        const Rights = {av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32, archive:64, screenLow:128}[source];
+        const Rights = {dual:6,av:3,mic:1, camera:2, screen:4, screenAudio:16, cameraLow:32, archive:64, screenLow:128}[source];
         const kind = Rights === 3 || Rights === 1 || Rights === 16 ? 'audio' : 'video';
-        if (!Rights || (source==='av'&&track) || (track ? track.kind !== kind : !member?.SID&&!member?.Slot)) throw Error('invalid media source');
+        if (!Rights || ((source==='av'||source==='dual')&&track) || (track ? track.kind !== kind : !member?.SID&&!member?.Slot)) throw Error('invalid media source');
         const ID = crypto.randomUUID();
         const pc = new RTCPeerConnection(this.config);
         const entry = {pc};
@@ -287,21 +305,21 @@ export class ClassroomMedia {
         this.links.set(ID,entry);
         const timeout = setTimeout(detach,15000);
         try {
-            const voice=[];
-            for(const mediaKind of member?.voiceBundle?['audio','audio','audio']:source==='av'?['audio','video']:[kind]){
+            const routes=[];
+            for(const mediaKind of member?.voiceBundle?['audio','audio','audio']:source==='dual'?['video','video']:source==='av'?['audio','video']:[kind]){
                 const tr = pc.addTransceiver(track || mediaKind, {direction:track?'sendonly':'recvonly'});
                 const codecs = RTCRtpReceiver.getCapabilities(mediaKind).codecs.filter(c =>
                     c.mimeType.toLowerCase() === (mediaKind==='audio'?'audio/opus':'video/vp8'));
                 if (!codecs.length) throw Error('codec unavailable');
                 tr.setCodecPreferences(codecs);
-                if(member?.voiceBundle)voice.push(tr);
+                if(member?.voiceBundle||source==='dual')routes.push(tr);
             }
             if (onTrack) pc.ontrack = e => {
                 if(e.track.kind==='audio'&&'jitterBufferTarget' in e.receiver){
                     try{e.receiver.jitterBufferTarget=this.weak?90:40;}catch{}
                 }
-                if(member?.voiceBundle){
-                    const slot=voice.indexOf(e.transceiver)+1;
+                if(member?.voiceBundle||source==='dual'){
+                    const slot=routes.indexOf(e.transceiver)+1;
                     if(slot&&this.links.has(ID))onTrack(e.track,slot);
                 }else onTrack(e.track);
             };
@@ -356,7 +374,7 @@ export class PionRoom {
             this.lanes.clear();
             for (const entry of this.receivers.values()) {
                 entry.stop();
-                for(const name of entry.name==='av'?['mic','camera']:[entry.name])this.onTrack(entry.member,name,null);
+                for(const name of entry.name==='dual'?['screen','camera']:entry.name==='av'?['mic','camera']:[entry.name])this.onTrack(entry.member,name,null);
             }
             this.receivers.clear();
         };
@@ -377,6 +395,7 @@ export class PionRoom {
                 this.stableAudio=packet.audioSlots>=2;
                 this.voiceBundle=packet.voiceBundle===true&&packet.audioSlots===3;
                 this.bundleAV=packet.bundleAV===true;
+                this.dualVideo=packet.dualVideo===true;
                 this.seq=s.Seq;
                 this.people=new Map(s.People.map(m=>[m.User,m]));
                 this.clearReceivers();
@@ -591,11 +610,32 @@ export class PionRoom {
             av.show=show;av.stop.video(show);
             if(av.video)this.onTrack(m,'camera',show?av.video:null);
         }
-        this.syncScreen(user,m,mask);
+        // Consolidate only at fresh admission. Never replace an already
+        // playing track to save a transport. The screen is transceiver 0.
+        const dualKey=JSON.stringify([user,'dual']);
+        let dual=this.receivers.get(dualKey);
+        const eligible=this.dualVideo&&show&&!av&&(mask&6)===6;
+        if(dual&&(!eligible||dual.sid!==m.SID)){
+            dual.stop();this.receivers.delete(dualKey);
+            for(const name of ['screen','camera'])this.onTrack(dual.member,name,null);
+            dual=null;
+        }
+        if(!dual&&eligible&&!['screen','camera','cameraLow'].some(k=>this.receivers.has(JSON.stringify([user,k])))){
+            const entry={sid:m.SID,member:m,name:'dual'};
+            this.receivers.set(dualKey,entry);dual=entry;
+            const fallback=()=>{
+                if(this.receivers.get(dualKey)!==entry)return;
+                this.dualVideo=false;this.sync(user);
+            };
+            entry.stop=this.media.maintain('dual',null,{...m,fallback},(track,slot)=>{
+                if(this.receivers.get(dualKey)===entry&&track)this.onTrack(m,slot===1?'screen':'camera',track);
+            });
+        }
+        if(!dual)this.syncScreen(user,m,mask);
         for(const [name,bit] of [['mic',1],['screenAudio',16],['camera',2],['cameraLow',32]]) {
             const key=JSON.stringify([user,name]);
             const old=this.receivers.get(key);
-            const enabled=!(av&&(bit===1||bit===2))&&!!(mask&bit) && (bit===1||bit===16||(!this.audioOnly&&!this.hidden.has(user)&&
+            const enabled=!(dual&&bit===2)&&!(av&&(bit===1||bit===2))&&!!(mask&bit) && (bit===1||bit===16||(!this.audioOnly&&!this.hidden.has(user)&&
                 (bit===32?low:!low)));
             if (old && (!enabled||old.sid!==m.SID)) {
                 old.stop();this.receivers.delete(key);this.onTrack(m||{User:user},name,null);

@@ -1,6 +1,8 @@
 package livecore
 
 import (
+	"time"
+
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/interceptor/pkg/report"
@@ -20,7 +22,9 @@ func downstreamAPI(se webrtc.SettingEngine, video bool) (*webrtc.API, error) {
 		return nil, err
 	}
 	r := &interceptor.Registry{}
-	sr, err := report.NewSenderInterceptor()
+	// Only downstream timing reports. Keep publisher clocks, immediate
+	// PLI/NACK feedback and the media packet cadence unchanged.
+	sr, err := report.NewSenderInterceptor(report.SenderInterval(2 * time.Second))
 	if err != nil {
 		return nil, err
 	}

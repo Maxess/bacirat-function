@@ -150,14 +150,14 @@ async function run(){
  await pupil.evaluate(()=>room.view('teacher',true));await playable();console.log('PASS hide and resume video');
  await pupil.evaluate(()=>room.ws.close());await pupil.waitForFunction(()=>Object.keys(tracks).length===0,{timeout:3000});await pupil.waitForFunction(()=>room.ws.readyState===1&&room.receivers.size>=1,{timeout:4000});await playable();console.log('PASS automatic receiver reconnect');
  await pupil.evaluate(()=>{
-    if(![...room.receivers.values()].some(r=>r.name==='av'))throw Error('no AV bundle');
+    if(!room.lanes.size&&![...room.receivers.values()].some(r=>r.name==='av'))throw Error('no audio route');
     window.savedMic=tracks.mic;room.setAudioOnly(true);
  });
  await pupil.waitForFunction(()=>!tracks.camera&&tracks.mic===savedMic);
  await sleep(500);
  await pupil.evaluate(()=>room.setAudioOnly(false));await playable();
  if(!await pupil.evaluate(()=>tracks.mic===savedMic))throw Error('bundle replaced microphone');
- console.log('PASS bundled camera pause/resume without replacing audio');
+ console.log('PASS camera pause/resume without replacing audio');
  await teacher.evaluate(()=>{
  const video=document.querySelector('canvas').captureStream(10).getVideoTracks()[0];
  const osc=audio.createOscillator(),out=audio.createMediaStreamDestination();osc.frequency.value=660;osc.connect(out);osc.start();
@@ -166,6 +166,23 @@ async function run(){
  });
  await pupil.waitForFunction(()=>tracks.screen?.videoWidth===320&&tracks.screen.currentTime>0&&tracks.screenAudio?.currentTime>0&&tracks.mic.currentTime>0&&[4,5,11].every(k=>received.includes(k)),{timeout:12000});
  console.log('PASS screen + separate sound + chat, page and draw events');
+ if(process.env.CHECK_DUAL){
+    const late=await page('late',lesson);
+    await late.waitForFunction(()=>tracks.screen?.videoWidth&&tracks.camera?.videoWidth&&tracks.mic?.currentTime>0,{timeout:12000});
+    await sleep(8500);
+    const reports=await late.evaluate(async()=>{
+        const pair=[...room.media.links.values()].find(({pc})=>pc.getReceivers().filter(r=>r.track.kind==='video').length===2);
+        if(!pair||pair.pc.getReceivers()[0].track!==tracks.screen.srcObject.getVideoTracks()[0]||pair.pc.getReceivers()[1].track!==tracks.camera.srcObject.getVideoTracks()[0])throw Error('wrong video routes');
+        const rows=[...(await pair.pc.getStats()).values()].filter(r=>r.type==='remote-outbound-rtp');
+        window.originalMic=tracks.mic;room.view('teacher',true,true);
+        return rows.map(r=>r.reportsSent);
+    });
+    console.log('RTCP reports observed on video tracks',reports);
+    if(reports.length!==2||reports.some(n=>!Number.isFinite(n)||n<2||n>6))throw Error('unexpected RTCP cadence');
+    await late.waitForFunction(()=>tracks.cameraLow?.videoWidth&&tracks.screen?.videoWidth&&tracks.mic===originalMic,{timeout:12000});
+    await late.evaluate(()=>room.close());await late.close();
+    console.log('PASS dual screen and camera on one transport; thumbnail fallback keeps audio');
+ }
  await teacher.evaluate(()=>room.ws.close());await pupil.waitForFunction(()=>!tracks.mic&&!tracks.screenAudio&&!tracks.screen&&!tracks.camera,{timeout:3000});
  await playable();
  await pupil.waitForFunction(()=>tracks.screen?.videoWidth===320&&tracks.screenAudio?.currentTime>0,{timeout:12000});console.log('PASS publisher reconnect with all four sources');

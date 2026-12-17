@@ -31,7 +31,7 @@ type link struct {
 		WriteRTP(*rtp.Packet) error
 	}
 	upstream    *link
-	camera      *link // second dependency for a bundled mic + camera subscription
+	camera      *link // second dependency for a bundled microphone/screen + camera
 	videoSender *webrtc.RTPSender
 	source      Rights
 	stopped     atomic.Bool
@@ -70,13 +70,10 @@ func (l *link) stop() {
 func (st *state) detach(l *link) {
 	l.stop()
 	if a := l.publish; a != nil && a.owner.CompareAndSwap(l, nil) {
-		a.update(st)
+		a.notify(st)
 	}
 	if l.listen != nil {
-		l.listen.update(st)
-		for _, v := range l.extra {
-			v.listen.update(st)
-		}
+		l.subscribeLanes(false)
 	}
 	for _, p := range st.people {
 		for id, v := range p.links {
@@ -110,8 +107,9 @@ func (l *link) keyframe() {
 	}
 }
 func (s *Session) offer(c command) (string, error) {
-	bundle := c.Op == "subscribe" && c.Rights == Mic|Camera
-	if c.Rights == Mic|Camera && !bundle {
+	dualVideo := c.Rights == Camera|Screen
+	bundle := c.Rights == Mic|Camera || dualVideo
+	if bundle && c.Op != "subscribe" {
 		return "", ErrInvalid
 	}
 	multi := c.Slot == 1 && strings.Count(c.SDP, "\nm=audio ") == voiceSlots
@@ -121,7 +119,7 @@ func (s *Session) offer(c command) (string, error) {
 	}
 	if bundle {
 		lines = 2
-		if !strings.Contains(c.SDP, "\nm=video ") {
+		if !strings.Contains(c.SDP, "\nm=video ") || dualVideo && strings.Count(c.SDP, "\nm=video ") != 2 {
 			return "", ErrInvalid
 		}
 	}
@@ -132,13 +130,13 @@ func (s *Session) offer(c command) (string, error) {
 	switch c.Rights {
 	case Mic, ScreenSound, Mic | Camera:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}
-	case Camera, Screen, CameraLow, ScreenLow, ArchiveBoard:
+	case Camera, Screen, CameraLow, ScreenLow, ArchiveBoard, Camera | Screen:
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}
 	default:
 		return "", ErrInvalid
 	}
 	kind := "video"
-	if bundle || c.Rights == Mic || c.Rights == ScreenSound {
+	if (bundle && !dualVideo) || c.Rights == Mic || c.Rights == ScreenSound {
 		kind = "audio"
 	}
 	if !strings.Contains(c.SDP, "\nm="+kind+" ") {
@@ -220,6 +218,12 @@ func (s *Session) offer(c command) (string, error) {
 				}
 			}
 		} else {
+			primary := c.Rights
+			if dualVideo {
+				primary = Screen
+			} else if bundle {
+				primary = Mic
+			}
 			p := st.people[c.User]
 			if p == nil || p == s || p.member.SID != c.SID {
 				return ErrDenied
@@ -231,7 +235,7 @@ func (s *Session) offer(c command) (string, error) {
 				if bundle && v.upstream == nil && v.source == Camera {
 					l.camera = v
 				}
-				if v.upstream == nil && (v.source == c.Rights || bundle && v.source == Mic) {
+				if v.upstream == nil && v.source == primary {
 					l.upstream = v
 					l.track = v.track
 				}
@@ -244,11 +248,9 @@ func (s *Session) offer(c command) (string, error) {
 			s.links = map[string]*link{}
 		}
 		s.links[c.ID] = l
-		for _, v := range l.extra {
-			v.listen.update(st)
-		}
 		if l.listen != nil {
-			l.listen.update(st)
+			l.subscribeLanes(true)
+			st.markMedia(s)
 		}
 		return nil
 	})
@@ -279,7 +281,7 @@ func (s *Session) offer(c command) (string, error) {
 			if connected != l.connected {
 				l.connected = connected
 				if l.publish != nil {
-					l.publish.update(st)
+					l.publish.notify(st)
 				}
 				st.markMedia(s)
 			}

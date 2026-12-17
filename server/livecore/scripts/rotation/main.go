@@ -24,6 +24,7 @@ type M = map[string]any
 
 var gal bool
 var thumbnails = os.Getenv("THUMBNAILS") == "1"
+var pairedVideo = os.Getenv("PAIR_VIDEO") == "1"
 var adaptive = os.Getenv("CLASS15") == "1"
 var timeline = os.Getenv("TIMELINE") == "1"
 var classroom = os.Getenv("CLASSROOM") == "1"
@@ -326,6 +327,9 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 			right = 4
 		}
 	}
+	if pairedVideo && id == "screen" {
+		right = 6
+	}
 	multi := slot != 0 && os.Getenv("VOICE_BUNDLE") == "1"
 	if multi {
 		id = "voice"
@@ -362,6 +366,10 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 			}
 		}()
 	} else {
+		if right == 6 {
+			_, e := p.AddTransceiverFromKind(kind, w.RTPTransceiverInit{Direction: w.RTPTransceiverDirectionRecvonly})
+			must(e)
+		}
 		if multi {
 			for i := 1; i < 3; i++ {
 				_, e := p.AddTransceiverFromKind(kind, w.RTPTransceiverInit{Direction: w.RTPTransceiverDirectionRecvonly})
@@ -470,6 +478,10 @@ func main() {
 		pubs = 3
 	}
 	profile := os.Getenv("ACTIVITY_PROFILE") == "1"
+	distributeScreen := profile || os.Getenv("DISTRIBUTE_SCREEN") == "1"
+	if pairedVideo && !distributeScreen || distributeScreen && (!timeline || !classroom || gal) {
+		panic("screen distribution requires Pion CLASSROOM and TIMELINE; PAIR_VIDEO requires screen distribution")
+	}
 	phases := []string{"idle", "board", "one", "three", "camera", "screen", "full", "full", "screen", "camera", "three", "one", "board", "idle"}
 	if profile && (gal || !classroom || !timeline || !adaptive || recording || switches || churn || seconds != len(phases)*15) {
 		panic("activity profile requires CLASSROOM, TIMELINE, CLASS15, 210s without churn, switches or RECORD")
@@ -562,11 +574,14 @@ func main() {
 						c.open(&client{id: id}, false)
 					}
 				}
-				if profile && c != room[7] {
+				if distributeScreen && c != room[7] {
 					// Screen is a separate publication, not room[7]'s camera.
 					c.open(room[7], true, false)
 				}
 				for j, s := range room[:pubs] {
+					if pairedVideo && j == 7 {
+						continue
+					}
 					if stable && j > 0 {
 						continue
 					}
@@ -671,7 +686,7 @@ func main() {
 		}
 	}
 	target := len(users) * pubs
-	if profile {
+	if distributeScreen && !pairedVideo {
 		target += len(users) - len(rooms)
 	}
 	if os.Getenv("VOICE_BUNDLE") == "1" {
