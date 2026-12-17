@@ -11,13 +11,15 @@ import (
 
 // Aggregate only. Retain at most 30 minutes, never media, names or room IDs.
 type loadPoint struct {
-	At                                float64
-	CPU, Memory, Total, Idle, TX, UDP int64
-	X                                 [6]int // rooms, users, microphones, cameras, screens, recordings
+	Degraded                                     bool
+	At                                           float64
+	CPU, Memory, Total, Idle, TX, UDP, RX, Steal int64
+	X                                            [6]int // rooms, users, microphones, cameras, screens, recordings
 }
 type loadWindow struct {
 	sync.Mutex
-	points []loadPoint
+	points  []loadPoint
+	learned map[[6]int]baseline
 }
 
 func (w *loadWindow) snapshot() []loadPoint {
@@ -34,6 +36,11 @@ func (w *loadWindow) add(p loadPoint) {
 	w.points = append(w.points, p)
 }
 func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
+	dir := g.core.JournalDir
+	g.load.restore(dir)
+	defer g.load.save(dir)
+	var prev loadPoint
+	saved := time.Now()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -50,6 +57,9 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 				continue
 			}
 			for _, r := range rooms {
+				if r.Poor+r.Warning+r.Stalls > 0 || r.LossSamples < r.Online || r.MediaReports < r.Online {
+					p.Degraded = true
+				}
 				p.X[0]++
 				p.X[1] += r.Online
 				p.X[2] += r.Mics
@@ -59,7 +69,13 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 					p.X[5]++
 				}
 			}
+			g.load.learn(prev, p)
+			prev = p
 			g.load.add(p)
+			if time.Since(saved) >= time.Minute {
+				g.load.save(dir)
+				saved = time.Now()
+			}
 		}
 	}
 }
@@ -89,10 +105,12 @@ func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
 		p.Total += num(v)
 	}
 	p.Idle = num(f[4])
+	p.Steal = num(f[8])
 	for _, l := range lines("/proc/net/dev") {
 		name, data, ok := strings.Cut(l, ":")
 		v := strings.Fields(data)
 		if ok && strings.TrimSpace(name) != "lo" && len(v) > 8 {
+			p.RX += num(v[0])
 			p.TX = max(p.TX, 0) + num(v[8])
 		}
 	}

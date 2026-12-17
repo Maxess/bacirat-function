@@ -187,6 +187,7 @@ func (g *Gateway) Control(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
+	Media                 *mediaRates
 	Speaking              *bool
 	NoLossData            bool
 	RTT, Loss             int
@@ -220,6 +221,13 @@ func (g *Gateway) execute(s *Session, c command) error {
 	}
 	switch c.Op {
 	case "quality":
+		if m := c.Media; m != nil {
+			for _, v := range []int{m.Audio, m.Video, m.Frames, m.SendKbps, m.ReceiveKbps, m.Retries, m.Flows, m.Stalls} {
+				if v < 0 || v > 1000000 {
+					return ErrInvalid
+				}
+			}
+		}
 		if c.RTT < 0 || c.RTT > 60000 || c.Loss < 0 || c.Loss > 1000 {
 			return ErrInvalid
 		}
@@ -232,7 +240,7 @@ func (g *Gateway) execute(s *Session, c command) error {
 			}
 		}
 		if last := s.quality.Load(); last == nil || time.Since(last.at) >= 5*time.Second {
-			s.quality.Store(&linkSample{c.Speaking, time.Now(), c.RTT, c.Loss, c.ReceiveLoss, c.SendLoss, c.NoLossData && c.Loss == 0 && c.ReceiveLoss == nil && c.SendLoss == nil})
+			s.quality.Store(&linkSample{c.Media, c.Speaking, time.Now(), c.RTT, c.Loss, c.ReceiveLoss, c.SendLoss, c.NoLossData && c.Loss == 0 && c.ReceiveLoss == nil && c.SendLoss == nil})
 			if c.Enabled {
 				return s.requestScreenLayer()
 			}

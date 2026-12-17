@@ -183,3 +183,17 @@ test('quality report separates incoming 5.9 percent from measured zero outgoing 
  media.lastReport=-20000;await sample();
  assert.equal(sent[1].Speaking,true);assert.equal(sent[1].ReceiveLoss,59);assert.equal(sent[1].SendLoss,0);assert.equal(sent[1].RTT,74);
 });
+
+test('bounded video recovery and measured stream rates never restart bundled audio',async t=>{
+ let sample;const sent=[];
+ t.mock.method(globalThis,'setInterval',fn=>{sample=fn;return undefined});
+ const socket=Object.assign(new EventTarget(),{readyState:1,bufferedAmount:0,send:s=>sent.push(JSON.parse(s))});
+ const media=new ClassroomMedia(socket);media.reportHealth=true;
+ let n=0;const repairs=[];
+ for(const source of ['camera','av']){
+  const pc={connectionState:'connected',getStats:async()=>[{type:'candidate-pair',nominated:true,currentRoundTripTime:.04},{ssrc:1,type:'inbound-rtp',kind:'video',timestamp:n*3000,packetsLost:0,packetsReceived:n*60,bytesReceived:n*30000,framesDecoded:4}]};
+  media.intents.add({source,member:{},live:{pc},repair:()=>repairs.push(source)});
+ }
+ media.monitor();for(;n<8;n++){media.lastReport=-20000;await sample()}
+ assert.deepEqual(repairs,['camera']);assert.equal(sent[3].Media.Flows,2);assert.equal(sent[3].Media.Video,40);assert.equal(sent[3].Media.ReceiveKbps,160);
+});

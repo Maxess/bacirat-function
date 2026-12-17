@@ -3,6 +3,7 @@ package livecore
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoadCounters(t *testing.T) {
@@ -23,5 +24,34 @@ func TestLoadCounters(t *testing.T) {
 	}
 	if len(w.snapshot()) != 361 {
 		t.Fatal("unbounded")
+	}
+}
+func TestHealthyProfile(t *testing.T) {
+	dir := t.TempDir()
+	var w, again loadWindow
+	a := loadPoint{At: float64(time.Now().Unix() - 60), X: [6]int{1, 4, 2, 2}}
+	b := a
+	b.At += 5
+	b.Total = 100
+	b.CPU = 500000
+	b.Memory = 10 << 20
+	b.TX = 625000
+	for i := 0; i < 6; i++ {
+		w.learn(a, b)
+	}
+	b.Degraded = true
+	b.CPU = 1
+	w.learn(a, b)
+	b.Degraded = false
+	b.CPU = 99999999
+	w.learn(a, b)
+	w.save(dir)
+	again.restore(dir)
+	v := again.models(b.At)
+	if len(v) != 1 || v[0].N != 6 || v[0].Mean != [3]float64{.1, 10, 1} {
+		t.Fatal(v)
+	}
+	if len(again.models(b.At+8*86400)) != 0 {
+		t.Fatal("expired baseline")
 	}
 }

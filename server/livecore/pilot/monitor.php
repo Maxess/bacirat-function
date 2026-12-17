@@ -150,6 +150,7 @@ function monitorHealth(ClassroomStore $s): array
     $raw=curl_exec($ch);
     $live=is_string($raw)&&curl_getinfo($ch,CURLINFO_RESPONSE_CODE)===200?json_decode($raw,true):null;
     $series=$live['series']??[];
+    $models=$live['models']??[];
     if(isset($live['live']))$live=$live['live'];
     $rooms=[];
     foreach($s->scan('pion_active') as $row){
@@ -157,7 +158,7 @@ function monitorHealth(ClassroomStore $s): array
         $rooms[]=['name'=>(string)($row['class_name']??'—'),'recording'=>isset($row['movie'])]+$h;
     }
     $disk=@disk_free_space('/var/lib/baci-live');
-    return compact('series','ram','free','total','steal','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
+    return compact('models','series','ram','free','total','steal','idle','cpuLimit','cores','seatLimit','memFree')+['at'=>microtime(true),'cpu'=>$cpu,'memory'=>is_numeric($memory)?(int)$memory:null,
         'disk'=>$disk===false?null:$disk,'udp'=>$errors,'connected'=>is_array($live),'rooms'=>$rooms,
         'rx'=>$net?array_sum(array_column($net,0)):null,'tx'=>$net?array_sum(array_column($net,1)):null,
         'movies'=>iterator_count($s->scan('pion_movies')),'notices'=>iterator_count($s->scan('portal-outbox'))];
@@ -194,14 +195,21 @@ if(($_GET['pulse']??'')==='js'){
             const a=series[i-1],b=series[i],dt=b.At-a.At,key=b.X.join(),ticks=b.Total-a.Total;
             if(dt<4||dt>7||key!==a.X.join()||ticks<=0||b.Idle<a.Idle||b.CPU<a.CPU||b.TX<a.TX||b.UDP<a.UDP||d.at-b.At>1800){recent.length=0;continue;}
             const core=(b.CPU-a.CPU)/1e6/dt,tx=(b.TX-a.TX)*8e-6/dt;
-            if(!groups.has(key))groups.set(key,{x:b.X,n:0,sum:[0,0,0]});
-            const g=groups.get(key);g.n++;g.sum[0]+=core;g.sum[1]+=b.Memory/2**20;g.sum[2]+=tx;
+            if(!a.Degraded&&!b.Degraded&&a.UDP===b.UDP){
+                if(!groups.has(key))groups.set(key,{x:b.X,n:0,sum:[0,0,0]});
+                const g=groups.get(key);g.n++;g.sum[0]+=core;g.sum[1]+=b.Memory/2**20;g.sum[2]+=tx;
+            }
             if(key!==x.join()||d.at-b.At>61){recent.length=0;continue;}
             const users=x[1]||1;
             recent.push({core:core/users,ram:b.Memory/users,traffic:tx/users,tx,udp:b.UDP-a.UDP,
                 cpuFree:Math.min(.8*d.cpuLimit-core,d.cores*((b.Idle-a.Idle)/ticks-.2)),memFree:d.memFree});
         }
         if(!(d.at-series.at(-1)?.At<8))recent.length=0;
+        // The engine already includes this window: never count it twice.
+        if(Array.isArray(d.models))groups.clear();
+        for(const b of d.models||[]){
+            if(b.N>=6&&d.at-b.At<604800&&b.At<=d.at)groups.set(b.X.join(),{x:b.X,n:b.N,sum:b.Mean.map(v=>v*b.N),at:b.At});
+        }
         const valid=[...groups.values()].filter(g=>g.n>=6);
         const costs=x.map((_,j)=>{
             const pairs=[];
@@ -219,15 +227,16 @@ if(($_GET['pulse']??'')==='js'){
             });
         });
         const idle=groups.get('0,0,0,0,0,0');
-        return {costs,recent:recent.slice(-12),base:idle?.n>=6?idle.sum.map(v=>v/idle.n):null,x};
+        return {reference:groups.get(x.join()),costs,recent:recent.slice(-12),base:idle?.n>=6?idle.sum.map(v=>v/idle.n):null,x};
     }
     function scenarios(d,model,cap,known,mbps,available,tx,drops){
         const panel=document.getElementById('forecast');if(!panel)return;
         const {base,costs,x}=model;
         const line=text=>{const p=document.createElement('p');p.textContent=text;panel.append(p);};
         const measured=costs.every(c=>c&&c[0]>0&&c[1]>0)&&base;
-        const fair=measured&&history.length>=10&&x[1]>=10&&known&&!drops;
+        const fair=!model.weak&&measured&&history.length>=10&&x[1]>=10&&known&&!drops;
         const margin=fair ? .2 : .5;
+        if(model.weak&&!model.reference){line('به علت کیفیت نامناسب یا گزارش ناقص و نبود مرجع سالم، پیش‌بینی کلاس و بازهٔ ظرفیت فعلاً معتبر نیست.');return;}
         line('بازهٔ برنامه‌ریزی: '+fmt(Math.floor(cap*(1-margin)))+' تا '+fmt(cap,'نفر')+' · اطمینان '+(fair?'متوسط':'کم')+' · حاشیهٔ احتیاط '+fmt(margin*100,'%')+'، نه فاصلهٔ اطمینان آماری');
         const show=c=>c?[(c[0]>0?fmt(c[0]*100,'% هسته'):'نامشخص'),(c[1]>0?fmt(c[1],'MiB'):'نامشخص')].join(' · '):'کالیبره‌نشده';
         line('پایهٔ موتور بدون کلاس: '+show(base));
@@ -249,7 +258,7 @@ if(($_GET['pulse']??'')==='js'){
             const ready=weights.every((w,i)=>!w||costs[i]?.[0]>0&&costs[i]?.[1]>0);
             line((rec?'با ضبط: ':'بدون ضبط: ')+fmt(count(weights),'کلاس')+(ready?'':' · تقریبی بر پایهٔ بار فعلی؛ هزینه‌های نامعلوم ممکن است ظرفیت را کاهش دهند'));
         }
-        line('تاریخچهٔ موتور: حداکثر ۳۰ دقیقه تا راه‌اندازی مجدد. هزینه‌ها از اختلاف میانگین دوره‌های همسان با حداقل ۶ نمونه در هر حالت برآورد می‌شوند. تبدیل نهایی فیلم و فضای دیسک لحاظ نشده‌اند.');
+        line('تاریخچهٔ زنده: ۳۰ دقیقه؛ خلاصهٔ بار سالم: تا ۷ روز از آخرین مشاهده. هزینه‌ها از اختلاف میانگین دوره‌های همسان با حداقل ۶ نمونه در هر حالت برآورد می‌شوند. تبدیل نهایی فیلم و فضای دیسک لحاظ نشده‌اند.');
     }
     function estimate(d){
         document.getElementById('forecast')?.replaceChildren();
@@ -261,6 +270,8 @@ if(($_GET['pulse']??'')==='js'){
         if(!users){note.textContent='برای محاسبهٔ میانگین، منتظر اتصال کاربران هستیم.';return;}
         if(history.length<3){note.textContent='در حال نمونه‌گیری از مصرف کاربران؛ نمونهٔ '+fmt(history.length)+' از ۳ ثبت شده است.';return;}
         const model=profile(d);
+        model.weak=d.rooms.some(r=>r.Poor||r.Warning||r.Stalls||r.Samples<r.Online||r.LossSamples<r.Online||r.MediaReports<r.Online);
+        const ref=model.reference?.n>=6?model.reference:null;
         const mean=k=>history.reduce((a,v)=>a+v[k],0)/history.length;
         const latest=history.at(-1);
         const available=(k)=>Math.min(latest[k],mean(k));
@@ -285,9 +296,21 @@ if(($_GET['pulse']??'')==='js'){
         if(limits.length<(known?3:2)){note.textContent='دادهٔ کافی از پردازنده یا حافظهٔ سرور در دسترس نیست.';return;}
         const lowest=limits.sort((a,b)=>a.n-b.n)[0];
         const drops=history.some(v=>v.udp>0);
-        value.textContent=fmt(drops?0:lowest.n);
-        scenarios(d,model,drops?0:lowest.n,known,mbps,available,Math.max(latest.tx,mean('tx')),drops);
-        note.textContent=(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
+        const instant=drops?0:lowest.n;
+        // Reserve what current participants would consume again after recovery.
+        const restored=k=>ref.sum[k]/ref.n;
+        const normal=ref?Math.max(0,Math.floor(Math.min(
+            (available('cpuFree')-Math.max(0,restored(0)-mean('core')*users))/Math.max(.0025,restored(0)/users),
+            (available('memFree')/2**20-Math.max(0,restored(1)-mean('ram')*users/2**20))/Math.max(3,restored(1)/users),
+            known?(mbps*.8-Math.max(latest.tx,mean('tx'),restored(2)))/Math.max(.45,restored(2)/users):Infinity
+        ))):NaN;
+        const planned=ref?Math.min(instant,normal):instant;
+        limit('لحظه‌ای (منابع)',instant,false);
+        limit('کیفیت عادی'+(ref?.at?' · '+fmt(Math.floor((d.at-ref.at)/60),'دقیقه قبل'):''),normal,false);
+        if(!model.weak||ref)limit('محافظه‌کارانه',Math.floor(planned*.5),false);
+        value.textContent=model.weak&&!ref&&!drops?'نامعتبر':fmt(planned);
+        scenarios(d,model,planned,known,mbps,available,Math.max(latest.tx,mean('tx')),drops);
+        note.textContent=(model.weak?(ref?'ارتباط نامناسب؛ محدود به مرجع سالم. ':'فقط لحظه‌ای؛ برای پذیرش معتبر نیست. '):'')+(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
             (known?'':' سقف شبکه محاسبه نشده است.')+' این برآورد برای کل سرور با الگوی مصرف فعلی است.'+(users<5?' نمونهٔ کم؛ هزینهٔ ثابت کلاس و ضبط بین تعداد کمی تقسیم شده است.':'');
     }
     async function poll(){
@@ -295,12 +318,18 @@ if(($_GET['pulse']??'')==='js'){
             if(document.hidden)return;
             const res=await fetch('/?monitor=1&pulse=1',{cache:'no-store',signal:AbortSignal.timeout(4000)});
             if(!res.ok)throw Error();
-            const d=await res.json(),dt=d.at-last?.at;
-            const delta=k=>dt>0&&dt<20&&last[k]!=null&&d[k]!=null&&d[k]>=last[k]?d[k]-last[k]:NaN;
+            const d=await res.json();
+            let dt=d.at-last?.at;
+            const prior=d.series?.findLast(p=>d.at-p.At>=4&&d.at-p.At<=10);
+            const fallback=(!(dt>0&&dt<20)||d.cpu<last?.cpu)&&prior;
+            const before=fallback?{cpu:prior.CPU,total:prior.Total,idle:prior.Idle,tx:prior.TX,udp:prior.UDP,rx:prior.RX,steal:prior.Steal}:last;
+            if(fallback)dt=d.at-prior.At;
+            const delta=k=>dt>0&&dt<20&&before[k]!=null&&d[k]!=null&&d[k]>=before[k]?d[k]-before[k]:NaN;
             const cpu=delta('cpu')/dt/10000,udp=delta('udp');
             const alerts=[];
+            if(fallback)alerts.push('از تاریخچهٔ '+fmt(dt,'ثانیهٔ اخیر'));
             const host=delta('total'),steal=100*delta('steal')/host;
-            if(!Number.isFinite(cpu)){
+            if(fallback||!Number.isFinite(cpu)){
                 trend.length=0;
                 const samples=d.series||[];
                 for(let i=1;i<samples.length;i++){
@@ -351,8 +380,17 @@ if(($_GET['pulse']??'')==='js'){
                     'ناشر رسانه: '+fmt(r.Publishers)+' · بدون انتشار: '+fmt(r.Online-r.Publishers),
                     'اتصال WebRTC: '+fmt(r.Connections)+' · تجمیع صوت: '+fmt(r.VoiceBundles)+' · دو تصویر: '+fmt(r.VideoBundles)
                 ];
+                for(const stream of r.Audience||[]){
+                    const source=({1:'صدا',2:'دوربین',4:'صفحه',16:'صدای صفحه',32:'دوربین کوچک',128:'پیش‌نمایش'})[stream.Source];
+                    if(source)lines.push(stream.Name+' · '+source+' · '+fmt(stream.Count,'اشتراک متصل'));
+                }
                 card(r.name+(r.recording?' · ضبط':''),...lines);
             }
+            card('رسانهٔ مرورگرها · '+fmt(total('MediaReports'),'گزارش'),
+                'دریافت صدا / تصویر: '+fmt(total('Audio'))+' / '+fmt(total('Video'),'بسته در ثانیه'),
+                'ارسال / دریافت: '+fmt(total('SendKbps'))+' / '+fmt(total('ReceiveKbps'),'kbps'),
+                'جریان‌های دریافتی فعال: '+fmt(total('Flows'))+' · مجموع فریم رمزگشایی‌شده در ثانیه: '+fmt(total('Frames')),
+                'ارسال مجدد در ثانیه: '+fmt(total('Retries'))+' · توقف تشخیص داده‌شده: '+fmt(total('Stalls')));
             card('پردازندهٔ میزبان','کل VPS: '+fmt(100*(1-delta('idle')/host),'%')+' · زمان ربوده‌شده (Steal): '+fmt(steal,'%'),
                 'هستهٔ مجازی: '+fmt(d.cores)+' · سقف موتور برحسب هسته: '+fmt(d.cpuLimit));
             card('روند پردازندهٔ موتور','تا ۱ دقیقه ('+fmt(span)+' ثانیه) · میانگین: '+fmt(avg,'%'),
@@ -362,6 +400,13 @@ if(($_GET['pulse']??'')==='js'){
             if(people){
                 const rows=document.createDocumentFragment();
                 for(const r of d.rooms){
+                    for(const q of r.Missing||[]){
+                        const row=document.createElement('tr');row.style.color='#ffadb7';
+                        for(const text of [r.name,q.Name,'—','—','—','—','بدون گزارش تازه']){
+                            const cell=document.createElement('td');cell.textContent=text;row.append(cell);
+                        }
+                        rows.append(row);
+                    }
                     for(const q of (r.Details||[]).sort((a,b)=>b.Loss-a.Loss||a.Name.localeCompare(b.Name,'fa'))){
                         const row=document.createElement('tr');
                         const bad=q.Loss>70||q.RTT>450,warn=q.Loss>=25||q.RTT>=250;
@@ -421,7 +466,7 @@ $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 <details><summary>کیفیت ارتباط هر کاربر · ۳۰ ثانیهٔ اخیر</summary>
 <p>دریافت و ارسال از دید مرورگر کاربر است. افت هر نفر بیشترین افت مسیرهای اوست؛ میانگین کلاس بر اساس همین مقادیر است. خط تیره یعنی جهت مورد نظر اندازه‌گیری نشده است.</p>
 <div style="overflow-x:auto"><table><thead><tr><th>کلاس</th><th>نام و نقش</th><th>رفت‌وبرگشت</th><th>افت دریافت</th><th>افت ارسال</th><th>بیشینه</th><th>وضعیت</th></tr></thead><tbody id="people-health"></tbody></table></div>
-<small>هشدار از ۲٫۵٪ افت یا ۲۵۰ میلی‌ثانیه؛ ضعیف بالاتر از ۷٪ یا ۴۵۰ میلی‌ثانیه. فقط گزارش‌های تازه نمایش داده می‌شوند. تاریخچهٔ پردازنده در حافظهٔ موتور نگهداری می‌شود.</small></details>
+<small>هشدار از ۲٫۵٪ افت یا ۲۵۰ میلی‌ثانیه؛ ضعیف بالاتر از ۷٪ یا ۴۵۰ میلی‌ثانیه. نبود گزارش تازه به معنی خروج کاربر نیست. تاریخچهٔ پردازنده در حافظهٔ موتور نگهداری می‌شود.</small></details>
 <small>هر ۵ ثانیه · تعداد میکروفون‌ها و تصویرها نشان‌دهندهٔ منابع متصل است، نه تعداد گویندگان. کیفیت از گزارش مرورگرها در ۳۰ ثانیهٔ اخیر است، نه معیار حضور. خط تیره یعنی داده در دسترس نیست. وضعیت ارسال نهایی پیام در پنل مدرسه است.</small>
 <script defer src="/?monitor=1&amp;pulse=js"></script>
 <h2>اتصال ربات‌ها</h2><a href="/?app=room&view=recordings">ثبت ربات و گروه یا تغییر تخصیص کلاس</a>

@@ -83,7 +83,7 @@ export class ClassroomMedia {
             try {
                 const live=await this.open(source,track,member,onTrack);
                 if (generation!==want.generation) return live.detach();
-                want.live=live;
+                want.live=live;want.repair=retry;want.frozen=0;
                 if(want.paused)live.video(false);
                 const check=()=>{
                     if (generation!==want.generation) return;
@@ -146,12 +146,14 @@ export class ClassroomMedia {
     monitor() {
         clearInterval(this.monitorTimer);
         let busy=false,unmeasured=0,speaking=null;
-        const audioStats=new WeakMap();
+        const audioStats=new WeakMap(),streamsByPC=new WeakMap();
         const previous=new WeakMap();
         const sample=async()=>{
             if (busy) return;
             busy=true;
             try {
+                let measured=false;
+                const media={Audio:0,Video:0,Frames:0,SendKbps:0,ReceiveKbps:0,Retries:0,Flows:0,Stalls:0};
                 const readings=[null,null],losses=[null,null];
                 for(const w of this.intents){
                     const pc=w.live?.pc;
@@ -179,6 +181,37 @@ export class ClassroomMedia {
                         });
                     }
                     stats.forEach(row=>{
+                        if(['inbound-rtp','outbound-rtp'].includes(row.type)&&!w.paused){
+                            let map=streamsByPC.get(pc);
+                            if(!map){map=new Map();streamsByPC.set(pc,map);}
+                            const key=row.type+':'+row.ssrc,prev=map.get(key);
+                            map.set(key,row);
+                            const dt=(row.timestamp-prev?.timestamp)/1000;
+                            if(dt>0&&dt<10){
+                                measured=true;
+                                const rate=k=>Math.max(0,(row[k]-prev[k])/dt)||0;
+                                if(row.type==='outbound-rtp'){
+                                    media.SendKbps+=rate('bytesSent')*.008;
+                                    media.Retries+=rate('retransmittedPacketsSent');
+                                }else{
+                                    const packets=rate('packetsReceived');
+                                    media.ReceiveKbps+=rate('bytesReceived')*.008;
+                                    media[row.kind==='audio'?'Audio':'Video']+=packets;
+                                    media.Frames+=rate('framesDecoded');
+                                    if(packets>0)media.Flows++;
+                                    // Never replace bundled audio, silent Opus or a static slide.
+                                    if(w.source==='camera'&&w.member&&row.kind==='video'&&!this.weak){
+                                        w.frozen=packets>0&&Number.isFinite(row.framesDecoded)&&row.framesDecoded===prev.framesDecoded?(w.frozen||0)+1:0;
+                                        if(w.frozen>=3){
+                                            media.Stalls++;
+                                            if(!w.lastRepair||performance.now()-w.lastRepair>60000){
+                                                w.lastRepair=performance.now();w.frozen=0;w.repair?.();return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if(w.track&&w.source==='mic'&&row.type==='media-source'&&row.kind==='audio'){
                             const prev=audioStats.get(pc);audioStats.set(pc,row);
                             const duration=row.totalSamplesDuration-prev?.totalSamplesDuration;
@@ -220,7 +253,8 @@ export class ClassroomMedia {
                 const now=performance.now();
                 if(this.reportHealth&&readings.some(Boolean)&&now-(this.lastReport||0)>=10000&&this.socket.readyState===1&&this.socket.bufferedAmount<2048){
                     const peak=i=>Math.max(...readings.map(v=>v?.[i]||0));
-                    this.socket.send(JSON.stringify({Op:'quality',Speaking:speaking,NoLossData:losses.every(x=>x===null),ReceiveLoss:losses[0],SendLoss:losses[1],Enabled:!!this.screenLayers&&this.weak,RTT:Math.min(60000,Math.round(peak(1)*1000)),Loss:Math.min(1000,Math.round(peak(0)*1000))}));
+                    for(const k of Object.keys(media))media[k]=Math.min(1000000,Math.round(media[k]));
+                    this.socket.send(JSON.stringify({Op:'quality',Media:measured?media:null,Speaking:speaking,NoLossData:losses.every(x=>x===null),ReceiveLoss:losses[0],SendLoss:losses[1],Enabled:!!this.screenLayers&&this.weak,RTT:Math.min(60000,Math.round(peak(1)*1000)),Loss:Math.min(1000,Math.round(peak(0)*1000))}));
                     this.lastReport=now;speaking=null;
                 }
                 if(readings[1])this.uplink(this.up.sample(...readings[1]));
@@ -279,13 +313,16 @@ export class ClassroomMedia {
             const width=sender.track?.getSettings?.().width||0;
             encoding.scaleResolutionDownBy=Math.max(1,width/(source==='screen'?[960,840,720][level]:source==='screenLow'?640:256));
         }
+        if(!audio&&level>0&&['camera','cameraLow','screen','screenLow'].includes(source)&&'priority' in encoding){
+            encoding.priority=source.startsWith('screen')?'medium':'very-low';
+        }else if(!audio&&'priority' in encoding)encoding.priority='low';
         if(audio){
             // A browser without DSCP/priority support must retain its Opus cap.
             if('priority' in encoding)encoding.priority='high';
             if('networkPriority' in encoding)encoding.networkPriority='high';
         }
         try{await sender.setParameters(params);}catch(e){
-            if(!audio)throw e;
+            if(!audio){if(!('priority' in encoding))throw e;delete encoding.priority;await sender.setParameters(params);return;}
             const fallback=sender.getParameters();fallback.encodings[0].maxBitrate=encoding.maxBitrate;
             await sender.setParameters(fallback);
         }

@@ -9,7 +9,21 @@ import (
 )
 
 // Advisory only. Never journal these browser estimates or use them for rights.
+type mediaRates struct{ Audio, Video, Frames, SendKbps, ReceiveKbps, Retries, Flows, Stalls int }
+
+func (m *mediaRates) add(v mediaRates) {
+	m.Audio += v.Audio
+	m.Video += v.Video
+	m.Frames += v.Frames
+	m.SendKbps += v.SendKbps
+	m.ReceiveKbps += v.ReceiveKbps
+	m.Retries += v.Retries
+	m.Flows += v.Flows
+	m.Stalls += v.Stalls
+}
+
 type linkSample struct {
+	media         *mediaRates
 	speaking      *bool
 	at            time.Time
 	rtt, loss     int
@@ -23,7 +37,16 @@ type diagnostic struct {
 	NoLossData            bool
 	ReceiveLoss, SendLoss *int
 }
+type audience struct {
+	Name   string
+	Source Rights
+	Count  int
+}
 type roomHealth struct {
+	Audience []audience `json:",omitempty"`
+	mediaRates
+	MediaReports                                                                       int
+	Missing                                                                            []diagnostic `json:",omitempty"`
 	Recording                                                                          bool
 	Speaking, VoiceReports                                                             int
 	Online, Mics, Cameras, Screens, Samples, Poor, MaxRTT, MaxLoss                     int
@@ -39,7 +62,7 @@ func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "application/json")
 	if req.URL.Query().Get("capacity") == "1" {
-		json.NewEncoder(w).Encode(map[string]any{"live": result, "series": g.load.snapshot()})
+		json.NewEncoder(w).Encode(map[string]any{"live": result, "series": g.load.snapshot(), "models": g.load.models(float64(time.Now().UnixMilli()) / 1000)})
 		return
 	}
 	json.NewEncoder(w).Encode(result)
@@ -61,6 +84,7 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 		h := roomHealth{}
 		err := r.do(func(st *state) error {
 			h.Recording = st.movie != nil
+			counts := map[*link]int{}
 			for _, s := range st.people {
 				h.Online++
 				if s.member.Sources&(Mic|Camera|Screen|ScreenSound) != 0 {
@@ -71,6 +95,21 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 						continue
 					}
 					h.Connections++
+					if details {
+						if l.upstream != nil {
+							counts[l.upstream]++
+						}
+						if l.camera != nil && !l.cameraPaused.Load() {
+							counts[l.camera]++
+						}
+						if l.listen != nil {
+							for _, sub := range append([]*link{l}, l.extra...) {
+								if src := sub.listen.owner.Load(); src != nil && src.peer != s {
+									counts[src]++
+								}
+							}
+						}
+					}
 					if len(l.extra) > 0 {
 						h.VoiceBundles++
 					}
@@ -89,6 +128,10 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 				}
 				if q := s.quality.Load(); q != nil && time.Since(q.at) < 30*time.Second {
 					h.Samples++
+					if q.media != nil && time.Since(q.at) < 16*time.Second {
+						h.MediaReports++
+						h.add(*q.media)
+					}
 					if q.speaking != nil && time.Since(q.at) < 15*time.Second && s.member.Sources&Mic != 0 {
 						h.VoiceReports++
 						if *q.speaking {
@@ -108,6 +151,17 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 						h.Poor++
 					} else if q.loss >= 25 || q.rtt >= 250 {
 						h.Warning++
+					}
+				} else if details {
+					h.Missing = append(h.Missing, diagnostic{Name: s.member.Name, Staff: s.member.Staff})
+				}
+			}
+			if details {
+				for _, s := range st.people {
+					for _, l := range s.links {
+						if l.connected && l.upstream == nil && l.listen == nil && !l.stopped.Load() && l.source != ArchiveBoard {
+							h.Audience = append(h.Audience, audience{s.member.Name, l.source, counts[l]})
+						}
 					}
 				}
 			}

@@ -16,6 +16,7 @@ import (
 // Links belong to the room actor. Packet readers use only the atomic gate;
 // neither ICE nor RTP blocks the classroom command loop.
 type link struct {
+	cameraPaused    atomic.Bool
 	extra           []*link // additional Opus tracks sharing this transport
 	mediaClock      mediaClock
 	recorder        trackRecorder
@@ -397,11 +398,16 @@ func (s *Session) bundleVideo(id string, on bool) error {
 		return ErrDenied
 	}
 	if !on {
-		return l.videoSender.ReplaceTrack(nil)
+		err := l.videoSender.ReplaceTrack(nil)
+		if err == nil {
+			l.cameraPaused.Store(true)
+		}
+		return err
 	}
 	if err := l.videoSender.ReplaceTrack(l.camera.track); err != nil {
 		return err
 	}
+	l.cameraPaused.Store(false)
 	l.camera.keyframe()
 	return nil
 }

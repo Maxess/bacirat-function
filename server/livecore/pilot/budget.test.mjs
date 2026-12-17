@@ -87,3 +87,20 @@ test('server window: matched marginal costs, idle baseline, stale rejection and 
  assert.equal(p.recent.length,7);assert.ok(Math.abs(p.recent[0].cpuFree-.71)<1e-6);
  assert.equal(profile({...d,at:at+20}).recent.length,0);
 });
+
+test('weak transport cannot raise planned capacity; history restores first poll rates',async()=>{
+ const php=readFileSync(new URL('monitor.php',import.meta.url),'utf8');
+ const script=php.slice(php.indexOf('(()=>{'),php.indexOf('<?php exit; }'));
+ const node=()=>({children:[],style:{},append(n){this.children.push(n)},replaceChildren(n){this.children=n?[n]:[]}});
+ const ids=Object.fromEntries(['health','pulse','port-speed','extra','estimate-note','limits','forecast'].map(k=>[k,node()]));
+ const document={getElementById:id=>ids[id],createDocumentFragment:node,createElement:node};
+ const X=[1,4,4,4,0,0];
+ const series=Array.from({length:9},(_,i)=>({At:i*5,X,Degraded:true,Total:i*500,Idle:i*400,CPU:i*250000,Memory:12*2**20,TX:i*50000,RX:i*50000,UDP:0,Steal:0}));
+ let poll;const d={at:40,total:4000,idle:3200,cpu:2000000,tx:400000,rx:400000,udp:0,steal:0,cpuLimit:1,cores:1,memory:12*2**20,memFree:2**30,connected:true,rooms:[{Online:4,Mics:4,Cameras:4,Poor:2}],series,models:[{At:5,N:10,X,Mean:[.1,12,.3]}]};
+ vm.runInNewContext(script,{document,setTimeout:f=>poll=f,AbortSignal,fetch:async()=>({ok:true,json:async()=>d})});
+ await new Promise(setImmediate);
+ assert.match(ids.pulse.textContent,/تاریخچه/);assert.equal(ids.extra.textContent.trim(),'۲۲');
+ assert.match(ids['estimate-note'].textContent,/مرجع سالم/);
+ d.models=[];await poll();assert.match(ids['estimate-note'].textContent,/برای پذیرش معتبر نیست/);
+ assert.equal(ids.forecast.children.length,1);assert.equal(ids.extra.textContent,'نامعتبر');
+});
