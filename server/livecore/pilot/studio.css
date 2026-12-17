@@ -44,3 +44,59 @@
 #classroom[data-scheduled=yes] .room-panel { border-color:#34495f; border-radius:16px; }
 #classroom[data-scheduled=yes] .room-panel-head { background:#182b40; border-radius:16px 16px 0 0; color:#e4efff; }
 #classroom[data-scheduled=yes] #movie-timeline { accent-color:var(--studio-mint); background:#14243a; }
+/* Teaching tools above the stage, navigation and media below. */
+#lesson-workspace { min-width:0; }
+#lesson-workspace #board-stage { aspect-ratio:3/2; }
+#lesson-workspace #board:not(.expanded) #board-scroll { width:100%; height:auto; aspect-ratio:3/2; }
+#lesson-workspace #board { align-self:start; width:100%; box-sizing:border-box; }
+#lesson-workspace .board-toolbar,#lesson-workspace #board-footer {
+    display:flex; align-items:center; gap:5px; flex-wrap:nowrap!important; overflow-x:auto; scrollbar-width:thin;
+    scrollbar-color:#405769 transparent; padding:7px; background:#101b2b; color:#d8e6f7; flex:none;
+}
+#lesson-workspace :is(.board-toolbar,#board-footer)>* { flex:none; }
+#lesson-workspace .pen-tools { flex-wrap:nowrap!important; padding-inline-end:7px; border-inline-end:1px solid #344960; }
+#lesson-workspace #board-expand { margin-inline-start:auto; }
+#lesson-workspace #board-footer { border-top:1px solid #344960; border-radius:0 0 14px 14px; }
+#lesson-workspace #board-footer button:not([data-movie-view]):not(#close-file),#lesson-workspace #movie-timeline button {
+    color:#dfebfa; background:#1d3045; border:1px solid #354860; border-radius:10px; font-size:12px; padding:5px 9px; min-block-size:34px;
+}
+#lesson-workspace #board-footer button[aria-pressed=true]:not([data-movie-view]) { color:#96f8da; background:#13443f; border-color:#51c7b0; }
+#lesson-workspace #board-footer form { font-size:12px; }
+#lesson-workspace #board-footer>span { font-size:12px; color:#91e7d9; }
+#classroom [data-movie-view] { font-size:10px!important; min-block-size:22px!important; min-height:22px!important; height:22px; line-height:16px!important; padding:2px 6px!important; border-radius:7px!important; white-space:nowrap!important; box-sizing:border-box; }
+#classroom #board.file-focus #board-footer { display:none!important; }
+#classroom #board.expanded #board-footer { padding:3px 7px; }
+#laser-trail { z-index:2; }
+@media(min-width:1024px) {
+    #lesson-workspace { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2.9fr) minmax(0,1fr); gap:10px; direction:rtl; }
+    #lesson-workspace .room-side { display:contents; }
+    #lesson-workspace #chat-panel { grid-area:1/1; }
+    #lesson-workspace #board { grid-area:1/2; }
+    #lesson-workspace #people-panel { grid-area:1/3; }
+    #lesson-workspace .room-panel { min-height:0; contain:size; overflow:hidden; }
+    #lesson-workspace :is(.people,.chat-log) { flex:1; min-height:0; max-block-size:none; }
+    #lesson-workspace #chat-form { flex-wrap:wrap; }
+    #lesson-workspace #chat-form button span { display:none; }
+    #lesson-workspace:has(#people-panel[hidden]) { grid-template-columns:1fr 3.9fr 0; }
+    #lesson-workspace:has(#chat-panel[hidden]) { grid-template-columns:0 3.9fr 1fr; }
+    #lesson-workspace:has(#people-panel[hidden]):has(#chat-panel[hidden]) { grid-template-columns:0 1fr 0; }
+}
+#classroom #access-menu { width:min(375px,calc(100vw - 24px)); box-sizing:border-box; padding:12px!important; background:linear-gradient(145deg,#172a41,#0c1626); border:1px solid #3a516b; box-shadow:0 20px 48px #02091788!important; }
+#access-title { display:flex; align-items:center; gap:8px; color:#e6f1ff; }
+#access-title svg { color:#74e3cd; }
+#access-title button { margin-inline-start:auto; font-size:20px; border:none; background:#26394f; color:white; min-block-size:32px; padding:0 10px; border-radius:10px; }
+#access-menu #access-features,#access-menu details { border:1px solid #30455e; border-radius:14px; padding:10px; margin-top:10px; font-size:12px; color:#97b2ce; background:#101d30; }
+#access-menu .access-row { border:none; margin-top:5px; color:#e8efff; }
+#access-menu .access-row button { min-block-size:34px; font-size:11px; border-radius:9px; }
+#access-menu button[id$='-give'] { background:#103e3d; color:#94f5d6; border-color:#236760; }
+#access-menu button[id$='-cut'] { background:#352135; color:#ffb7ca; border-color:#693952; }
+#access-menu .access-actions { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; border:0; }
+#access-menu .access-actions :is(button,a) { justify-content:center; font-size:12px!important; padding:6px!important; min-height:40px!important; border-radius:11px!important; white-space:normal; background:#243950; color:#e0ebff; border:1px solid #405a76; }
+#access-menu #close { color:#ffb5bf; background:#492133; border-color:#843c52; }
+#classroom .room-top .icon-button[aria-expanded=true] { color:#92f5db; background:#124744; border-color:#449889; }
+@media(max-width:680px){
+    #classroom #access-menu { position:fixed; inset:64px 12px auto; margin:auto; }
+    #lesson-workspace #board-footer button,#lesson-workspace #board-footer input { min-height:38px; }
+    #lesson-workspace #board-footer [data-movie-view] { min-height:22px!important; }
+}
+#lesson-workspace #board-footer { justify-content:safe center; }

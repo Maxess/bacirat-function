@@ -20,7 +20,7 @@ test('staff choices target individual publishers; only board pixels go to the ar
         captureStream:()=>({getVideoTracks:()=>[track={stop(){}}]})}),
         querySelector:()=>host,querySelectorAll:()=>Object.values(buttons),addEventListener(){},removeEventListener(){}};
     const choices=[],people=new Map([['teacher',{SID:'T',Sources:64}],['student-1',{SID:'A',Sources:6}],['student-2',{SID:'B',Sources:6}]]);
-    const env={send:c=>choices.push(c),displayName:u=>u,document,tiles,canvas,staff:true,identity:'teacher',root:{dataset:{movies:'yes'}},bar:host,
+    const env={send:c=>choices.push(c),displayName:u=>u,document,tiles,canvas,staff:true,identity:'teacher',root:{dataset:{movies:'yes'}},bar:host,dock:host,trailLayer:null,
         el:()=>null,info(){},view:{Zoom:100,X:500,Y:500},deck:null,paper,book:'file-test',isDeck:()=>true,isText:()=>false,ready:true,writers:new Map(),rendered:false,
         setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},room:{people,media:{maintain:()=>()=>{}}}};
     vm.runInNewContext(code.slice(code.indexOf('let archiveStop,'),code.indexOf('const menu=el'))+
