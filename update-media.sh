@@ -16,14 +16,14 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
-rev=295c1f1cdb16a506e466adf0f955c5a54bd70d44
-sha=74b700491e1a8ce4018a1e77ddde848bdd142501df3914f100fc6fc86ff4f732
+rev=faad752d1238e7eb4e12ab2a9a73d30563175a08
+sha=042684b8c030cc089b4e56a684aab634e7b984beb0fb0826be4eaa6ca6a6ed26
 room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/295c1f1cdb16a506e466adf0f955c5a54bd70d44/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "c87e8252c3b065b7d58b53abae267b7266aabe73a1b72cdf552f58ae8ee371df  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/faad752d1238e7eb4e12ab2a9a73d30563175a08/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "ef78d171a9ccde7d20a057ffdeb1da9cd90b9a5efaec1ea7f2e53cfbd1d7f06e  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -52,7 +52,7 @@ if [[ ${1:-} == --monitor ]];then
     targets+=(server/livecore/scripts/render.py server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
   fi
   if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
-    sed -E 's/ui=class(2[0-6]|1[0-9]|[3-9])/ui=class27/' "$room/index.php" >"$work/monitor/index.php"
+    sed -E 's/ui=class(2[0-7]|1[0-9]|[3-9])/ui=class28/' "$room/index.php" >"$work/monitor/index.php"
     php -l "$work/monitor/index.php"
     targets+=("$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$room/index.php")
   fi
@@ -78,7 +78,7 @@ if [[ ${1:-} == --monitor ]];then
   exit 0
 fi
 [[ -f $portal/monitor.php ]] || fail 'Install the monitor first: bash /root/update-media.sh --monitor'
-files=("$portal/public/portal.css" "$room/recordings-view.php" "$portal/monitor.php" "$portal/dashboard.php" "$portal/public/index.php" "$portal/live-adapter.php" "$room/book-import.php" "$room/textbooks-view.php" "$room/index.php" "$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$portal/movie.php" server/livecore/scripts/{render,movie_queue,delivery}.py server/recorder/transport.py)
+files=("$portal/static-livepilot1/classroom.css" "$portal/static-livepilot1/classroom.css.gz" "$portal/public/portal.css" "$room/recordings-view.php" "$portal/monitor.php" "$portal/dashboard.php" "$portal/public/index.php" "$portal/live-adapter.php" "$room/book-import.php" "$room/textbooks-view.php" "$room/index.php" "$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$portal/movie.php" server/livecore/scripts/{render,movie_queue,delivery}.py server/recorder/transport.py)
 if [[ -f $state/movies ]];then
  systemctl is-active --quiet baci-movies.timer || fail 'Check existing movie timer'
  systemctl is-active --quiet baci-movies.service && fail 'Movie processing in progress'
@@ -106,7 +106,7 @@ monitor_files
 cp "$work/monitor/transport.py" "$work/overlay/server/recorder/transport.py"
 cp "$work/monitor/pion-room.js" "$work/overlay/$room/assets/"
 cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
-sed -Ei 's/ui=class(2[0-6]|1[0-9]|[3-9])/ui=class27/' "$work/overlay/$room/index.php"
+sed -Ei 's/ui=class(2[0-7]|1[0-9]|[3-9])/ui=class28/' "$work/overlay/$room/index.php"
 cp "$work/monitor/monitor.php" "$work/overlay/server/portal/monitor.php"
 cp "$work/monitor/dashboard.php" "$work/overlay/server/portal/dashboard.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
