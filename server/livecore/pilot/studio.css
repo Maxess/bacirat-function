@@ -127,3 +127,36 @@
     #lesson-workspace #board:not(.expanded) #board-scroll { max-height:90dvh; }
 }
 #classroom .ink-tip.laser-dot { display:none!important; }
+/* Light classroom, including the waiting room and floating controls. */
+:root { color-scheme:light; --page:#faf7ed; --surface:#fff; --panel:#fff; --well:#f3f2fa; --edge:#181720; --ink:#181720; --muted:#504e5c; --accent:#4033ae; --accent-well:#e0dcff; --danger:#a31932; --focus:#3420bc; --board:#fff; }
+#classroom[data-scheduled=yes] { --studio-edge:var(--edge); --studio-mint:#126751; }
+#classroom :is(.room-top,.waiting,.waiting-copy,.room-panel,.board-card,.screen-panel,.access-menu,.wake-menu,.camera-strip,.board-files),#classroom #access-menu,body dialog {
+ background:white!important; color:var(--ink)!important; border:2px solid var(--ink)!important; border-radius:2px!important; box-shadow:3px 3px var(--ink)!important;
+}
+#classroom .room-top,#classroom .room-panel-head,#classroom #lesson-workspace .board-toolbar,#classroom #board-footer { background:#ffdc50!important; color:var(--ink)!important; border-radius:0!important; }
+#classroom #people-panel .room-panel-head,#classroom #board-footer { background:#a4efcb!important; }
+#classroom #lesson-workspace .board-toolbar { background:#ded9ff!important; }
+#classroom :is(input,select,textarea,.access-row,.access-actions,.chat-log,.people,.message,.room-toast),#classroom #access-title,body dialog button { background:white!important; color:var(--ink)!important; border-color:var(--edge)!important; border-radius:2px!important; }
+#classroom :is(.access-name,.access-name svg,.room-title,#access-title svg),#classroom #board-footer>span { color:var(--ink)!important; }
+#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file) { background:white!important; color:var(--ink)!important; border:1.5px solid var(--ink)!important; border-radius:2px!important; box-shadow:1px 1px var(--ink)!important; }
+#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file):is([aria-pressed=true],[aria-expanded=true],[aria-checked=true],:hover:not(:disabled)) { background:#ffdc50!important; color:var(--ink)!important; }
+#classroom #board-scroll { background:#efede6; }
+#classroom #board-bed { background:white; }
+@media(max-width:1023px){
+ #lesson-workspace #board:not(.expanded) #board-scroll { aspect-ratio:1200/1067.8; }
+}
+@media(min-width:1024px){
+ .school-main.room-main { width:95vw; max-width:none; margin:2.5dvh auto 0; padding:0; }
+ #classroom[data-live=yes] { height:95dvh; display:flex; flex-direction:column; }
+ #classroom #live-panel:not([hidden]) { flex:1; min-height:0; display:flex; flex-direction:column; }
+ #classroom #lesson-workspace { flex:1; min-height:0; grid-template-rows:minmax(0,1fr); }
+ #lesson-workspace #board:not(.expanded) { display:flex; flex-direction:column; height:100%; min-height:0; }
+ #lesson-workspace #board:not(.expanded) .board-workspace { flex:1; min-height:0; }
+ #lesson-workspace #board:not(.expanded) #board-scroll { height:100%; max-height:none; aspect-ratio:auto; }
+ #lesson-workspace #board:not(.expanded) #board-footer { flex-wrap:wrap!important; justify-content:center; padding:4px; }
+ #classroom .camera-strip figure { inline-size:min(10dvh,90px); }
+ #classroom .screen-panel video:not(:fullscreen) { max-height:22dvh; }
+}
+#classroom #access-menu :is(#access-features,details,.access-actions a),#classroom .room-panel :is(li,small,.count-chip) { color:var(--ink)!important; background:var(--well)!important; border-radius:2px; }
+#classroom .room-panel li { background:white!important; }
+#classroom #access-menu #close, #classroom #board #close-file { background:#ffb0ac!important; color:#181720!important; }

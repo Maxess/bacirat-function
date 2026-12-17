@@ -89,6 +89,10 @@ module.exports=async function test(browser,origin,ticket,fixture){
             await a.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
             const shape=await a.evaluate(()=>{
                 const r=id=>document.getElementById(id).getBoundingClientRect();
+                const frame=r("classroom"),scroll=r("board-scroll");
+                if(innerWidth>=1024){
+                    if(Math.abs(frame.width-innerWidth*.95)>1||Math.abs(frame.height-innerHeight*.95)>1||document.documentElement.scrollHeight>innerHeight+1||document.documentElement.scrollWidth>innerWidth+1)throw Error("desktop frame overflow");
+                }else if(Math.abs(scroll.height-scroll.width*1067.8/1200)>1)throw Error("mobile board height");
                 const bar=document.querySelector('.board-toolbar');if(bar.scrollWidth>bar.clientWidth+1)throw Error('toolbar overflow');
                 return [r('board-ink').width/r('board-ink').height,r('people-panel').x,r('board').x,r('chat-panel').x,r('board-footer').top>=r('board-ink').bottom-1];
             });

@@ -127,3 +127,22 @@ main nav.portal-rail a:hover:before { background:var(--accent); }
 .school-main .class-grid a.class-link { display:grid; place-items:center; min-height:110px; padding:18px; text-align:center; color:var(--ink); border:1px solid #344b65; border-inline-start:4px solid #5acdb4; background:#15263a; border-radius:16px; }
 .school-main .class-grid a.class-link:is(:hover,:focus-visible) { background:#16403f; border-color:var(--accent); color:var(--accent); }
 @media(max-width:540px){.school-main .class-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.school-main .class-grid a.class-link{min-height:90px;padding:10px}}
+/* Paper, black keylines and offset print shadows. */
+:root { color-scheme:light; --page:#faf7ed; --surface:#fff; --panel:#fff; --well:#f3f2fa; --edge:#181720; --ink:#181720; --muted:#504e5c; --accent:#4033ae; --accent-well:#e0dcff; --danger:#a31932; --focus:#3420bc; }
+body { background:radial-gradient(#18172020 .8px,transparent 1px) 0 0/18px 18px,var(--page); color:var(--ink); }
+main :is(section,.card,details,.class-link,input,select,textarea,button,.rail-handle,nav a,summary,table,.roles span) { border-radius:2px!important; }
+main :is(section,.card,details,.class-grid a.class-link),main.panel .capacity { background:white!important; color:var(--ink)!important; border:2px solid var(--ink)!important; box-shadow:4px 4px var(--ink)!important; }
+main :is(h1,h2,h3,strong,summary,th,label),main .intro em { color:var(--ink); }
+main h1 { font-weight:900; line-height:1.55; }
+main :is(th,.roles input:checked+span,.rail-handle),main .class-grid a.class-link:hover { background:#ffdc50!important; color:var(--ink)!important; }
+main :is(input,textarea,select),main #limits div,main :is(td,pre,code) { background:white; color:var(--ink); border-color:var(--edge); }
+main button,main .actions a,main .grid section>a:last-child { background:#a4efcb!important; color:var(--ink)!important; border:2px solid var(--ink)!important; box-shadow:2px 2px var(--ink); }
+main button:not(:disabled):hover,main .actions a:hover { background:#ffdc50!important; }
+main button:active { translate:2px 2px; box-shadow:none; }
+main:is(.school-main,.panel) nav.portal-rail { background:#ffdc50; border-left:3px solid var(--ink); }
+main nav.portal-rail:before,main nav.portal-rail a { color:var(--ink); }
+main nav.portal-rail a:before { background:var(--ink); border-radius:0; }
+main nav.portal-rail a:is(:hover,:focus-visible) { background:white; color:var(--ink); border-color:var(--ink); box-shadow:3px 3px var(--ink); }
+.school-main .class-grid a.class-link:nth-child(3n+1) { background:#ded9ff!important; }
+.school-main .class-grid a.class-link:nth-child(3n+2) { background:#acf4d3!important; }
+.school-main .class-grid a.class-link:is(:hover,:focus-visible) { background:#ffdc50!important; translate:-2px -2px; }
