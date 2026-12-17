@@ -22,8 +22,8 @@ room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/128b2c0ace10715b0a7b097036c113b0e93cc120/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "e472fbf268d22d271c10fe3f627ad60c967be2f7fd17a8866857c0621398a6d6  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/df403481835034fe6be388976103145eea7df3cc/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "75cd6d8b9685311eb27fc51c5edcc777c09f6dba0af6f5a4dbbe64fdd8d60fd2  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
