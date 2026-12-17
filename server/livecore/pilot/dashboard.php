@@ -75,7 +75,7 @@ if ($actor['role']==='teacher' && !cl_assigned($actor,$slot['teacher'])) continu
 <label>فاصلهٔ پایان کلاس تا شروع خودکار ساخت فیلم برای همهٔ کلاس‌ها (دقیقه)
 <input name="recordingDelay" type="text" inputmode="numeric" maxlength="3" pattern="[0-9۰-۹٠-٩]{1,3}" required value="<?=cl_rec_delay($config)?>"></label>
 <small>۱ تا ۷۲۰ دقیقه؛ پیش‌فرض ۱۸۰. برای کلاس‌هایی که از این پس بسته می‌شوند. تا پایان تأخیر و خالی شدن کلاس‌های فعال، پردازش فیلم شروع نمی‌شود.</small>
-<label>حداکثر افراد هر اتاق<input name="capacity" type="number" required min="4" max="220" value="<?=(int)($config['max_participants']??4)?>"></label>
+<label>حداکثر افراد هر اتاق در موتور قبلی (سقف هر اتاق Pion مستقل و ۶۰ نفر است)<input name="capacity" type="number" required min="4" max="220" value="<?=(int)($config['max_participants']??4)?>"></label>
 <?php if (function_exists('pionNoticeBatch')): ?>
 <fieldset><legend>اعلان پایان کلاس از طریق ربات مدرسه</legend>
 <label class="remember"><input type="checkbox" name="notice_present" <?=!empty($config['notice_present'])?'checked':''?>> ارسال زمان ورود و مدت حضور دانش‌آموزان حاضر</label>

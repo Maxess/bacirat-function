@@ -110,7 +110,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     header('Location: /?monitor=1',true,303);exit;
 }
 // The endpoint is served behind the same active super-admin check as actions.
-function monitorHealth(ClassroomStore $s,array $config): array
+function monitorHealth(ClassroomStore $s): array
 {
     $read=static fn($file)=>(string)@file_get_contents($file);
     $root='/sys/fs/cgroup/system.slice/baci-live.service/';
@@ -127,7 +127,7 @@ function monitorHealth(ClassroomStore $s,array $config): array
     $max=trim($read($root.'memory.max'));
     $quota=preg_split('/\s+/',trim($read($root.'cpu.max')));
     $cpuLimit=is_numeric($quota[0])&&($quota[1]??0)>0?min($cores,$quota[0]/$quota[1]):$cores;
-    $seatLimit=max(1,min(60,(int)($config['max_participants']??60)));
+    $seatLimit=60; // livecore.MaxPeople; Pion does not read the legacy room setting.
     $bytes=is_numeric($memory)?(int)$memory:null;
     $memFree=$ram&&$free!==null?$free-.2*$ram:null;
     if(is_numeric($max)&&$bytes!==null&&$memFree!==null)$memFree=min($memFree,.8*$max-$bytes);
@@ -161,7 +161,7 @@ function monitorHealth(ClassroomStore $s,array $config): array
 }
 if(($_GET['pulse']??'')==='1'){
     header('Cache-Control: private, no-store');header('Content-Type: application/json');
-    echo json_encode(monitorHealth($s,$config),JSON_THROW_ON_ERROR);exit;
+    echo json_encode(monitorHealth($s),JSON_THROW_ON_ERROR);exit;
 }
 if(($_GET['pulse']??'')==='js'){
     header('Cache-Control: private, no-store');header('Content-Type: application/javascript'); ?>
@@ -191,11 +191,11 @@ if(($_GET['pulse']??'')==='js'){
         const latest=history.at(-1);
         const available=(k)=>Math.min(latest[k],mean(k));
         const limits=[];
-        function limit(label,n){
+        function limit(label,n,resource=true){
             const item=document.createElement('div'),number=document.createElement('bdi');
             item.textContent=label;
             if(Number.isFinite(n)){
-                n=Math.max(0,Math.floor(n+1e-9));limits.push({label,n});
+                n=Math.max(0,Math.floor(n+1e-9));if(resource)limits.push({label,n});
                 number.textContent=fmt(n,'نفر');
             }else number.textContent='نامشخص';
             item.append(number);list.append(item);
@@ -205,13 +205,13 @@ if(($_GET['pulse']??'')==='js'){
         const mbps=Number(speed.value);
         const known=mbps>0&&Number.isFinite(mbps)&&Number.isFinite(mean('traffic'));
         limit('خروجی شبکه',known?(mbps*.8-Math.max(latest.tx,mean('tx')))/Math.max(.45,mean('traffic')):NaN);
-        limit('جای خالی کلاس‌ها',d.rooms.reduce((a,r)=>a+Math.max(0,d.seatLimit-r.Online),0));
-        if(limits.length<(known?4:3)){note.textContent='دادهٔ کافی از پردازنده یا حافظهٔ سرور در دسترس نیست.';return;}
+        limit('جای خالی کلاس‌های باز (اطلاعاتی)',d.rooms.reduce((a,r)=>a+Math.max(0,d.seatLimit-r.Online),0),false);
+        if(limits.length<(known?3:2)){note.textContent='دادهٔ کافی از پردازنده یا حافظهٔ سرور در دسترس نیست.';return;}
         const lowest=limits.sort((a,b)=>a.n-b.n)[0];
         const drops=history.some(v=>v.udp>0);
         value.textContent=fmt(drops?0:lowest.n);
         note.textContent=(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
-            (known?'':' سقف شبکه محاسبه نشده است.')+' برآورد برای کلاس‌های باز با الگوی مصرف فعلی است.';
+            (known?'':' سقف شبکه محاسبه نشده است.')+' این برآورد برای کل سرور با الگوی مصرف فعلی است.';
     }
     async function poll(){
         try{
@@ -272,13 +272,13 @@ $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 <h2>وضعیت زندهٔ کلاس‌ها</h2><p id="pulse" role="status">در حال دریافت آمار…</p>
 <section class="capacity" aria-labelledby="estimate-title">
 <div><h2 id="estimate-title">تخمین ظرفیت</h2>
-<div class="big-count"><bdi id="extra">—</bdi> دانش‌آموز دیگر</div>
+<div class="big-count"><bdi id="extra">—</bdi> دانش‌آموز دیگر روی سرور</div>
 <p id="estimate-note">منتظر دریافت آمار زنده…</p></div>
 <div><div id="limits"></div>
 <label for="port-speed">سرعت تضمینی خروجی سرور (مگابیت‌ بر ثانیه)</label>
 <input type="number" min="0.1" step="any" id="port-speed" dir="ltr" placeholder="مثلاً 500">
 <small>فقط در همین مرورگر ذخیره می‌شود. بدون این عدد، تخمین شبکه لحاظ نمی‌شود.</small></div>
-<small>حداکثر ۱۲ نمونهٔ اخیر، با ۲۰٪ ذخیرهٔ منابع. این عدد مجوز ورود نیست و با تغییر تعداد دوربین‌ها یا اشتراک صفحه تغییر می‌کند.</small>
+<small>حداکثر ۱۲ نمونهٔ اخیر، با ۲۰٪ ذخیرهٔ منابع. جای خالی در تخمین منابع دخالت ندارد. سقف فعلی هر اتاق Pion با احتساب مدرس ۶۰ نفر است. این عدد مجوز ورود نیست و با تغییر تعداد دوربین‌ها یا اشتراک صفحه تغییر می‌کند.</small>
 </section>
 <div class="grid" id="health"></div>
 <small>هر ۵ ثانیه · تعداد میکروفون‌ها و تصویرها نشان‌دهندهٔ منابع متصل است، نه تعداد گویندگان. کیفیت از گزارش مرورگرها در ۳۰ ثانیهٔ اخیر است، نه معیار حضور. خط تیره یعنی داده در دسترس نیست. وضعیت ارسال نهایی پیام در پنل مدرسه است.</small>

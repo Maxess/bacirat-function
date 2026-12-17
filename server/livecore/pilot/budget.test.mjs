@@ -53,7 +53,7 @@ test('admin monitor uses counter deltas and does not interpret room names as mar
  assert.match(cards[1].children[1].textContent,/۵۰/);assert.match(cards[2].children[1].textContent,/۱ Mbps.*۲ Mbps/);
 });
 
-test('capacity waits for samples, applies 20% reserve, seats, network, UDP and stale guard',async()=>{
+test('capacity waits for samples, applies 20% reserve, ignores seats, network, UDP and stale guard',async()=>{
  const php=readFileSync(new URL('monitor.php',import.meta.url),'utf8');
  const script=php.slice(php.indexOf('(()=>{'),php.indexOf('<?php exit; }'));
  const node=()=>({style:{},append(){},replaceChildren(){}});
@@ -66,7 +66,7 @@ test('capacity waits for samples, applies 20% reserve, seats, network, UDP and s
  })})});
  await new Promise(setImmediate);await poll();await poll();
  const result=()=>ids.extra.textContent.trim();assert.equal(result(),'—');
- await poll();assert.equal(result(),'۲۰');assert.match(ids['estimate-note'].textContent,/محاسبه نشده/);
+ await poll();assert.equal(result(),'۸۰');assert.match(ids['estimate-note'].textContent,/محاسبه نشده/);
  const speed=ids['port-speed'];speed.value='15';speed.oninput();assert.equal(result(),'۴');
  speed.value='100';memFree=10*2**20;await poll();assert.equal(result(),'۲');
  idleStep=50;await poll();assert.equal(result(),'۰');
