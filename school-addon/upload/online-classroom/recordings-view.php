@@ -139,10 +139,18 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
         <?php endif; ?>
     </section>
     <?php if ($selected): ?>
-    <section class="card"><h2>وضعیت ضبط کلاس انتخاب‌شده</h2>
+    <section class="card"><h2 id="record-history">وضعیت ضبط کلاس انتخاب‌شده</h2>
         <?php
-        $jobs = array_filter(array_map(static fn($index) => $s->get('recording', $index['id']),
-            $s->rows(cl_rec_history($selected), 12, str_repeat('9', 13), true)));
+        $history=[];
+        foreach ($s->scan(cl_rec_history($selected)) as $entry) $history[]=$entry['id'];
+        $total=count($history);
+        $perPage=5;
+        $pageCount=max(1,(int)ceil($total/$perPage));
+        $moviePage=min($pageCount,max(1,(int)($_GET['moviePage']??1)));
+        $offset=($moviePage-1)*$perPage;
+        $pageUrl=static fn(int $n)=>cl_html(cl_href(['view'=>'recordings','class'=>$selected['id']]).'&moviePage='.$n.'#record-history');
+        $jobs=array_filter(array_map(static fn($id)=>$s->get('recording',$id),
+            array_reverse(array_slice($history,max(0,$total-$offset-$perPage),min($perPage,$total-$offset)))));
         $csrf = $configuration['csrf'];
         $now = time();
         $beat = $s->get('record-worker','heartbeat');
@@ -248,6 +256,20 @@ $labels = ['recording'=>'در حال آماده‌سازی یا ضبط','queued'
                 </div>
             </li>
         <?php endforeach; ?></ul><?php endif; ?>
+<?php if ($total): ?>
+<footer class="report-pages">
+<span>نمایش <?=$offset+1?> تا <?=min($offset+$perPage,$total)?> از <?=$total?> مورد</span>
+<?php if ($pageCount>1): ?><div role="navigation" aria-label="صفحه‌های گزارش ضبط">
+<?php if ($moviePage>1): ?><a rel="prev" href="<?=$pageUrl($moviePage-1)?>">قبلی</a><?php endif ?>
+<?php for($n=1;$n<=$pageCount;$n++):
+    if($n!==1 && $n!==$pageCount && abs($n-$moviePage)>1){
+        if(abs($n-$moviePage)===2) echo '<span>…</span>';
+        continue;
+    } ?>
+<a href="<?=$pageUrl($n)?>" <?=$n===$moviePage?'aria-current="page"':''?>><?=$n?></a>
+<?php endfor ?>
+<?php if ($moviePage<$pageCount): ?><a rel="next" href="<?=$pageUrl($moviePage+1)?>">بعدی</a><?php endif ?>
+</div><?php endif ?></footer><?php endif ?>
     </section>
     <?php endif; endif; ?>
 </main></body></html>

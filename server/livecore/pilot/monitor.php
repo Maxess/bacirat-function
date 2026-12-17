@@ -488,7 +488,7 @@ foreach(MONITOR_QUEUES as $bucket=>$label){
 }
 $timeLabel=static fn($v)=>$v?cl_day((int)$v)->format('Y/m/d H:i'):'—';
 ?>
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=534">
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>مانیتور کلاس‌ها</title><link rel="stylesheet" href="/portal.css?v=535">
 <main class="panel"><header><strong><b>ب</b> مانیتور</strong><input class="rail-switch" id="rail-switch" type="checkbox" aria-label="منوی پرتال"><label class="rail-handle" for="rail-switch">☰ منوی پرتال</label><nav class="portal-rail"><a href="/">پنل مدیر</a><a href="/?app=room&amp;view=classes">کلاس‌ها</a><a href="/?app=room&amp;view=reports">حضور و غیاب</a><a href="/?app=room&amp;view=textbooks">کتاب‌های درسی</a><a href="/?app=room&amp;view=recordings">گروه‌ها و ضبط</a><a href="/?monitor=1">تازه‌سازی</a></nav></header>
 <?php if(isset($_SESSION['monitorNotice'])): ?><p role="status"><?=cl_html($_SESSION['monitorNotice'])?></p><?php unset($_SESSION['monitorNotice']);endif ?>
 <h2>وضعیت زندهٔ کلاس‌ها</h2><p id="pulse" role="status">در حال دریافت آمار…</p>
@@ -543,13 +543,31 @@ default=>$r['state']??'در انتظار'}; ?>
 <?php foreach(['bucket'=>$bucket,'item'=>$key,'op'=>$op,'stamp'=>monitorStamp($bucket,$key,$r)] as $k=>$v): ?><input type="hidden" name="<?=$k?>" value="<?=cl_html($v)?>"><?php endforeach ?>
 <p><?=$op==='remove'?'این کار خودکار ادامه نمی‌یابد. حذف گزارش ثبت‌نشده می‌تواند مانع ثبت حضور و ساخت فیلم شود. فایل‌های دیسک پاک نمی‌شوند.':'عملیات روی همین جلسه اعمال می‌شود.'?></p>
 <button name="confirm" value="yes">تأیید: <?=cl_html($text)?></button></form></details><?php endforeach ?></section><?php endforeach ?></div><?php endforeach ?>
-<h2>آخرین نتایج فیلم</h2>
-<?php $destinations=[];foreach($s->scan('pion_bell') as $bell)if(isset($bell['movie']['target']))$destinations[$bell['epoch']]=$bell['movie']['target']; ?>
-<?php $receipts=$s->rows('pion_receipts',1000);uasort($receipts,static fn($a,$b)=>$b['at']<=>$a['at']);
-foreach($receipts as $epoch=>$result): $epoch=(string)$epoch;
+<h2 id="movie-results">آخرین نتایج فیلم</h2>
+<?php
+// Sort only timestamps; retain diagnostics and destination details for this page only.
+$receipts=[];
+foreach($s->scan('pion_receipts') as $epoch=>$row) $receipts[$epoch]=$row['at'];
+arsort($receipts,SORT_NUMERIC);
+$total=count($receipts);
+$perPage=5;
+$pageCount=max(1,(int)ceil($total/$perPage));
+$moviePage=min($pageCount,max(1,(int)($_GET['moviePage']??1)));
+$offset=($moviePage-1)*$perPage;
+$pageUrl=static fn(int $n)=>cl_html('/?monitor=1&moviePage='.$n.'#movie-results');
+if(!$total) echo '<p>هنوز نتیجه‌ای ثبت نشده است.</p>';
+$visibleReceipts=array_slice($receipts,$offset,$perPage,true);
+$destinations=[];
+if ($visibleReceipts) foreach($s->scan('pion_bell') as $bell) {
+    if(isset($bell['movie']['target'],$visibleReceipts[$bell['epoch']])) $destinations[$bell['epoch']]=$bell['movie']['target'];
+}
+foreach($visibleReceipts as $epoch=>$at):
+$epoch=(string)$epoch;
+$result=$s->get('pion_receipts',$epoch);
+if(!$result) continue;
 $labels=['accepted'=>'ارسال تأیید شد','uncertain'=>'رسید ارسال دریافت نشد','queued'=>'در صف ارسال مجدد','retry'=>'خطای موقت','rejected'=>'رد درخواست','size'=>'حجم نامعتبر','missing'=>'فایل فیلم پیدا نشد']; ?>
 <?php $dest=$destinations[$epoch]??[]; ?>
-<section><strong><?=cl_html(CL_REC_PROVIDERS[$dest['provider']??'']??'—')?> · <?=cl_html($dest['title']??'')?></strong>
+<section class="movie-result"><strong><?=cl_html(CL_REC_PROVIDERS[$dest['provider']??'']??'—')?> · <?=cl_html($dest['title']??'')?></strong>
 <bdi><?=cl_html($result['diagnostic']??'')?></bdi><p><?=$timeLabel($result['at'])?> · <?=cl_html($labels[$result['status']]??$result['status'])?> · <?=cl_html($epoch)?></p>
 <?php if(monitorActions('pion_receipts',$result)): ?>
 <details><summary>ارسال مجدد فیلم</summary><form method="post" action="/?monitor=1"><?=$token?>
@@ -558,4 +576,19 @@ $labels=['accepted'=>'ارسال تأیید شد','uncertain'=>'رسید ارس�
 <p>گروه را بررسی کنید. اگر پیام قبلاً رسیده باشد، ارسال دوباره آن را تکرار می‌کند.</p>
 <?php if(in_array($dest['provider']??'', ['telegram','bale','rubika'],true)): ?><label><input type="checkbox" name="document" value="yes"> ارسال MP4 به صورت فایل به جای ویدیو</label><?php endif ?>
 <button name="confirm" value="yes">بررسی کردم؛ دوباره به همان گروه بفرست</button></form></details>
-<?php endif ?></section><?php endforeach ?></main></html>
+<?php endif ?></section><?php endforeach ?>
+<?php if ($total): ?>
+<footer class="report-pages">
+<span>نمایش <?=$offset+1?> تا <?=min($offset+$perPage,$total)?> از <?=$total?> مورد</span>
+<?php if ($pageCount>1): ?><div role="navigation" aria-label="صفحه‌های گزارش ضبط">
+<?php if ($moviePage>1): ?><a rel="prev" href="<?=$pageUrl($moviePage-1)?>">قبلی</a><?php endif ?>
+<?php for($n=1;$n<=$pageCount;$n++):
+    if($n!==1 && $n!==$pageCount && abs($n-$moviePage)>1){
+        if(abs($n-$moviePage)===2) echo '<span>…</span>';
+        continue;
+    } ?>
+<a href="<?=$pageUrl($n)?>" <?=$n===$moviePage?'aria-current="page"':''?>><?=$n?></a>
+<?php endfor ?>
+<?php if ($moviePage<$pageCount): ?><a rel="next" href="<?=$pageUrl($moviePage+1)?>">بعدی</a><?php endif ?>
+</div><?php endif ?></footer><?php endif ?>
+</main></html>

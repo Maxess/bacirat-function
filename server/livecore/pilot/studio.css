@@ -127,20 +127,20 @@
     #lesson-workspace #board:not(.expanded) #board-scroll { max-height:90dvh; }
 }
 #classroom .ink-tip.laser-dot { display:none!important; }
-/* Enamel switches, brushed metal tools, recessed whiteboard. */
-:root { color-scheme:light; --page:#e6e2da; --surface:#fffdf8; --panel:#f7f5ef; --well:#f3f1ec; --edge:#abb4b5; --ink:#243b43; --muted:#52646a; --accent:#08635e; --accent-well:#d3ebe4; --danger:#9b3624; --focus:#006963; --board:#fff; --metal:repeating-linear-gradient(0deg,#fff2 0 1px,transparent 1px 3px),linear-gradient(#fdfdfb,#c8cfce); --key:inset 0 1px 1px white,0 2px 0 #899391,0 3px 4px #27383c30; }
-body:has(.room-main) { background:repeating-linear-gradient(90deg,#65432109 0 1px,transparent 1px 4px),linear-gradient(115deg,#f4f1eb,#dcd7cd); }
+/* Neumorphic room controls share the portal's lighting direction. */
+:root { color-scheme:light; --page:#e8eef5; --ink:#20344d; --muted:#4d6279; --accent:#075e68; --accent-well:#d1e8eb; --surface:var(--page); --panel:var(--page); --well:#e3eaf2; --edge:#c1cfdc; --focus:#006673; --danger:#9b2846; --board:white; --key:2px 2px 4px #afbed0,-2px -2px 4px white; --pressed:inset 3px 3px 6px #bfccdb,inset -3px -3px 6px white; }
+body:has(.room-main) { background:var(--page); }
 #classroom[data-scheduled=yes] { --studio-edge:var(--edge); --studio-mint:#126751; }
 #classroom :is(.room-top,.waiting,.waiting-copy,.room-panel,.board-card,.screen-panel,.access-menu,.wake-menu,.camera-strip,.board-files),#classroom #access-menu,body dialog {
- background:linear-gradient(125deg,#fffef9,#eeeae1)!important; color:var(--ink)!important; border:1px solid #a5a9a3!important; border-radius:15px!important; box-shadow:inset 0 2px white,0 2px 1px #93958c,0 6px 12px #47392526!important;
+ background:var(--page)!important; color:var(--ink)!important; border:1px solid #ffffff80!important; border-radius:15px!important; box-shadow:5px 6px 12px #b6c3d499,-5px -5px 12px white!important;
 }
-#classroom .room-top,#classroom .room-panel-head,#classroom #lesson-workspace .board-toolbar,#classroom #board-footer { background:var(--metal)!important; color:var(--ink)!important; text-shadow:0 1px white; }
+#classroom .room-top,#classroom .room-panel-head,#classroom #lesson-workspace .board-toolbar,#classroom #board-footer { background:var(--page)!important; color:var(--ink)!important; text-shadow:0 1px white; }
 #classroom #lesson-workspace .board-toolbar { border-radius:14px 14px 0 0; padding-bottom:7px!important; }
-#classroom :is(input,select,textarea,.chat-log,.people,.room-toast) { background:#fffef9!important; color:var(--ink)!important; border-color:var(--edge)!important; box-shadow:inset 0 2px 5px #35433f24; }
+#classroom :is(input,select,textarea,.chat-log,.people,.room-toast) { background:var(--page)!important; color:var(--ink)!important; border-color:var(--edge)!important; box-shadow:var(--pressed); }
 #classroom :is(.access-name,.access-name svg,.room-title,#access-title,#access-title svg,.access-row,.access-actions),#classroom #board-footer>span { color:var(--ink)!important; }
-#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file) { background:linear-gradient(#fff,#e4e8e6)!important; color:var(--ink)!important; border:1px solid #9aa6a6!important; border-radius:9px!important; box-shadow:var(--key)!important; }
-#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file):is([aria-pressed=true],[aria-expanded=true],[aria-checked=true],:active) { background:linear-gradient(#105a55,#30887f)!important; color:white!important; box-shadow:inset 0 3px 6px #10373290,0 1px white!important; }
-#classroom #board-scroll { background:linear-gradient(90deg,#d2d3cd,#e7e7e1,#d2d3cd); box-shadow:inset 0 3px 8px #243b4333; }
+#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file) { background:var(--page)!important; color:var(--ink)!important; border:1px solid transparent!important; border-radius:9px!important; box-shadow:var(--key)!important; }
+#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file):is([aria-pressed=true],[aria-expanded=true],[aria-checked=true],:active) { background:#096970!important; color:white!important; box-shadow:inset 0 3px 6px #10373290,0 1px white!important; }
+#classroom #board-scroll { background:var(--well); box-shadow:var(--pressed); }
 #classroom #board-bed { background:white; box-shadow:0 2px 8px #27383c35; }
 @media(max-width:1023px){
  #lesson-workspace #board:not(.expanded) #board-scroll { aspect-ratio:1200/1067.8; }
@@ -158,5 +158,5 @@ body:has(.room-main) { background:repeating-linear-gradient(90deg,#65432109 0 1p
  #classroom .screen-panel video:not(:fullscreen) { max-height:22dvh; }
 }
 #classroom #access-menu :is(#access-features,details,.access-actions a),#classroom .room-panel :is(li,small,.count-chip) { color:var(--ink)!important; background:var(--well)!important; border-radius:9px; }
-#classroom .room-panel li { background:white!important; }
+#classroom .room-panel li { background:transparent!important; }
 #classroom #access-menu #close, #classroom #board #close-file { background:#ffb0ac!important; color:#181720!important; }
