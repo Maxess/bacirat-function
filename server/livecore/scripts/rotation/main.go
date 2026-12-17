@@ -320,6 +320,9 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 		id = "archive"
 		right = 64
 		if timeline && !archive[0] {
+			if c != src {
+				id = "screen"
+			}
 			right = 4
 		}
 	}
@@ -376,7 +379,7 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 	} else if gal {
 		c.send(M{"type": "offer", "source": id, "username": id, "id": id, "label": "camera", "sdp": sdp})
 	} else {
-		c.send(M{"Composite": recording, "Op": op, "ID": id, "User": map[bool]string{true: "", false: id}[c == src], "SID": "s" + id, "Rights": right, "SDP": sdp})
+		c.send(M{"Composite": recording, "Op": op, "ID": id, "User": map[bool]string{true: "", false: src.id}[c == src], "SID": "s" + src.id, "Rights": right, "SDP": sdp})
 	}
 }
 func main() {
@@ -466,6 +469,11 @@ func main() {
 	if switches || recording {
 		pubs = 3
 	}
+	profile := os.Getenv("ACTIVITY_PROFILE") == "1"
+	phases := []string{"idle", "board", "one", "three", "camera", "screen", "full", "full", "screen", "camera", "three", "one", "board", "idle"}
+	if profile && (gal || !classroom || !timeline || !adaptive || recording || switches || churn || seconds != len(phases)*15) {
+		panic("activity profile requires CLASSROOM, TIMELINE, CLASS15, 210s without churn, switches or RECORD")
+	}
 	var rooms [][]*client
 	var users []*client
 	for r := 0; r < n; r++ {
@@ -554,6 +562,10 @@ func main() {
 						c.open(&client{id: id}, false)
 					}
 				}
+				if profile && c != room[7] {
+					// Screen is a separate publication, not room[7]'s camera.
+					c.open(room[7], true, false)
+				}
 				for j, s := range room[:pubs] {
 					if stable && j > 0 {
 						continue
@@ -572,12 +584,15 @@ func main() {
 	pair := 1
 	var changing atomic.Bool
 	var missed atomic.Int64
+	// Keep negotiation and warmup identical; vary only samples sent over
+	// already established transports during the measurement window.
+	activity := "full"
 	step := func(i int) {
 		for r, room := range rooms {
 			if classroom && measuring.Load() {
 				time.Sleep(time.Until(epoch.Add(time.Duration(i)*20*time.Millisecond + time.Duration(r)*20*time.Millisecond/time.Duration(len(rooms)))))
 			}
-			if timeline {
+			if timeline && activity == "full" {
 				must(room[7].tone.WriteSample(media.Sample{Data: a[i%len(a)], Duration: 20 * time.Millisecond}))
 				if measuring.Load() && (i == 100 || i == 200 || i == 300 || i == 400) {
 					kind := 2
@@ -587,17 +602,21 @@ func main() {
 					room[0].send(M{"Op": "record-view", "User": room[7].id, "SID": "s" + room[7].id, "Rights": kind, "Enabled": i%200 == 0})
 				}
 			}
-			if thumbnails && (i*8)%50 < 8 {
+			if (activity == "camera" || activity == "full") && thumbnails && (i*8)%50 < 8 {
 				must(room[0].low.WriteSample(media.Sample{Data: low[(i*8/50)%32], Duration: 125 * time.Millisecond}))
 			}
 			if i%5 == 0 {
 				sample := media.Sample{Data: v[i/5%len(v)], Duration: 100 * time.Millisecond}
-				must(room[0].up.WriteSample(sample))
-				if timeline {
+				if activity == "full" || activity == "camera" {
+					must(room[0].up.WriteSample(sample))
+				}
+				if timeline && activity == "full" {
 					must(room[0].archive.WriteSample(sample))
+				}
+				if timeline && (activity == "screen" || activity == "full") {
 					must(room[7].archive.WriteSample(sample))
 				}
-				if classroom {
+				if classroom && activity == "full" {
 					sample.Data = mixed[i/5%len(mixed)]
 					must(room[7].up.WriteSample(sample))
 				}
@@ -631,6 +650,13 @@ func main() {
 				count = 3
 				first = 1 + 3*(i/100%2)
 			}
+			switch activity {
+			case "one":
+				first, count = 1, 1
+			case "full", "three":
+			default:
+				count = 0
+			}
 			for j := first; j < first+count; j++ {
 				data := a[(i+j)%len(a)]
 				if markers {
@@ -645,6 +671,9 @@ func main() {
 		}
 	}
 	target := len(users) * pubs
+	if profile {
+		target += len(users) - len(rooms)
+	}
 	if os.Getenv("VOICE_BUNDLE") == "1" {
 		target -= 2*len(users) - 3*len(rooms)
 	}
@@ -672,6 +701,11 @@ func main() {
 	}
 	for i := 0; i < seconds*50; i++ {
 		time.Sleep(time.Until(epoch.Add(time.Duration(i) * 20 * time.Millisecond)))
+		if profile && i%750 == 0 {
+			activity = phases[i/750]
+			fmt.Println("activity", i/50, activity, audio.Load(), video.Load(), gaps.Load(), strokes.Load(), time.Since(epoch).Milliseconds())
+		}
+		events := activity == "board" || activity == "full"
 		if thumbnails && i%600 == 0 {
 			for _, c := range users {
 				c.send(M{"Op": "quality", "RTT": 30, "Loss": 0})
@@ -680,12 +714,12 @@ func main() {
 		if meter && i%50 == 0 {
 			fmt.Println("traffic", i/50, sentBytes.Load(), receivedBytes.Load(), time.Since(epoch).Milliseconds())
 		}
-		if classroom && !gal && i%250 == 0 && os.Getenv("PUPILS300") == "1" {
+		if events && classroom && !gal && i%250 == 0 && os.Getenv("PUPILS300") == "1" {
 			for _, room := range rooms {
 				room[8+i/250%(len(room)-8)].send(M{"Op": "post", "Text": "تمرین صفحهٔ کتاب"})
 			}
 		}
-		if classroom && !gal && i%5 == 0 {
+		if events && classroom && !gal && i%5 == 0 {
 			start := i - i%25
 			page := M{"Book": "official", "Number": 1 + start/125%120}
 			if i%125 == 0 {
@@ -744,6 +778,9 @@ func main() {
 	}
 	time.Sleep(time.Until(epoch.Add(time.Duration(seconds) * time.Second)))
 	measuring.Store(false)
+	if profile {
+		fmt.Println("activity", seconds, "done", audio.Load(), video.Load(), gaps.Load(), strokes.Load(), time.Since(epoch).Milliseconds())
+	}
 	if adaptive {
 		// Do not count more RTP; let the final WebSocket events drain.
 		fmt.Println("at-deadline", strokes.Load(), pages.Load(), chats.Load())
