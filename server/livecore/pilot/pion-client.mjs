@@ -110,6 +110,9 @@ export class ClassroomMedia {
                 live.pc.onconnectionstatechange=check;
                 check();
             } catch (e) {
+                if(member?.voiceBundle&&generation===want.generation&&this.socket.readyState===1){
+                    member.fallback();return;
+                }
                 if (e.message!=='media denied'||['screen','screenLow','screenAudio'].includes(source)) retry();
             }
         };
@@ -284,18 +287,23 @@ export class ClassroomMedia {
         this.links.set(ID,entry);
         const timeout = setTimeout(detach,15000);
         try {
-            for(const mediaKind of source==='av'?['audio','video']:[kind]){
+            const voice=[];
+            for(const mediaKind of member?.voiceBundle?['audio','audio','audio']:source==='av'?['audio','video']:[kind]){
                 const tr = pc.addTransceiver(track || mediaKind, {direction:track?'sendonly':'recvonly'});
                 const codecs = RTCRtpReceiver.getCapabilities(mediaKind).codecs.filter(c =>
                     c.mimeType.toLowerCase() === (mediaKind==='audio'?'audio/opus':'video/vp8'));
                 if (!codecs.length) throw Error('codec unavailable');
                 tr.setCodecPreferences(codecs);
+                if(member?.voiceBundle)voice.push(tr);
             }
             if (onTrack) pc.ontrack = e => {
                 if(e.track.kind==='audio'&&'jitterBufferTarget' in e.receiver){
                     try{e.receiver.jitterBufferTarget=this.weak?90:40;}catch{}
                 }
-                onTrack(e.track);
+                if(member?.voiceBundle){
+                    const slot=voice.indexOf(e.transceiver)+1;
+                    if(slot&&this.links.has(ID))onTrack(e.track,slot);
+                }else onTrack(e.track);
             };
             pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') detach(); };
             await pc.setLocalDescription(await pc.createOffer());
@@ -367,6 +375,7 @@ export class PionRoom {
                     this.recovery.tries=0;
                 }
                 this.stableAudio=packet.audioSlots>=2;
+                this.voiceBundle=packet.voiceBundle===true&&packet.audioSlots===3;
                 this.bundleAV=packet.bundleAV===true;
                 this.seq=s.Seq;
                 this.people=new Map(s.People.map(m=>[m.User,m]));
@@ -470,6 +479,29 @@ export class PionRoom {
             }
         }
         if(!slot)return false;
+        // One receiver transport, independent per-slot tracks. Route by transceiver,
+        // never by arrival order (the first active speaker may own any slot).
+        if(this.voiceBundle&&!this.lanes.size){
+            const lanes=[1,2,3].map(k=>{
+                const lane={stop:()=>{}};this.lanes.set(k,lane);return lane;
+            });
+            const fallback=()=>{
+                if(this.lanes.get(1)!==lanes[0])return;
+                this.voiceBundle=false;
+                lanes[0].stop();
+                this.lanes.clear();
+                for(const lane of lanes)if(lane.member){
+                    this.onTrack(lane.member,'mic',null);
+                    this.sync(lane.member.User);
+                }
+            };
+            lanes[0].stop=this.media.maintain('mic',null,{Slot:1,voiceBundle:true,fallback},(t,k)=>{
+                const lane=lanes[k-1];
+                if(!lane||this.lanes.get(k)!==lane)return;
+                lane.track=t;
+                if(lane.member)this.onTrack(lane.member,'mic',t);
+            });
+        }
         let lane=this.lanes.get(slot);
         if(!lane){
             lane={};this.lanes.set(slot,lane);

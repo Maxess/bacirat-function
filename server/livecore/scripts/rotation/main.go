@@ -323,6 +323,17 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 			right = 4
 		}
 	}
+	multi := slot != 0 && os.Getenv("VOICE_BUNDLE") == "1"
+	if multi {
+		id = "voice"
+		c.mu.Lock()
+		exists := c.pcs[id] != nil
+		c.mu.Unlock()
+		if exists {
+			return
+		}
+		slot = 1
+	}
 	p := c.peer(id)
 	op := "subscribe"
 	if c == src {
@@ -348,6 +359,12 @@ func (c *client) open(src *client, v bool, archive ...bool) {
 			}
 		}()
 	} else {
+		if multi {
+			for i := 1; i < 3; i++ {
+				_, e := p.AddTransceiverFromKind(kind, w.RTPTransceiverInit{Direction: w.RTPTransceiverDirectionRecvonly})
+				must(e)
+			}
+		}
 		_, e := p.AddTransceiverFromKind(kind, w.RTPTransceiverInit{Direction: w.RTPTransceiverDirectionRecvonly})
 		must(e)
 	}
@@ -627,10 +644,14 @@ func main() {
 			}
 		}
 	}
+	target := len(users) * pubs
+	if os.Getenv("VOICE_BUNDLE") == "1" {
+		target -= 2*len(users) - 3*len(rooms)
+	}
 	for i := 0; i < 1500; i++ {
 		step(i)
 		time.Sleep(20 * time.Millisecond)
-		if i >= 399 && con.Load() >= int64(len(users)*pubs) {
+		if i >= 399 && con.Load() >= int64(target) {
 			break
 		}
 		if i%250 == 0 {

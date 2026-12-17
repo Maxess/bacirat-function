@@ -289,6 +289,12 @@ func (st *state) flushMedia() {
 			slot := 0
 			for _, l := range p.links {
 				if l.listen != nil {
+					for _, v := range l.extra {
+						src := v.listen.owner.Load()
+						if l.connected && src != nil && src.connected && src.peer != p {
+							online = true
+						}
+					}
 					src := l.listen.owner.Load()
 					if l.connected && src != nil && src.connected && src.peer != p {
 						online = true

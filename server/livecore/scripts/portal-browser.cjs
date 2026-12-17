@@ -194,6 +194,12 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>!document.querySelector('#microphone').disabled);
         await a.evaluate(()=>document.querySelector('#microphone').click());
         await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
+        if(process.env.SCREEN_SYNC){
+            await b.waitForFunction(()=>testPCs.filter(pc=>pc.connectionState==='connected'&&
+                pc.getReceivers().filter(r=>r.track.kind==='audio').length===3&&
+                pc.getReceivers().some(r=>r.track===document.querySelector('#audio-tracks audio').srcObject.getAudioTracks()[0])).length===1,{timeout:8000});
+            console.log('PASS active microphone on one three-track Opus transport');
+        }
         if(process.env.MOVIE_TEST){
             assert.equal(await a.$eval('[data-movie-view=board]',n=>{n.click();return n.getAttribute('aria-pressed')}),'true');
             a.once('dialog',d=>d.accept());

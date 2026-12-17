@@ -125,3 +125,29 @@ test('congested publisher caps both low encoders without altering Opus or archiv
  }
  media.close();
 });
+
+test('bundled Opus maps out-of-order receivers to slots and ignores stale callbacks',()=>{
+ const calls=[],seen=[];let stops=0;
+ const room=new PionRoom('me',(m,k,t)=>seen.push([m.User,t?.id]));
+ room.stableAudio=room.voiceBundle=true;
+ room.media={maintain(name,track,m,cb){assert.equal(m.voiceBundle,true);calls.push(cb);return ()=>stops++}};
+ for(const slot of [3,1,2]){
+    const User='u'+slot;room.people.set(User,{User,SID:User,Sources:1,MicSlot:slot});room.sync(User);
+ }
+ assert.equal(calls.length,1);
+ for(const slot of [2,3,1])calls[0]({id:slot},slot);
+ assert.deepEqual(seen,[['u2',2],['u3',3],['u1',1]]);
+ room.clearReceivers();assert.equal(stops,1);
+ const n=seen.length;calls[0]({id:9},2);assert.equal(seen.length,n);
+});
+
+test('unsupported bundled offer restores independent receivers',()=>{
+ const calls=[];const room=new PionRoom('me',()=>{});
+ room.stableAudio=room.voiceBundle=true;
+ room.media={maintain(name,track,m){calls.push(m);return ()=>{}}};
+ for(const slot of [3,2]){
+    const User='u'+slot;room.people.set(User,{User,SID:User,Sources:1,MicSlot:slot});room.sync(User);
+ }
+ calls[0].fallback();calls[0].fallback();
+ assert.equal(room.voiceBundle,false);assert.deepEqual(calls.map(m=>m.Slot),[1,2,3]);room.clearReceivers();
+});

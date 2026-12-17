@@ -25,6 +25,12 @@ func (a *audioLane) update(st *state) {
 	var out []*link
 	for _, s := range st.people {
 		for _, l := range s.links {
+			for _, v := range l.extra {
+				if v.listen == a && !v.stopped.Load() {
+					out = append(out, v)
+					st.markMedia(s)
+				}
+			}
 			if l.listen == a && !l.stopped.Load() {
 				out = append(out, l)
 				st.markMedia(s)

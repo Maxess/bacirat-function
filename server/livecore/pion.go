@@ -15,6 +15,7 @@ import (
 // Links belong to the room actor. Packet readers use only the atomic gate;
 // neither ICE nor RTP blocks the classroom command loop.
 type link struct {
+	extra           []*link // additional Opus tracks sharing this transport
 	mediaClock      mediaClock
 	recorder        trackRecorder
 	generation      uint64
@@ -55,6 +56,9 @@ func (l *link) required() Rights {
 }
 func (l *link) stop() {
 	if l.stopped.CompareAndSwap(false, true) {
+		for _, v := range l.extra {
+			v.stopped.Store(true)
+		}
 		l.recording(nil)
 		go l.pc.Close()
 	}
@@ -66,6 +70,9 @@ func (st *state) detach(l *link) {
 	}
 	if l.listen != nil {
 		l.listen.update(st)
+		for _, v := range l.extra {
+			v.listen.update(st)
+		}
 	}
 	for _, p := range st.people {
 		for id, v := range p.links {
@@ -103,7 +110,11 @@ func (s *Session) offer(c command) (string, error) {
 	if c.Rights == Mic|Camera && !bundle {
 		return "", ErrInvalid
 	}
+	multi := c.Slot == 1 && strings.Count(c.SDP, "\nm=audio ") == voiceSlots
 	lines := 1
+	if multi {
+		lines = voiceSlots
+	}
 	if bundle {
 		lines = 2
 		if !strings.Contains(c.SDP, "\nm=video ") {
@@ -185,9 +196,18 @@ func (s *Session) offer(c command) (string, error) {
 			}
 		} else if c.Slot != 0 {
 			l.listen = &st.lanes[c.Slot-1]
+			if multi {
+				for i := 1; i < voiceSlots; i++ {
+					t, e := webrtc.NewTrackLocalStaticRTP(codec, c.ID+"-"+strconv.Itoa(i+1), "class")
+					if e != nil {
+						return e
+					}
+					l.extra = append(l.extra, &link{track: t, peer: s, listen: &st.lanes[i], source: Mic})
+				}
+			}
 			l.peer = s
 			for _, v := range s.links {
-				if v.listen == l.listen {
+				if v.listen == l.listen || len(v.extra) > 0 || multi && v.listen != nil {
 					return ErrDenied
 				}
 			}
@@ -216,6 +236,9 @@ func (s *Session) offer(c command) (string, error) {
 			s.links = map[string]*link{}
 		}
 		s.links[c.ID] = l
+		for _, v := range l.extra {
+			v.listen.update(st)
+		}
 		if l.listen != nil {
 			l.listen.update(st)
 		}
@@ -284,6 +307,13 @@ func (s *Session) offer(c command) (string, error) {
 			return "", e
 		}
 		go handleFeedback(sender, l.upstream)
+		for _, v := range l.extra {
+			tx, e := pc.AddTrack(v.track)
+			if e != nil {
+				return "", e
+			}
+			go handleFeedback(tx, nil)
+		}
 		if bundle {
 			l.videoSender, e = pc.AddTrack(l.camera.track)
 			if e != nil {

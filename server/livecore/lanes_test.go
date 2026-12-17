@@ -58,3 +58,34 @@ func TestReorderDeadline(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBundleListenersAndPresence(t *testing.T) {
+	p := &Session{links: map[string]*link{}, member: Member{User: "listener"}, events: make(chan Event, 8)}
+	st := &state{people: map[string]*Session{"listener": p}}
+	l := &link{peer: p, listen: &st.lanes[0], connected: true}
+	p.links["voice"] = l
+	for i := 1; i < voiceSlots; i++ {
+		l.extra = append(l.extra, &link{peer: p, listen: &st.lanes[i]})
+	}
+	for i := range st.lanes {
+		st.lanes[i].update(st)
+		if len(*st.lanes[i].listeners.Load()) != 1 {
+			t.Fatal(i)
+		}
+	}
+	st.lanes[2].owner.Store(&link{connected: true, peer: p})
+	st.flushMedia()
+	if p.online {
+		t.Fatal("self counted as a remote speaker")
+	}
+	for _, v := range l.extra {
+		v.stopped.Store(true)
+	}
+	l.stopped.Store(true)
+	st.detach(l)
+	for i := range st.lanes {
+		if len(*st.lanes[i].listeners.Load()) != 0 {
+			t.Fatal("stale listener", i)
+		}
+	}
+}

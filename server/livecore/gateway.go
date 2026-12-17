@@ -317,6 +317,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		welcome["linkHealth"] = true
 		welcome["screenLayers"] = hello.ScreenLayers
 		welcome["audioSlots"] = voiceSlots
+		welcome["voiceBundle"] = true
 		s.network = g.network
 		if s.capture == nil {
 			s.capture = g.Capture
