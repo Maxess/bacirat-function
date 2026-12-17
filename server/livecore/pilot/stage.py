@@ -80,12 +80,12 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
     }
     if ($action === 'book-import')""")
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
-    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class29') ?>"></script>
+    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class30') ?>"></script>
     <?php elseif ($roomPage): ?>''')
 patch(room/'room-view.php','<section data-pilot=', '''<section data-movies="<?= !empty($pionLab['movies']) ? 'yes' : 'no' ?>" data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 css=room/'assets/classroom.css'
 changes[css]=css.read_text()+'\n'+(src/'studio.css').read_text()
-patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class29'")
+patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class30'")
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
 patch(room/'reports.php', '        <section class="card report-summary">', '''        <section class="card report-summary">
             <?php if (isset($r['pion_epoch'])): ?>

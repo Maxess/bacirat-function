@@ -46,8 +46,8 @@
 #classroom[data-scheduled=yes] #movie-timeline { accent-color:var(--studio-mint); background:#14243a; }
 /* Teaching tools above the stage, navigation and media below. */
 #lesson-workspace { min-width:0; }
-#lesson-workspace #board-stage { aspect-ratio:3/2; }
-#lesson-workspace #board:not(.expanded) #board-scroll { width:100%; height:auto; aspect-ratio:3/2; }
+#lesson-workspace #board-stage { aspect-ratio:15/13; }
+#lesson-workspace #board:not(.expanded) #board-scroll { width:100%; height:auto; aspect-ratio:15/13; }
 #lesson-workspace #board { align-self:start; width:100%; box-sizing:border-box; }
 #lesson-workspace .board-toolbar,#lesson-workspace #board-footer {
     display:flex; align-items:center; gap:5px; flex-wrap:nowrap!important; overflow-x:auto; scrollbar-width:thin;
@@ -100,3 +100,19 @@
     #lesson-workspace #board-footer [data-movie-view] { min-height:22px!important; }
 }
 #lesson-workspace #board-footer { justify-content:safe center; }
+/* Keep every teaching tool visible; narrow devices wrap instead of scrolling. */
+#classroom #lesson-workspace #board .board-toolbar { flex-wrap:wrap!important; overflow:visible; padding:4px!important; gap:3px!important; justify-content:center; }
+#classroom #lesson-workspace #board .pen-tools { flex-wrap:wrap!important; max-width:100%; gap:3px!important; justify-content:center; padding:0 3px; }
+#classroom #lesson-workspace .board-toolbar button:not([data-ink]) { padding:3px 5px!important; min-height:31px!important; min-block-size:31px; min-inline-size:31px; border-radius:8px!important; }
+#lesson-workspace .board-toolbar button:not(#board-colors)>span { display:none; }
+#lesson-workspace .board-toolbar button svg { width:17px; height:17px; }
+#lesson-workspace .board-toolbar #board-expand { margin:0; }
+#classroom #pen-width { width:clamp(60px,6vw,85px); }
+#classroom .laser-name { background:#8c1833!important; border:1px solid #ff829b; }
+#classroom #access-menu .access-row { grid-template-columns:1fr auto; }
+#access-menu .access-row [role=switch] { display:inline-flex;align-items:center;gap:8px;background:#24354b;color:#e0e9f6;border-color:#475974; }
+#access-menu .access-row [role=switch]::after { content:'';direction:ltr;width:32px;height:18px;border-radius:14px;background:radial-gradient(circle at 9px 9px,#fff 6px,transparent 7px) #52657a; }
+#access-menu .access-row [role=switch][aria-checked=true] { background:#10433f;color:#afffe5;border-color:#379a88; }
+#access-menu .access-row [role=switch][aria-checked=true]::after { background:radial-gradient(circle at 23px 9px,#fff 6px,transparent 7px) #17b18d; }
+#access-menu .access-row [role=switch][data-partial=true]::after { background:radial-gradient(circle at center,#fff 6px,transparent 7px) #ad7831; }
+#classroom #leave,#classroom #access-menu .access-actions #leave { background:#fd993d!important; color:#321907!important; border-color:#ffbf78!important; }

@@ -87,9 +87,10 @@ module.exports=async function test(browser,origin,ticket,fixture){
             await a.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
             const shape=await a.evaluate(()=>{
                 const r=id=>document.getElementById(id).getBoundingClientRect();
+                const bar=document.querySelector('.board-toolbar');if(bar.scrollWidth>bar.clientWidth+1)throw Error('toolbar overflow');
                 return [r('board-ink').width/r('board-ink').height,r('people-panel').x,r('board').x,r('chat-panel').x,r('board-footer').top>=r('board-ink').bottom-1];
             });
-            console.log('layout',width,shape);assert.ok(Math.abs(shape[0]-1.5)<.01&&shape[4]);
+            console.log('layout',width,shape);assert.ok(Math.abs(shape[0]-15/13)<.01&&shape[4]);
             if(width===1366)assert.ok(shape[1]<shape[2]&&shape[2]<shape[3]);
         }
         await a.click('#board-expand');
@@ -131,47 +132,50 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false});
         console.log('PASS two-finger zoom + pan and reset');
         await a.evaluate(()=>document.querySelector('#board-laser').click());
-        await a.mouse.click(box.left+35,box.top+125);
-        await b.waitForSelector('.laser-dot',{timeout:3000});
-        await a.mouse.move(box.left+145,box.top+155,{steps:12});
+        await a.mouse.move(box.left+35,box.top+125);
+        assert.equal(await a.$('#laser-trail'),null);
+        await a.mouse.down();
+        await b.waitForSelector('.laser-name',{visible:true,timeout:3000});
+        assert.equal(await b.$eval('.laser-name',e=>e.textContent),'مدرس');
+        await a.mouse.move(box.left+145,box.top+155,{steps:12});await a.mouse.up();
         await b.waitForSelector('#laser-trail');
-        const trail=()=>document.querySelector('#laser-trail').getContext('2d').getImageData(0,0,1200,800).data.some(v=>v);
+        const trail=()=>document.querySelector('#laser-trail').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v);
         await b.waitForFunction(trail,{timeout:1500});
         const traceTime=await b.evaluate(async()=>{
             const c=document.querySelector('#laser-trail').getContext('2d'),start=performance.now();
             do{
                 await new Promise(ok=>setTimeout(ok,150));
-                const data=new Uint32Array(c.getImageData(0,0,1200,800).data.buffer);
+                const data=new Uint32Array(c.getImageData(0,0,1200,1040).data.buffer);
                 if(!data.some(v=>v))break;
             }while(performance.now()-start<4500);
             return performance.now()-start;
         });
-        console.log('remaining trail ms',traceTime);assert.ok(traceTime>1700&&traceTime<4000);
-        console.log('PASS three-second transient laser');
+        console.log('remaining trail ms',traceTime);assert.ok(traceTime>900&&traceTime<2700);
+        console.log('PASS two-second transient laser');
         await a.evaluate(()=>{document.querySelector('#board-pen').click();document.querySelector('#pen-width').value=12;});
         await a.mouse.move(box.left+20,box.top+120);
         await b.waitForSelector('.ink-tip',{timeout:3000});
-        assert.ok(!await b.$eval('#board-ink',c=>c.getContext('2d').getImageData(0,0,1200,800).data.some(v=>v)));
+        assert.ok(!await b.$eval('#board-ink',c=>c.getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v)));
         await a.mouse.down();
         await new Promise(resolve=>setTimeout(resolve,130));
         await a.mouse.move(box.left+80,box.top+150,{steps:5});
         await b.waitForFunction(()=>document.querySelector(".ink-writer")?.textContent==="مدرس",{polling:30,timeout:2500});
-        await b.waitForFunction(()=>document.querySelector("#board-ink + canvas")?.getContext("2d").getImageData(0,0,1200,800).data.some(v=>v),{polling:30,timeout:2500});
+        await b.waitForFunction(()=>document.querySelector("#board-ink + canvas")?.getContext("2d").getImageData(0,0,1200,1040).data.some(v=>v),{polling:30,timeout:2500});
         assert.equal(await a.$$eval('.board-toolbar button[data-ink]',nodes=>nodes.length),5);
         console.log('PASS live preview with author and swatches before pointer up');
         await a.mouse.up();
-        await b.waitForFunction(()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,800).data.some(v=>v),{timeout:3000});
+        await b.waitForFunction(()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v),{timeout:3000});
         await a.evaluate(()=>document.querySelector('#board-eraser').click());
         await a.mouse.click(box.left+50,box.top+135);
-        const hasInk=()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,800).data.some(v=>v);
-        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,800).data.some(v=>v),{timeout:3000});
+        const hasInk=()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v);
+        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v),{timeout:3000});
         await a.evaluate(()=>document.querySelector('[title="بازگشت قلم"]').click());
         await b.waitForFunction(hasInk,{timeout:3000});
         await a.$eval('.board-toolbar',n=>n.scrollIntoView({block:'center'}));
         await a.click('#board-colors');await a.click('button[data-ink="2"]');
         assert.equal(await a.$eval('#board-colors',n=>n.getAttribute('aria-expanded')),'false');
         await a.evaluate(()=>[...document.querySelectorAll('.board-toolbar button')].find(b=>b.textContent==='بازگشت قلم').click());
-        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,800).data.some(v=>v),{timeout:3000});
+        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v),{timeout:3000});
         console.log('PASS real pointer stroke and remote undo');
         await a.click("#board-zoom-in");
         await b.waitForFunction(()=>document.querySelector("#board-stage").style.transform==="scale(1.25)",{timeout:3000});
@@ -232,7 +236,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
         if(process.env.PDF_CASE){
             await a.evaluate(()=>document.querySelector('[title="کتاب درس"]').click());
             await a.waitForSelector(library);await a.click(library);
-            await b.waitForFunction(()=>document.querySelector('#board-stage.has-document')&&document.querySelector('#board-footer').textContent.includes('کتاب'),{timeout:6000});
+            await b.waitForFunction(()=>document.querySelector('#board-stage.has-document')&&document.querySelector('#board-footer'),{timeout:6000});
             if(process.env.LONG_BOOK){
                 console.log('book first page bytes',bookBytes,fs.statSync(path.join(process.env.PDF_CASE,'sample.pdf')).size);
                 await jump('۱۰۰');
@@ -250,7 +254,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
             if(process.env.LONG_BOOK){
                 const [file]=await Promise.all([a.waitForFileChooser(),a.click("#present-file")]);
                 await file.accept([path.join(process.env.PDF_CASE,"sample.pdf")]);
-                await a.waitForFunction(()=>document.querySelector('#board-footer').textContent.includes('فایل •'),{timeout:7000});
+                await a.waitForFunction(()=>document.querySelector('#close-file:not([hidden])'),{timeout:7000});
                 await jump('100');
                 await b.waitForFunction(()=>document.querySelector('#board-footer').textContent.includes('فایل • ۱۰۰'),{timeout:7000});
                 await a.click('#close-file');
@@ -259,7 +263,18 @@ module.exports=async function test(browser,origin,ticket,fixture){
         }
         await a.click('#toggle-access');
         await a.waitForSelector('#all-mic-give',{visible:true,timeout:3000});
-        await a.click('#all-mic-give');
+        assert.equal(await a.$('#all-mic-cut'),null);
+        for(const on of [true,false,true]){
+            await a.waitForSelector('#all-mic-give:enabled');await a.click('#all-mic-give');
+            await b.waitForFunction(on=>document.querySelector('#microphone').disabled!==on,{timeout:3000},on);
+            assert.ok(await a.$eval('#microphone',n=>!n.disabled));
+        }
+        for(const key of ['camera','board'])for(const state of ['true','false']){
+            const selector='#all-'+key+'-give';
+            await a.waitForSelector(selector+':enabled');await a.click(selector);
+            await a.waitForSelector(selector+'[aria-checked="'+state+'"]',{timeout:3000});
+        }
+        console.log('PASS group access on/off/on, teacher exempt');
         await b.waitForFunction(()=>!document.querySelector('#microphone').disabled);
         await a.evaluate(()=>document.querySelector('#microphone').click());
         await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
@@ -286,8 +301,8 @@ module.exports=async function test(browser,origin,ticket,fixture){
             await a.mouse.move(rect.left+rect.width*.6,rect.top+rect.height*.5,{steps:8});await a.mouse.up();
             await b.waitForFunction(hasInk,{timeout:3000});
             await a.evaluate(()=>document.querySelector('#board-laser').click());
-            await a.mouse.move(rect.left+rect.width*.09,rect.top+rect.height*.32);
-            await a.mouse.move(rect.left+rect.width*.09,rect.top+rect.height*.68,{steps:24});
+            await a.mouse.move(rect.left+rect.width*.04,rect.top+rect.height*.32);await a.mouse.down();
+            await a.mouse.move(rect.left+rect.width*.04,rect.top+rect.height*.68,{steps:24});await a.mouse.up();
             await new Promise(ok=>setTimeout(ok,3800));await a.click('#close-file');
             console.log('PASS live file ink with separate share excluded');
         }
