@@ -62,11 +62,12 @@ test('capacity waits for samples, applies 20% reserve, ignores seats, network, U
  let recording=false,poll,i=0,udp=0,connected=true,memFree=1024**3,idle=0,idleStep=300;
  vm.runInNewContext(script,{document,setTimeout:f=>poll=f,AbortSignal,fetch:async()=>({ok:true,json:async()=>({
     at:++i*5,cpu:i*500000,total:i*500,idle:idle+=idleStep,cpuLimit:1,cores:1,memory:100*2**20,
-    memFree,rx:0,tx:i*6250000,udp,connected,seatLimit:40,rooms:[{Online:20,recording}]
+    memFree,rx:0,tx:i*6250000,udp,connected,seatLimit:40,rooms:[{Online:20,recording,Connections:7+i%2}]
  })})});
  await new Promise(setImmediate);await poll();await poll();
  const result=()=>ids.extra.textContent.trim();assert.equal(result(),'—');
  await poll();assert.equal(result(),'۸۰');assert.match(ids['estimate-note'].textContent,/محاسبه نشده/);
+ for(let n=0;n<24;n++){await poll();assert.equal(result(),"۸۰","transport churn must not reset capacity");}
  const speed=ids['port-speed'];speed.value='15';speed.oninput();assert.equal(result(),'۴');
  speed.value='100';memFree=10*2**20;await poll();assert.equal(result(),'۲');
  idleStep=50;await poll();assert.equal(result(),'۰');

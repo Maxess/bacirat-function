@@ -171,7 +171,7 @@ if(($_GET['pulse']??'')==='js'){
     let last;
     const fmt=(n,u='')=>Number.isFinite(n)?n.toLocaleString('fa-IR',{maximumFractionDigits:1})+' '+u:'—';
     const history=[],trend=[];
-    const shape=d=>JSON.stringify(d.rooms.map(r=>JSON.stringify([r.name,r.Online,r.Mics,r.Cameras,r.Screens,r.recording,r.Connections])).sort());
+    const shape=d=>JSON.stringify(d.rooms.map(r=>JSON.stringify([r.name,r.Online,r.Mics,r.Cameras,r.Screens,r.recording])).sort());
     const percent=x=>fmt(Number.isFinite(x)?x/10:NaN,'%');
     const speed=document.getElementById('port-speed');
     const storageKey='baci.capacity.mbps';
@@ -189,7 +189,7 @@ if(($_GET['pulse']??'')==='js'){
         if(!d.connected||d.rooms.some(r=>!Number.isInteger(r.Online))){note.textContent='آمار زندهٔ کلاس‌ها کامل نیست.';return;}
         const users=d.rooms.reduce((sum,r)=>sum+r.Online,0);
         if(!users){note.textContent='برای محاسبهٔ میانگین، منتظر اتصال کاربران هستیم.';return;}
-        if(history.length<3){note.textContent='در حال نمونه‌گیری از مصرف کاربران؛ حدود ۱۵ ثانیه صبر کنید.';return;}
+        if(history.length<3){note.textContent='در حال نمونه‌گیری از مصرف کاربران؛ نمونهٔ '+fmt(history.length)+' از ۳ ثبت شده است.';return;}
         const mean=k=>history.reduce((a,v)=>a+v[k],0)/history.length;
         const latest=history.at(-1);
         const available=(k)=>Math.min(latest[k],mean(k));
