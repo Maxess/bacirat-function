@@ -127,28 +127,29 @@
     #lesson-workspace #board:not(.expanded) #board-scroll { max-height:90dvh; }
 }
 #classroom .ink-tip.laser-dot { display:none!important; }
-/* Graphite enamel, brushed metal and inset controls. */
+/* Pearl enamel and satin aluminium, with shallow tactile edges. */
 :root {
- color-scheme:dark; --page:#10161e; --surface:#202a35; --panel:#25313e; --well:#101821;
- --ink:#f1f4f7; --muted:#b5c3cf; --edge:#435262; --accent:#77e2cc; --accent-well:#153e40; --focus:#ffcd85; --danger:#ffabb4;
- --metal:repeating-linear-gradient(0deg,#ffffff05 0 1px,transparent 1px 3px),linear-gradient(#394756,#222d39);
- --enamel:linear-gradient(175deg,#2a3644,#1c2530 70%);
- --lift:inset 0 1px #ffffff24,0 2px 0 #080e15,0 9px 18px #0005;
- --soft:inset 0 1px #ffffff36,inset 0 -2px #0003,0 2px 0 #070d13,0 4px 6px #0005;
- --inset:inset 0 3px 7px #0008,0 1px #ffffff1f;
+ color-scheme:light; font-size:15px; font-synthesis:none;
+ --page:#f4f5f7; --surface:#fff; --panel:#fcfcfd; --well:#edf0f4;
+ --ink:#222833; --muted:#576271; --edge:#d8dde4; --accent:#086964; --accent-well:#e0f2ee; --focus:#16716e; --danger:#ab3145;
+ --metal:linear-gradient(178deg,#fff,#f4f5f7 55%,#e9ecf0);
+ --enamel:linear-gradient(155deg,#fff 20%,#fafbfc);
+ --lift:inset 0 1px 1px white,0 1px 2px #2835460c,0 8px 24px #24354709;
+ --soft:inset 0 1px #ffffff59,inset 0 -1px #24354710,0 2px 4px #24354714;
+ --inset:inset 0 1px 3px #24354717,0 1px 0 #fff;
  --key:var(--soft); --pressed:var(--inset); --board:white;
 }
 body:has(.room-main) { background:var(--page); }
 #classroom[data-scheduled=yes] { --studio-edge:var(--edge); --studio-mint:#126751; }
 #classroom :is(.room-top,.waiting,.waiting-copy,.room-panel,.board-card,.screen-panel,.access-menu,.wake-menu,.camera-strip,.board-files),#classroom #access-menu,body dialog {
- background:var(--enamel)!important; color:var(--ink)!important; border:1px solid #ffffff20!important; border-radius:15px!important; box-shadow:var(--lift)!important;
+ background:var(--enamel)!important; color:var(--ink)!important; border:1px solid #dce0e694!important; border-radius:15px!important; box-shadow:var(--lift)!important;
 }
-#classroom .room-top,#classroom .room-panel-head,#classroom #lesson-workspace .board-toolbar,#classroom #board-footer { background:var(--metal)!important; color:var(--ink)!important; text-shadow:0 1px #000; }
+#classroom .room-top,#classroom .room-panel-head,#classroom #lesson-workspace .board-toolbar,#classroom #board-footer { background:var(--metal)!important; color:var(--ink)!important; text-shadow:0 1px white; }
 #classroom #lesson-workspace .board-toolbar { border-radius:14px 14px 0 0; padding-bottom:7px!important; }
 #classroom :is(input,select,textarea,.chat-log,.people,.room-toast) { background:var(--page)!important; color:var(--ink)!important; border-color:var(--edge)!important; box-shadow:var(--pressed); }
 #classroom :is(.access-name,.access-name svg,.room-title,#access-title,#access-title svg,.access-row,.access-actions),#classroom #board-footer>span { color:var(--ink)!important; }
-#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file) { background:var(--metal)!important; color:var(--ink)!important; border:1px solid #111924!important; border-radius:9px!important; box-shadow:var(--key)!important; }
-#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file):is([aria-pressed=true],[aria-expanded=true],[aria-checked=true],:active) { background:linear-gradient(#187a74,#0b5556)!important; color:white!important; box-shadow:var(--pressed)!important; }
+#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file) { background:var(--metal)!important; color:var(--ink)!important; border:1px solid #cfd5db!important; border-radius:9px!important; box-shadow:var(--key)!important; }
+#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file):is([aria-pressed=true],[aria-expanded=true],[aria-checked=true],:active) { background:linear-gradient(#16817b,#09645f)!important; color:white!important; box-shadow:var(--pressed)!important; }
 #classroom #board-scroll { background:var(--well); box-shadow:var(--pressed); }
 #classroom #board-bed { background:white; box-shadow:0 2px 8px #27383c35; }
 @media(max-width:1023px){
@@ -169,3 +170,12 @@ body:has(.room-main) { background:var(--page); }
 #classroom #access-menu :is(#access-features,details,.access-actions a),#classroom .room-panel :is(li,small,.count-chip) { color:var(--ink)!important; background:var(--well)!important; border-radius:9px; }
 #classroom .room-panel li { background:transparent!important; }
 #classroom #access-menu #close, #classroom #board #close-file { background:#ffb0ac!important; color:#181720!important; }
+
+#classroom :is(button,label,summary,.room-panel-head h2,.room-title,.access-name,#wait-message,.people,.chat-log) { font-weight:400; }
+#classroom .room-panel-head h2 { font-size:.95rem; }
+#classroom .room-top { background:linear-gradient(110deg,#fffdf9,#f5f3ee)!important; border-color:#dfd8cc!important; }
+#classroom :is(.room-panel,.board-card) { box-shadow:var(--lift)!important; }
+#classroom .board-toolbar svg { stroke-width:1.65; }
+#classroom #access-menu .access-row { background:transparent; }
+#classroom #leave { background:linear-gradient(#fff4ed,#fbe4d6)!important; color:#913d22!important; border-color:#efcdbb!important; }
+@media(max-width:600px){#classroom :is(input[type=text],textarea,select){font-size:16px}}
