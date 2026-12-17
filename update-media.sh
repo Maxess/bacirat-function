@@ -16,14 +16,14 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
-rev=7551d9900103aa002b597855655786b82bc4b3c0
-sha=8b2db8ce041b6a171d0a3602ac2b9eb0b1dc0546c6cdc8fd957838b41c4fa789
+rev=1292fec87f58074d9f250aa299cd770d0b38fef0
+sha=058da6e6abb33a34742e242d11834056b23dbf9f858ab38669ab317dddb7f39c
 room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
   curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/7551d9900103aa002b597855655786b82bc4b3c0/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "6595b35118a9470e8ce4faf6cdf206ee9454e001c0599c2ccca4255eca6f570a  $work/monitor.tar.gz" | sha256sum -c -
+  echo "a4664e178017509220f66e38f77b75b5ef22a288ee4ce969f4815cc14a025510  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -42,7 +42,7 @@ if [[ ${1:-} == --monitor ]];then
   monitor_files
   if ! cmp -s "$work/monitor/dashboard.php" "$portal/dashboard.php";then
     case $(sha256sum "$portal/dashboard.php" | cut -d' ' -f1) in
-      c24fdbcb9a5674c19ab058c44be5de9619e86f073094b8c1ec5a7833cba129d3|be8630f21f37cbe9c8672272587b4aa7eb036cbf9f453ac9b0e7ae3437ffd8cc|cc58ebc67867c040f2eca589fc5bbc41c3c107da9899eb7e8430af87174dd799|2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
+      44557bbd9ea391c0d67ae036182d27923928d4bfe52e4149f994d39392b2358d|c24fdbcb9a5674c19ab058c44be5de9619e86f073094b8c1ec5a7833cba129d3|be8630f21f37cbe9c8672272587b4aa7eb036cbf9f453ac9b0e7ae3437ffd8cc|cc58ebc67867c040f2eca589fc5bbc41c3c107da9899eb7e8430af87174dd799|2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
       *) fail 'Unexpected dashboard';;
     esac
   fi
@@ -52,7 +52,7 @@ if [[ ${1:-} == --monitor ]];then
     targets+=(server/livecore/scripts/render.py server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
   fi
   if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
-    sed -E 's/ui=class(30|[12][0-9]|[3-9])([^0-9]|$)/ui=class31\2/g' "$room/index.php" >"$work/monitor/index.php"
+    sed -E 's/ui=class(3[01]|[12][0-9]|[3-9])([^0-9]|$)/ui=class32\2/g' "$room/index.php" >"$work/monitor/index.php"
     php -l "$work/monitor/index.php"
     targets+=("$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$room/index.php")
   fi
@@ -86,7 +86,7 @@ if [[ -f $state/movies ]];then
 fi
 if [[ -f $state/media && $(cat "$state/media") == "$sha" && $movies == 0 ]];then echo 'PION: already installed';exit;fi
 case $(sha256sum "$bin"|cut -d' ' -f1) in
- 61b50e504d4a6c60446170129ec52d5c0368b0cebc5bf904afdc753680e0dcc9|9ef2a39c4a10e8d721a5e2de09351f85c865b21022b7d34509695209d295700a|3954eaf780cc588c07df5f502c2be4140080e8b7a57608f5d1f9c3fa5eab3097|8a034bddb8acce83d5554b5b8959a404e713975e26b8c4cb29c25fc43b1446ef|41eab3378c3b3276120be5a01974e88f2a527ce343173cd7d6ed217cd1f095f1|f5c6e0744b6f49483424e59c8e7d81ab8cc0d2a7519b343650cbe70984653f0a|0a3cf82d2033eaee06038f399bb3a25d67e588a6849e0d2259a182644872b191|4eecaf6860010c124076a699b11f7ff2d3e9235b992fc8a3efa907a7f3411658|c3cbdf10fbce9fdf3017b7e85f31ee59220e11cb6028baa5ca5ba45e72239a88|9afa593a353b5568e4a31bade420a0216aef7126b6c999bdb49b7a92e32145c6|9efa533afe36e09cdb02bf6e1bb7ce2cf19c1ac98534737cefc9cb65beff693d|ec47fe5e1ce7f31b34552e82b7247bfbe98c1a40cda3092c1824f1fed2d07bb2|c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
+ a3e41ae4eb54240bcf3494af5a9daa44ac91f88b535f6e4aa66e3bc1da4b8ef9|61b50e504d4a6c60446170129ec52d5c0368b0cebc5bf904afdc753680e0dcc9|9ef2a39c4a10e8d721a5e2de09351f85c865b21022b7d34509695209d295700a|3954eaf780cc588c07df5f502c2be4140080e8b7a57608f5d1f9c3fa5eab3097|8a034bddb8acce83d5554b5b8959a404e713975e26b8c4cb29c25fc43b1446ef|41eab3378c3b3276120be5a01974e88f2a527ce343173cd7d6ed217cd1f095f1|f5c6e0744b6f49483424e59c8e7d81ab8cc0d2a7519b343650cbe70984653f0a|0a3cf82d2033eaee06038f399bb3a25d67e588a6849e0d2259a182644872b191|4eecaf6860010c124076a699b11f7ff2d3e9235b992fc8a3efa907a7f3411658|c3cbdf10fbce9fdf3017b7e85f31ee59220e11cb6028baa5ca5ba45e72239a88|9afa593a353b5568e4a31bade420a0216aef7126b6c999bdb49b7a92e32145c6|9efa533afe36e09cdb02bf6e1bb7ce2cf19c1ac98534737cefc9cb65beff693d|ec47fe5e1ce7f31b34552e82b7247bfbe98c1a40cda3092c1824f1fed2d07bb2|c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
  *) fail 'Unexpected engine';; esac
 [[ -z $(find "$base" \( -type l -o ! -user root -o -perm /022 \) -print -quit) ]] || fail 'Unsafe portal permissions'
 for f in "${files[@]}"; do [[ -f $f ]] || fail "Missing $f"; done
@@ -106,7 +106,7 @@ monitor_files
 cp "$work/monitor/transport.py" "$work/overlay/server/recorder/transport.py"
 cp "$work/monitor/pion-room.js" "$work/overlay/$room/assets/"
 cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
-sed -Ei 's/ui=class(30|[12][0-9]|[3-9])([^0-9]|$)/ui=class31\2/g' "$work/overlay/$room/index.php"
+sed -Ei 's/ui=class(3[01]|[12][0-9]|[3-9])([^0-9]|$)/ui=class32\2/g' "$work/overlay/$room/index.php"
 cp "$work/monitor/monitor.php" "$work/overlay/server/portal/monitor.php"
 cp "$work/monitor/dashboard.php" "$work/overlay/server/portal/dashboard.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
