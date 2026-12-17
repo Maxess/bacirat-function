@@ -26,7 +26,7 @@
 #classroom #board.expanded #full-file { position:sticky; inset-inline-start:0; z-index:1; }
 @media (prefers-reduced-motion:no-preference) {
     #classroom :is(.board-toast,.access-menu,.wake-menu,#lesson-library):not([hidden]) { animation:studio-enter .19s ease-out; }
-    #classroom button:is(:hover,:focus-visible,[aria-pressed=true]) svg path { animation:studio-draw .36s ease-out; }
+    #classroom .board-toolbar button:focus-visible svg { animation:studio-enter .14s ease-out; }
     #classroom .board-toolbar button:active:not(:disabled) { transform:scale(.95); }
     @keyframes studio-enter { from { opacity:.2; transform:translateY(5px); } }
     @keyframes studio-draw { from { stroke-dasharray:100; stroke-dashoffset:100; } to { stroke-dasharray:100; stroke-dashoffset:0; } }
@@ -46,8 +46,8 @@
 #classroom[data-scheduled=yes] #movie-timeline { accent-color:var(--studio-mint); background:#14243a; }
 /* Teaching tools above the stage, navigation and media below. */
 #lesson-workspace { min-width:0; }
-#lesson-workspace #board-stage { aspect-ratio:15/13; }
-#lesson-workspace #board:not(.expanded) #board-scroll { width:100%; height:auto; aspect-ratio:15/13; }
+#lesson-workspace #board-stage { aspect-ratio:25/26; }
+#lesson-workspace #board:not(.expanded) #board-scroll { width:100%; height:auto; aspect-ratio:25/26; }
 #lesson-workspace #board { align-self:start; width:100%; box-sizing:border-box; }
 #lesson-workspace .board-toolbar,#lesson-workspace #board-footer {
     display:flex; align-items:center; gap:5px; flex-wrap:nowrap!important; overflow-x:auto; scrollbar-width:thin;
@@ -116,3 +116,9 @@
 #access-menu .access-row [role=switch][aria-checked=true]::after { background:radial-gradient(circle at 23px 9px,#fff 6px,transparent 7px) #17b18d; }
 #access-menu .access-row [role=switch][data-partial=true]::after { background:radial-gradient(circle at center,#fff 6px,transparent 7px) #ad7831; }
 #classroom #leave,#classroom #access-menu .access-actions #leave { background:#fd993d!important; color:#321907!important; border-color:#ffbf78!important; }
+/* Preserve button geometry while grouping tools by task. */
+#lesson-workspace .tool-cluster { display:inline-flex; align-items:center; gap:3px; flex:none; padding:2px; background:#0b1726; border:1px solid #2b425a; border-radius:11px; }
+#classroom #lesson-workspace #board .pen-tools { border:0; padding:0; justify-content:center; }
+#lesson-workspace #board-footer .tool-cluster:has(#board-page-number) { max-width:100%; flex-wrap:wrap; justify-content:center; }
+#classroom #lesson-workspace #board .board-toolbar { gap:4px!important; }
+#classroom .ink-writer { transition:none; }

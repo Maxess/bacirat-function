@@ -65,12 +65,14 @@ module.exports=async function test(browser,origin,ticket,fixture){
             window.testPCs=[];
             window.RTCPeerConnection=class extends RTCPeerConnection{constructor(...args){super(...args);testPCs.push(this);}};
         });
+        let startedAt=performance.now();
         await p.goto(origin);
         if(role==='teacher'){
             await p.waitForSelector('#staff-start:not([hidden])',{timeout:4000});
-            await p.select('#slot','11');await p.click('#open');
+            await p.select('#slot','11');startedAt=performance.now();await p.click('#open');
         }
         await p.waitForSelector('#live-panel:not([hidden])',{timeout:5000});
+        console.log('local admission to live panel ms',role,Math.round(performance.now()-startedAt));
         return p;
     }
     try{
@@ -90,7 +92,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
                 const bar=document.querySelector('.board-toolbar');if(bar.scrollWidth>bar.clientWidth+1)throw Error('toolbar overflow');
                 return [r('board-ink').width/r('board-ink').height,r('people-panel').x,r('board').x,r('chat-panel').x,r('board-footer').top>=r('board-ink').bottom-1];
             });
-            console.log('layout',width,shape);assert.ok(Math.abs(shape[0]-15/13)<.01&&shape[4]);
+            console.log('layout',width,shape);assert.ok(Math.abs(shape[0]-25/26)<.01&&shape[4]);
             if(width===1366)assert.ok(shape[1]<shape[2]&&shape[2]<shape[3]);
         }
         await a.click('#board-expand');
@@ -131,21 +133,22 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>document.querySelector('#board-stage').style.transform==='scale(1)',{timeout:3000});
         await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false});
         console.log('PASS two-finger zoom + pan and reset');
-        await a.evaluate(()=>document.querySelector('#board-laser').click());
-        await a.mouse.move(box.left+35,box.top+125);
+        await a.evaluate(()=>{document.querySelector('#board-laser').click();document.querySelector('#pen-width').value=12;});
+        await a.mouse.move(box.left+35,box.top+325);
         assert.equal(await a.$('#laser-trail'),null);
         await a.mouse.down();
         await b.waitForSelector('.laser-name',{visible:true,timeout:3000});
         assert.equal(await b.$eval('.laser-name',e=>e.textContent),'مدرس');
-        await a.mouse.move(box.left+145,box.top+155,{steps:12});await a.mouse.up();
+        await a.mouse.move(box.left+145,box.top+355,{steps:12});await a.mouse.up();
         await b.waitForSelector('#laser-trail');
-        const trail=()=>document.querySelector('#laser-trail').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v);
+        await b.waitForFunction(()=>document.querySelector('#laser-trail').getContext('2d').lineWidth===12,{timeout:2000});
+        const trail=()=>document.querySelector('#laser-trail').getContext('2d').getImageData(0,0,1200,1248).data.some(v=>v);
         await b.waitForFunction(trail,{timeout:1500});
         const traceTime=await b.evaluate(async()=>{
             const c=document.querySelector('#laser-trail').getContext('2d'),start=performance.now();
             do{
                 await new Promise(ok=>setTimeout(ok,150));
-                const data=new Uint32Array(c.getImageData(0,0,1200,1040).data.buffer);
+                const data=new Uint32Array(c.getImageData(0,0,1200,1248).data.buffer);
                 if(!data.some(v=>v))break;
             }while(performance.now()-start<4500);
             return performance.now()-start;
@@ -153,29 +156,29 @@ module.exports=async function test(browser,origin,ticket,fixture){
         console.log('remaining trail ms',traceTime);assert.ok(traceTime>900&&traceTime<2700);
         console.log('PASS two-second transient laser');
         await a.evaluate(()=>{document.querySelector('#board-pen').click();document.querySelector('#pen-width').value=12;});
-        await a.mouse.move(box.left+20,box.top+120);
+        await a.mouse.move(box.left+20,box.top+320);
         await b.waitForSelector('.ink-tip',{timeout:3000});
-        assert.ok(!await b.$eval('#board-ink',c=>c.getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v)));
+        assert.ok(!await b.$eval('#board-ink',c=>c.getContext('2d').getImageData(0,0,1200,1248).data.some(v=>v)));
         await a.mouse.down();
         await new Promise(resolve=>setTimeout(resolve,130));
-        await a.mouse.move(box.left+80,box.top+150,{steps:5});
+        await a.mouse.move(box.left+80,box.top+350,{steps:5});
         await b.waitForFunction(()=>document.querySelector(".ink-writer")?.textContent==="مدرس",{polling:30,timeout:2500});
-        await b.waitForFunction(()=>document.querySelector("#board-ink + canvas")?.getContext("2d").getImageData(0,0,1200,1040).data.some(v=>v),{polling:30,timeout:2500});
+        await b.waitForFunction(()=>document.querySelector("#board-ink + canvas")?.getContext("2d").getImageData(0,0,1200,1248).data.some(v=>v),{polling:30,timeout:2500});
         assert.equal(await a.$$eval('.board-toolbar button[data-ink]',nodes=>nodes.length),5);
         console.log('PASS live preview with author and swatches before pointer up');
         await a.mouse.up();
-        await b.waitForFunction(()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v),{timeout:3000});
+        await b.waitForFunction(()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1248).data.some(v=>v),{timeout:3000});
         await a.evaluate(()=>document.querySelector('#board-eraser').click());
-        await a.mouse.click(box.left+50,box.top+135);
-        const hasInk=()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v);
-        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v),{timeout:3000});
+        await a.mouse.click(box.left+50,box.top+335);
+        const hasInk=()=>document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1248).data.some(v=>v);
+        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1248).data.some(v=>v),{timeout:3000});
         await a.evaluate(()=>document.querySelector('[title="بازگشت قلم"]').click());
         await b.waitForFunction(hasInk,{timeout:3000});
         await a.$eval('.board-toolbar',n=>n.scrollIntoView({block:'center'}));
         await a.click('#board-colors');await a.click('button[data-ink="2"]');
         assert.equal(await a.$eval('#board-colors',n=>n.getAttribute('aria-expanded')),'false');
         await a.evaluate(()=>[...document.querySelectorAll('.board-toolbar button')].find(b=>b.textContent==='بازگشت قلم').click());
-        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1040).data.some(v=>v),{timeout:3000});
+        await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1200,1248).data.some(v=>v),{timeout:3000});
         console.log('PASS real pointer stroke and remote undo');
         await a.click("#board-zoom-in");
         await b.waitForFunction(()=>document.querySelector("#board-stage").style.transform==="scale(1.25)",{timeout:3000});
@@ -300,7 +303,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
             await a.mouse.move(rect.left+rect.width*.4,rect.top+rect.height*.5);await a.mouse.down();
             await a.mouse.move(rect.left+rect.width*.6,rect.top+rect.height*.5,{steps:8});await a.mouse.up();
             await b.waitForFunction(hasInk,{timeout:3000});
-            await a.evaluate(()=>document.querySelector('#board-laser').click());
+            await a.evaluate(()=>{document.querySelector('#board-laser').click();document.querySelector('#pen-width').value=12;});
             await a.mouse.move(rect.left+rect.width*.04,rect.top+rect.height*.32);await a.mouse.down();
             await a.mouse.move(rect.left+rect.width*.04,rect.top+rect.height*.68,{steps:24});await a.mouse.up();
             await new Promise(ok=>setTimeout(ok,3800));await a.click('#close-file');

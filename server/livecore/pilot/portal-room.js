@@ -1,5 +1,8 @@
 // Appended to the ES module in the isolated overlay only.
 const el=id=>document.getElementById(id), root=el('classroom');
+// Overlap authenticated admission with construction of controls and canvases.
+let initialTicket=root.dataset.scheduled==='yes'?request('pion-ticket',{},AbortSignal.timeout(10000)):null;
+initialTicket?.catch(()=>{});
 const identity=root.dataset.identity, staff=root.dataset.moderator==='yes';
 const controls=[['mic','microphone',1],['camera','camera',2],['screen','screen-toggle',4]];
 const local=new Map(), tiles=new Map(), pages=new Map();
@@ -224,7 +227,7 @@ function chat(user,text){
     const li=document.createElement('li');li.textContent=`${displayName(user)}: ${text}`;
     const log=el('chat-log');log.prepend(li);if(log.children.length>120)log.lastChild.remove();el('chat-empty').hidden=true;
 }
-const canvas=el('board-ink'),ctx=canvas.getContext('2d');canvas.width=1200;canvas.height=1040;
+const canvas=el('board-ink'),ctx=canvas.getContext('2d');canvas.width=1200;canvas.height=1248;
 const expand=el('board-expand');
 const zoom=el('board-zoom'),minus=el('board-zoom-out'),plus=el('board-zoom-in'),shared=el('board-zoom-shared');
 const pan=button('',()=>{laser=false;moving=!moving;points=[];drag=null;renderView();});
@@ -238,7 +241,7 @@ function renderView(){
     if(staff){plus.disabled=Zoom>=400;minus.disabled=pan.disabled=Zoom<=100;}
     laserButton.setAttribute('aria-pressed',String(laser));
     erase.setAttribute('aria-pressed',String(!moving&&!laser&&ink===5));
-    thickness.disabled=laser||moving||ink>=4;
+    thickness.disabled=moving||(!laser&&ink>=4);
     penButton.setAttribute('aria-pressed',String(!laser&&!moving&&ink!==5));pan.setAttribute('aria-pressed',String(moving));canvas.style.cursor=moving?'grab':'crosshair';
 }
 function publishView(v){send({Op:'view',Page:currentPage(),View:v});}
@@ -280,7 +283,6 @@ const closeFile=button('×',()=>closeDeck()),fullFile=button('تمام‌صفح�
 fullFile.id='full-file';closeFile.id='close-file';closeFile.title='بستن فایل';closeFile.setAttribute('aria-label',closeFile.title);
 closeFile.style.cssText='background:#a42344;color:white;border-radius:50%;width:34px;height:34px;padding:0;font-size:22px';
 closeFile.hidden=fullFile.hidden=true;
-if(staff)dock.append(closeFile);
 const focusFile=button('',()=>{
     const focused=el('board').classList.toggle('file-focus');
     focusFile.setAttribute('aria-pressed',String(focused));
@@ -314,8 +316,8 @@ function videoControls(v){
 }
 function fitMedia(source,w,h){
     if(!w||!h)return;
-    const g=paper.getContext('2d'),scale=Math.min(1200/w,1040/h);
-    g.fillStyle='white';g.fillRect(0,0,1200,1040);g.drawImage(source,(1200-w*scale)/2,(1040-h*scale)/2,w*scale,h*scale);
+    const g=paper.getContext('2d'),scale=Math.min(1200/w,1248/h);
+    g.fillStyle='white';g.fillRect(0,0,1200,1248);g.drawImage(source,(1200-w*scale)/2,(1248-h*scale)/2,w*scale,h*scale);
 }
 function routeDeck(){
     fullFile.hidden=!isDeck();
@@ -505,7 +507,7 @@ async function pageRaster(doc,n){
 }
 async function renderRaster(doc,n){
     const p=await doc.getPage(n),v=p.getViewport({scale:1});
-    const temp=document.createElement('canvas'),scale=Math.min(1200/v.width,1040/v.height);
+    const temp=document.createElement('canvas'),scale=Math.min(1200/v.width,1248/v.height);
     temp.width=Math.ceil(v.width*scale);temp.height=Math.ceil(v.height*scale);
     try{await p.render({canvasContext:temp.getContext('2d'),viewport:p.getViewport({scale})}).promise;}
     finally{p.cleanup();}
@@ -523,7 +525,7 @@ async function background(){
     routeDeck();
     if(isDeck()){
         el('board-stage').classList.add('has-document');rendered=!!deck;
-        if(!deck)paper.getContext('2d').clearRect(0,0,1200,1040);
+        if(!deck)paper.getContext('2d').clearRect(0,0,1200,1248);
         watch();return;
     }
     el('board-stage').classList.remove('has-document');
@@ -665,7 +667,7 @@ penButton.style.cssText='padding:6px;border-radius:9px;cursor:pointer';
 penBox.append(penButton);
 const thickness=document.createElement('input'),weight=document.createElement('output');
 thickness.type='range';thickness.min=1;thickness.max=16;thickness.value=4;thickness.id='pen-width';
-thickness.setAttribute('aria-label','ضخامت قلم');weight.htmlFor=thickness.id;
+thickness.setAttribute('aria-label','ضخامت قلم و لیزر');weight.htmlFor=thickness.id;
 thickness.oninput=()=>{weight.textContent=Number(thickness.value).toLocaleString('fa-IR');thickness.title='ضخامت قلم: '+weight.textContent;};
 thickness.oninput();
 let laser=false,laserStart=false,lineWidth=4;
@@ -681,10 +683,11 @@ function pointLaser(e){
     if(!r.width||!r.height)return;
     const p={X:unit((e.clientX-r.left)/r.width),Y:unit((e.clientY-r.top)/r.height)};
     if(laserStart)breakTrail(identity);
-    writer(identity,p,6);
+    const width=Number(thickness.value);
+    writer(identity,p,6,width);
     const now=performance.now();
     if(laserStart||now-lastHover>=Math.max(85,previewDelay())){
-        lastHover=now;send({Op:'preview',Points:laserStart?[p,p,p,p]:[p,p,p],Ink:2,Page:currentPage()});laserStart=false;
+        lastHover=now;send({Op:'preview',Points:sizedPath(laserStart?[p,p,p,p]:[p,p,p],2,width),Ink:2,Page:currentPage()});laserStart=false;
     }
 }
 
@@ -721,8 +724,7 @@ function chooseInk(i){
 chooseInk(0);penBox.className='pen-tools';bar.prepend(penBox);
 for(const b of bar.querySelectorAll('button:not([data-ink])')){
     b.style.borderRadius='10px';b.style.minHeight=matchMedia('(pointer:coarse)').matches?'42px':'34px';b.style.cursor='pointer';
-    b.style.fontSize='12px';b.style.fontWeight='600';b.style.transition='background .15s,box-shadow .15s';
-    b.onpointerenter=()=>b.style.boxShadow='0 0 0 2px #13988b55';b.onpointerleave=()=>b.style.boxShadow='';
+    b.style.fontSize='12px';b.style.fontWeight='600';
 }
 picker.style.cssText+=';display:inline-flex;align-items:center;gap:4px;padding:5px 8px';
 
@@ -732,8 +734,16 @@ if(staff){
     plus.onclick=()=>publishView({...view,Zoom:Math.min(400,view.Zoom+25)});
     zoom.onclick=()=>publishView({Zoom:100,X:500,Y:500});
 }else bar.append(shared);
-if(staff)dock.append(chooseFile,playFile);
-bar.append(expand);
+function toolGroup(title,...nodes){
+    const group=document.createElement('span');group.className='tool-cluster';
+    group.setAttribute('role','group');group.setAttribute('aria-label',title);group.append(...nodes);return group;
+}
+penBox.replaceChildren(toolGroup('ابزار نوشتن',penButton,laserButton,erase),toolGroup('رنگ و ضخامت',picker,thickness,weight),palette);
+const edits=Array.from(bar.children).filter(n=>![penBox,minus,zoom,plus,pan,shared].includes(n));
+bar.replaceChildren(penBox);
+if(staff)bar.append(toolGroup('ویرایش',...edits));
+bar.append(toolGroup('نمای تخته',...(staff?[minus,zoom,plus,pan]:[shared]),expand));
+if(staff)dock.replaceChildren(label,toolGroup('صفحه',prevPage,jump,nextPage),toolGroup('منبع تدریس',bookSwitch,chooseFile,playFile,closeFile),fullFile);
 const toast=el('board-chat-toast'),preview=el('board-chat-preview'),detail=el('board-chat-detail'),joinToast=el('board-join-toast');
 let chatTimeout,joinTimeout,pendingChat;
 function dismissMessage(){
@@ -766,9 +776,9 @@ expand.onclick=()=>{
 };
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&el('board').classList.contains('expanded')){if(!detail.hidden)dismissMessage();else expand.click();}});
 const fitBoard=new ResizeObserver(([{contentRect:r}])=>{
-    const w=Math.min(r.width,r.height*15/13);
+    const w=Math.min(r.width,r.height*25/26);
     if(w>0){
-        el('board-bed').style.width=w+'px';el('board-bed').style.height=(w*13/15)+'px';
+        el('board-bed').style.width=w+'px';el('board-bed').style.height=(w*26/25)+'px';
         el('board-stage').style.width='100%';
     }
 });
@@ -785,27 +795,31 @@ const trails=new Map();let trailLayer,trailTimer;
 function breakTrail(user){
     const last=trails.get(user)?.at(-1);if(last)last.end=true;
 }
-function traceLaser(user,p){
+function traceLaser(user,p,width){
     const now=performance.now(),path=trails.get(user)||[],prev=path.at(-1);
-    const point={x:p.X*1200/65535,y:p.Y*1040/65535,t:now};
+    const point={x:p.X*1200/65535,y:p.Y*1248/65535,t:now,width};
+    if(prev&&!prev.end&&now-prev.t<180){
+        const k=inkBlend(point.x-prev.x,point.y-prev.y);
+        point.x=prev.x+(point.x-prev.x)*k;point.y=prev.y+(point.y-prev.y)*k;
+    }
     if(prev&&!prev.end&&now-prev.t<12&&path.length>1)path[path.length-1]=point;
     else path.push(point);
     trails.set(user,path);
     if(!trailLayer){
-        trailLayer=document.createElement('canvas');trailLayer.width=1200;trailLayer.height=1040;
+        trailLayer=document.createElement('canvas');trailLayer.width=1200;trailLayer.height=1248;
         trailLayer.id='laser-trail';trailLayer.style.pointerEvents='none';el('board-stage').append(trailLayer);
     }
     if(!trailTimer)renderTrail();
 }
 function renderTrail(){
     const now=performance.now(),g=trailLayer.getContext('2d');
-    g.clearRect(0,0,1200,1040);g.lineCap='round';g.lineWidth=5;g.strokeStyle='#ff2349';
+    g.clearRect(0,0,1200,1248);g.lineCap='round';g.strokeStyle='#ff2349';
     for(const [user,path] of trails){
         while(path.length&&now-path[0].t>=2000)path.shift();
         if(!path.length){trails.delete(user);continue;}
         for(let i=0;i<path.length;i++){
             const p=path[i],q=i&&!path[i-1].end&&p.t-path[i-1].t<340?path[i-1]:p;
-            g.globalAlpha=Math.min(1,Math.max(0,(2000-now+p.t)/700));
+            g.lineWidth=p.width;g.globalAlpha=Math.min(1,Math.max(0,(2000-now+p.t)/700));
             g.beginPath();g.moveTo(q.x,q.y);g.lineTo(p.x+.01,p.y);g.stroke();
         }
     }
@@ -813,11 +827,11 @@ function renderTrail(){
 }
 function resetTrail(){
     trails.clear();clearTimeout(trailTimer);trailTimer=null;
-    trailLayer?.getContext('2d').clearRect(0,0,1200,1040);
+    trailLayer?.getContext('2d').clearRect(0,0,1200,1248);
 }
-function writer(user,p,style=ink){
+function writer(user,p,style=ink,width=4){
     if(!p||!mayWrite(user))return;
-    if(style===6)traceLaser(user,p);
+    if(style===6)traceLaser(user,p,width);
     let tag=writers.get(user);
     if(!tag){
         tag=document.createElement('span');tag.className='ink-writer';tag.textContent=displayName(user);
@@ -826,7 +840,7 @@ function writer(user,p,style=ink){
         tag.tip.style.cssText='pointer-events:none;position:absolute;z-index:5;border-radius:50%;border:2px solid white;box-shadow:0 0 0 1px #18384e77,0 2px 5px #0003;transform:translate(-50%,-50%);box-sizing:border-box';
         el('board-stage').append(tag.tip,tag);writers.set(user,tag);
     }
-    tag.classList.toggle('laser-name',style===6);tag.textContent=displayName(user);
+    tag.classList.toggle('laser-name',style===6);if(tag.textContent!==displayName(user))tag.textContent=displayName(user);
     tag.tip.classList.toggle('laser-dot',style===6);tag.point=p;
     tag.style.left=(100*p.X/65535)+'%';tag.style.top=(100*p.Y/65535)+'%';
     Object.assign(tag.tip.style,{left:tag.style.left,top:tag.style.top,background:style===6?'#ff284e':style===5?'#ffffff44':colors[style],width:style===5?'4.375%':(1000/view.Zoom)+'px',aspectRatio:'1'});
@@ -851,11 +865,11 @@ function refreshPreview(){
     previewFrame=requestAnimationFrame(()=>{
         previewFrame=0;
         if(!overlay&&previews.size){
-            overlay=document.createElement('canvas');overlay.width=1200;overlay.height=1040;
+            overlay=document.createElement('canvas');overlay.width=1200;overlay.height=1248;
             overlay.style.pointerEvents='none';overlay.setAttribute('aria-hidden','true');canvas.after(overlay);
         }
         if(!overlay)return;
-        const g=overlay.getContext('2d');g.clearRect(0,0,1200,1040);
+        const g=overlay.getContext('2d');g.clearRect(0,0,1200,1248);
         for(const {Points,Ink} of previews.values())stroke(Points,Ink,g);
     });
 }
@@ -865,6 +879,8 @@ function dropPreview(user){
 }
 // Preserve the six existing ink IDs. A tiny backtracking prefix encodes
 // non-default widths within the existing 96-point journal/preview format.
+// Smooth hand tremor in board pixels, preserving fast strokes and the final endpoint.
+function inkBlend(dx,dy){return Math.min(1,.55+.045*Math.hypot(dx,dy));}
 function sizedPath(path,style,width){
     if(style>=4||width===4)return path;
     const p=path[0];return [p,{X:p.X^width,Y:p.Y^17},...path];
@@ -879,7 +895,7 @@ function stroke(line,style=0,ctx=canvas.getContext('2d'),width=pathWidth(line,st
     ctx.lineJoin='round';
     ctx.save();ctx.strokeStyle=colors[style];ctx.lineWidth=style===5?56:style===4?18:width;ctx.lineCap='round';
     if(style===5)ctx.globalCompositeOperation='destination-out';if(style===4)ctx.globalAlpha=0.3;
-    ctx.beginPath();for(const p of line)ctx.lineTo(p.X*1200/65535,p.Y*1040/65535);ctx.stroke();ctx.restore();
+    ctx.beginPath();for(const p of line)ctx.lineTo(p.X*1200/65535,p.Y*1248/65535);ctx.stroke();ctx.restore();
 }
 // A single-point eraser command removes the topmost matching path.
 // Keep the original list for undo, reconnect and page changes. A drag uses
@@ -890,12 +906,12 @@ function visibleLines(lines){
     for(const line of lines){
         if(line.Ink!==5||line.Points.length!==1){visible.add(line);continue;}
         if(!erasedTargets.has(line)){
-            const p=line.Points[0],x=p.X*1200/65535,y=p.Y*1040/65535;
+            const p=line.Points[0],x=p.X*1200/65535,y=p.Y*1248/65535;
             let target=null;ctx.save();ctx.lineCap='round';ctx.lineJoin='round';
             for(const candidate of Array.from(visible).reverse()){
                 if(candidate.Ink===5)continue;
                 ctx.lineWidth=candidate.Ink===4?40:28;ctx.beginPath();
-                for(const q of candidate.Points)ctx.lineTo(q.X*1200/65535,q.Y*1040/65535);
+                for(const q of candidate.Points)ctx.lineTo(q.X*1200/65535,q.Y*1248/65535);
                 if(ctx.isPointInStroke(x,y)){target=candidate;break;}
             }
             ctx.restore();erasedTargets.set(line,target);
@@ -906,12 +922,12 @@ function visibleLines(lines){
 }
 // Never snapshot the presentation canvas while the local pen is moving.
 // Cache only fully replayed pages. Tail identity invalidates undo + redraw
-// of the same length, including after reconnect. At most two 1200x1040 canvases.
+// of the same length, including after reconnect. At most two 1200x1248 canvases.
 const boardFrames=new Map();
 function paint(){
     for(const user of previews.keys())dropPreview(user);
     for(const user of writers.keys())hideWriter(user);
-    label.textContent=(isText(book)||isDeck()?page:page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1200,1040);
+    label.textContent=(isText(book)||isDeck()?page:page+1).toLocaleString('fa-IR');ctx.clearRect(0,0,1200,1248);
     const key=pageKey(book,page),lines=pages.get(key)||[],tail=lines.at(-1);
     const cached=boardFrames.get(key);
     boardFrames.delete(key);
@@ -941,6 +957,10 @@ function draw(e,final=false){
         if(prev){
             const dx=(p.X-prev.X)*r.width/65535,dy=(p.Y-prev.Y)*r.height/65535;
             if(dx*dx+dy*dy<(final?0.000001:e.pointerType==='pen'?0.09:0.36))continue;
+        }
+        if(prev&&!final&&ink<4){
+            const k=inkBlend((p.X-prev.X)*1200/65535,(p.Y-prev.Y)*1248/65535);
+            p.X=Math.round(prev.X+(p.X-prev.X)*k);p.Y=Math.round(prev.Y+(p.Y-prev.Y)*k);
         }
         path.push(p);points.push(p);
         if(points.length===(ink<4&&lineWidth!==4?94:96)){pathSplit=true;send({Op:'draw',Points:sizedPath(points,ink,lineWidth),Ink:ink,Page:currentPage()});points=[p];}
@@ -1042,9 +1062,12 @@ function event({Snapshot:s,Event:e,error,Preview}){
     if(Preview){
         const user=Preview.Member.User;if(!mayWrite(user))return;
         dropPreview(user);
-        if(Preview.Ink===2&&[3,4].includes(Preview.Points.length)&&Preview.Points.every(p=>p.X===Preview.Points[0].X&&p.Y===Preview.Points[0].Y)){
-            if(Preview.Points.length===4)breakTrail(user);
-            return writer(user,Preview.Points[0],6);
+        if(Preview.Ink===2){
+            const width=pathWidth(Preview.Points,2),path=width===4?Preview.Points:Preview.Points.slice(2);
+            if([3,4].includes(path.length)&&path.every(p=>p.X===path[0].X&&p.Y===path[0].Y)){
+                if(path.length===4)breakTrail(user);
+                return writer(user,path[0],6,width);
+            }
         }
         writer(user,Preview.Points.at(-1),Preview.Ink||0);
         const [a,b]=Preview.Points;
@@ -1171,7 +1194,7 @@ room.setAudioOnly(el('audio-only').checked);
 const scheduled=root.dataset.scheduled==='yes';
 let epoch=null,opening=false,bellEnd=0;
 async function request(action,extra={},signal){
-    const response=await fetch(root.dataset.api,{method:'POST',signal,cache:'no-store',
+    const response=await fetch(root.dataset.api,{method:'POST',signal,priority:'high',cache:'no-store',
         headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
         body:JSON.stringify({action,class:Number(root.dataset.class),...extra})});
     const data=await response.json();
@@ -1238,19 +1261,19 @@ function archiveBoard(){
     // on the teacher's local subscriptions, DOM visibility or bandwidth mode.
     let target=document.createElement('canvas');
     const stage=document.createElement('canvas');
-    target.width=stage.width=1200;target.height=stage.height=1040;
+    target.width=stage.width=1200;target.height=stage.height=1248;
     let output=target.getContext('2d',{alpha:false,willReadFrequently:true});
     const g=stage.getContext('2d',{alpha:false});
     function frame(){
         const z=view.Zoom/100;
         g.save();try{
-            g.fillStyle='white';g.fillRect(0,0,1200,1040);
-            g.translate((1-z)*view.X*1.2,(1-z)*view.Y*1.04);g.scale(z,z);
-            if(rendered&&(isText(book)||isDeck()))g.drawImage(paper,0,0,1200,1040);
+            g.fillStyle='white';g.fillRect(0,0,1200,1248);
+            g.translate((1-z)*view.X*1.2,(1-z)*view.Y*1.248);g.scale(z,z);
+            if(rendered&&(isText(book)||isDeck()))g.drawImage(paper,0,0,1200,1248);
             g.drawImage(canvas,0,0);
             if(trailLayer&&trails.size)g.drawImage(trailLayer,0,0);
             for(const tag of writers.values())if(tag.tip.classList.contains('laser-dot')){
-                const x=tag.point.X*1200/65535,y=tag.point.Y*1040/65535;
+                const x=tag.point.X*1200/65535,y=tag.point.Y*1248/65535;
                 g.fillStyle='#ff284e';g.beginPath();g.arc(x,y,8,0,2*Math.PI);g.fill();
                 g.font='bold 18px sans-serif';g.direction='rtl';g.textAlign='center';
                 const w=Math.min(210,g.measureText(tag.textContent).width+20);
@@ -1281,7 +1304,7 @@ function archiveBoard(){
     let stop;
     function publish(){
         if(track){
-            target=document.createElement('canvas');target.width=1200;target.height=1040;
+            target=document.createElement('canvas');target.width=1200;target.height=1248;
             output=target.getContext('2d',{alpha:false,willReadFrequently:true});output.drawImage(stage,0,0);
         }
         const manual=typeof globalThis.CanvasCaptureMediaStreamTrack?.prototype?.requestFrame==='function';
@@ -1392,12 +1415,13 @@ if(staff&&scheduled&&root.dataset.movies==='yes'){
         }catch(e){recordButton.disabled=false;info(e.message||'ضبط آغاز نشد.');}
     };
 }
-let waitRetry;
+let waitRetry,waitCount=0;
 async function enter(slot){
     if(opening||closed||room.recovery||epoch)return;
     opening=true;
     try{
-        const result=await request(slot?'pion-open':'pion-ticket',slot?{slot}:{},AbortSignal.timeout(10000));
+        const pending=initialTicket;initialTicket=null;
+        const result=await (pending||request(slot?'pion-open':'pion-ticket',slot?{slot}:{},AbortSignal.timeout(10000)));
         if(closed)return;
         if(result.ticket&&result.epoch){
             if(staff)el('staff-start').hidden=true;
@@ -1409,7 +1433,7 @@ async function enter(slot){
     }catch(e){el('wait-message').textContent=e.message;if(staff)el('staff-start').hidden=false;if(e.permanent)return;}
     finally{opening=false;}
     clearTimeout(waitRetry);
-    if(!closed&&!ready&&!staff&&!document.hidden)waitRetry=setTimeout(()=>{if(!document.hidden&&!ready&&!closed&&!epoch)enter();},8000+Math.random()*2500);
+    if(!closed&&!ready&&!staff&&!document.hidden)waitRetry=setTimeout(()=>{if(!document.hidden&&!ready&&!closed&&!epoch)enter();},Math.min(6000,1800+waitCount++*500)+Math.random()*750);
 }
 if(scheduled){
     if(staff)recordButton.before(inviteButton=button('دعوت مهمان',async()=>{

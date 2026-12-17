@@ -80,12 +80,13 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
     }
     if ($action === 'book-import')""")
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
-    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class30') ?>"></script>
+    <link rel="modulepreload" href="<?= cl_html(cl_asset('pion-room.js').'&ui=class31') ?>" fetchpriority="high">
+    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class31') ?>"></script>
     <?php elseif ($roomPage): ?>''')
 patch(room/'room-view.php','<section data-pilot=', '''<section data-movies="<?= !empty($pionLab['movies']) ? 'yes' : 'no' ?>" data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 css=room/'assets/classroom.css'
 changes[css]=css.read_text()+'\n'+(src/'studio.css').read_text()
-patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class30'")
+patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class31'")
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
 patch(room/'reports.php', '        <section class="card report-summary">', '''        <section class="card report-summary">
             <?php if (isset($r['pion_epoch'])): ?>
@@ -155,7 +156,7 @@ for name in ['book-import.php','textbooks-view.php']:
     changes[room/name]=(src.parents[2]/'school-addon/upload/online-classroom'/name).read_text()
 # The teaching canvas keeps its own layout; administrative pages share the portal theme.
 changes[portal/'public/portal.css']=(src.parents[1]/'portal/public/portal.css').read_text()
-style='<link rel="stylesheet" href="/portal.css?v=516">'
+style='<link rel="stylesheet" href="/portal.css?v=531">'
 for name in ['index.php','recordings-view.php','textbooks-view.php']:
     theme=style if name!='index.php' else '<?php if (!$roomPage): ?>'+style+'<?php endif ?>'
     patch(room/name,'</head>',theme+'\n</head>')
@@ -164,5 +165,6 @@ for name in ['index.php','recordings-view.php','textbooks-view.php']:
     else:
         other='<a href="/?app=room&amp;view=textbooks">کتاب‌های درسی</a>' if name=='recordings-view.php' else '<a href="/">پنل مدیر</a><a href="/?app=room&amp;view=recordings">گروه‌ها و ضبط</a>'
         links=other+'<a href="/?app=room&amp;view=reports">حضور و غیاب</a><a href="/?monitor=1">مانیتور</a>'
+    patch(room/name,'<nav', '<input class="rail-switch" id="rail-switch" type="checkbox" aria-label="منوی پرتال"><label class="rail-handle" for="rail-switch">☰ منوی پرتال</label><nav class="portal-rail"')
     patch(room/name,'</nav>',links+'</nav>')
 for path,text in changes.items():path.write_text(text)

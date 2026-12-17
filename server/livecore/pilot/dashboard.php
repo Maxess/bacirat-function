@@ -4,7 +4,7 @@ if (!empty($admin) && isset($_GET["monitor"])) {require __DIR__."/monitor.php";e
 $title=cl_school_name($db) ?: 'کلاس مجازی';
 ?>
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=516">
+<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=531">
 <main class="<?=$actor?'panel':'login'?>">
 <header><strong><b>ب</b> <?=cl_html($title)?></strong>
 <?php if ($actor): ?><form method="post"><?=$token?><button name="logout">خروج</button></form><?php endif ?></header>
@@ -51,7 +51,7 @@ foreach ($s->scan('active') as $id=>$index) if (isset($classes[$id])) $liveByCla
 foreach ($s->scan('pion_active') as $id=>$bell) if (isset($classes[$id])) $liveByClass[$id]=$bell;
 ?>
 <small><?=ROLES[$actor['role']]?> · سال تحصیلی <?=cl_html($year)?></small><h1><?=cl_html($actor['name'])?>، خوش آمدید</h1>
-<nav><a href="/?app=room&view=classes">کلاس‌های من</a>
+<input class="rail-switch" id="rail-switch" type="checkbox" aria-label="منوی پرتال"><label class="rail-handle" for="rail-switch">☰ منوی پرتال</label><nav class="portal-rail"><a href="/?app=room&view=classes">کلاس‌های من</a>
 <?php if (cl_is_staff($actor)): ?><a href="/?app=room&view=reports">جلسات برگزارشده و مدت حضور</a><?php endif ?>
 <?php if ($admin): ?><a href="/?app=room&view=textbooks">کتاب‌های درسی</a><a href="/?app=room&view=recordings">تخصیص گروه‌ها و ضبط</a><a href="/?monitor=1">مانیتور</a><a href="#manage">مدیریت سرور</a><?php endif ?></nav>
 <h2><?=$admin?'مانیتور کلاس‌ها':'برنامهٔ امروز'?></h2><div class="grid">

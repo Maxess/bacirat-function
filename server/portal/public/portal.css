@@ -92,3 +92,34 @@ tbody tr:hover{background:#b5ec6308}
   .school-main .card{max-width:100%}.school-main form{min-width:0}
 }
 @media(prefers-reduced-motion:reduce){button,nav a{transition:none!important;transform:none!important}}
+/* Shared navigation for dashboard, monitor, classes, reports and administration. */
+:root { --rail-size:clamp(210px,18vw,258px); --accent:#7be5c8; --accent-well:#113d39; --focus:#9df5dc; }
+body { background:#0b1320; }
+main.panel,main.school-main:not(.room-main) { width:min(1280px,95%); padding-block:24px 5rem; }
+.panel section,.login section,.school-main .card,details,.class-grid .class-link { border-radius:16px; padding:clamp(14px,1.6vw,22px); box-shadow:none; }
+.grid,.school-main .class-grid { gap:13px; grid-template-columns:repeat(auto-fit,minmax(min(100%,252px),1fr)); }
+button,.school-main button,nav a,.banner nav a { min-height:42px; font-size:.88rem; padding:8px 14px; border-radius:10px; }
+button:not(:disabled):hover,.school-main button:not(:disabled):hover { transform:none; filter:none; border-color:var(--focus); }
+:is(button,a,input,select,summary):focus-visible { outline:2px solid var(--focus); outline-offset:3px; }
+h1,.banner h1 { font-size:clamp(1.35rem,2.3vw,1.85rem); margin-bottom:14px; }
+header { margin-bottom:18px; padding-bottom:14px; }
+.rail-switch,.rail-handle { display:none; }
+main:is(.school-main,.panel) nav.portal-rail { position:fixed; inset:0 0 0 auto; width:var(--rail-size); height:100dvh; margin:0; padding:24px 14px; overflow-y:auto; z-index:50; display:flex; flex-flow:column nowrap; align-items:stretch; gap:6px; border-left:1px solid #283c54; background:#101d2e; }
+main nav.portal-rail:before { content:'پرتال مدرسه'; color:var(--accent); font-size:1.12rem; font-weight:700; padding:4px 12px 18px; border-bottom:1px solid var(--edge); margin-bottom:12px; }
+main nav.portal-rail a { flex:none; justify-content:flex-start; text-align:right; width:100%; min-height:46px; padding:10px 12px; line-height:1.7; background:transparent; border-color:transparent; color:#deebfa; }
+main nav.portal-rail a:before { content:''; flex:none; width:7px; height:7px; border-radius:3px; background:#6b87a5; }
+main nav.portal-rail a:is(:hover,:focus-visible) { color:#a8ffe5; background:#17423f; border-color:#30645d; }
+main nav.portal-rail a:hover:before { background:var(--accent); }
+@media(min-width:901px){ body:has(.portal-rail) { padding-right:var(--rail-size); } }
+@media(max-width:900px){
+  main:has(.portal-rail) { padding-top:66px!important; }
+  main .rail-switch { display:block; position:fixed; right:12px; top:10px; width:144px; height:44px; opacity:0; z-index:54; cursor:pointer; margin:0; }
+  main .rail-handle { display:flex; align-items:center; justify-content:center; position:fixed; top:10px; right:12px; width:144px; height:44px; background:#173547; color:#adf7df; border:1px solid #376375; border-radius:12px; z-index:53; font-weight:700; }
+  .rail-switch:focus-visible+.rail-handle { outline:2px solid var(--focus); }
+  main:is(.school-main,.panel) nav.portal-rail { display:none; width:min(82vw,300px); padding-top:66px; box-shadow:-8px 0 24px #03081280; }
+  .rail-switch:checked+.rail-handle+nav.portal-rail { display:flex; }
+  main nav.portal-rail:before { display:none; }
+  main .rail-switch:checked+.rail-handle:before { content:'×'; margin-left:8px; }
+  main.panel,main.school-main:not(.room-main) { width:94%; }
+  .panel section,.school-main .card,details { max-width:100%; overflow-x:auto; }
+}
