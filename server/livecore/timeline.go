@@ -33,12 +33,19 @@ func (l *link) recording(c *Capture) {
 		}
 	}
 }
+
+// ReadRTP owns a fresh backing buffer per packet. The recording clock
+// rewrites timestamps, never payload bytes. Give it an independent header
+// and cap the shared slice so append cannot overwrite trailing packet data.
+func recordPacket(p *rtp.Packet) *rtp.Packet {
+	return &rtp.Packet{Header: rtp.Header{Version: p.Version, Marker: p.Marker, PayloadType: p.PayloadType, SequenceNumber: p.SequenceNumber, Timestamp: p.Timestamp, SSRC: p.SSRC}, Payload: p.Payload[:len(p.Payload):len(p.Payload)]}
+}
 func (r *trackRecorder) write(p *rtp.Packet) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.queue != nil {
 		select {
-		case r.queue <- arrival{p.Clone(), time.Now()}:
+		case r.queue <- arrival{recordPacket(p), time.Now()}:
 		default:
 		}
 	}

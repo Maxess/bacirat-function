@@ -100,7 +100,7 @@ func (l *link) receive(t *webrtc.TrackRemote, q chan arrival) {
 		}
 		if q != nil {
 			select {
-			case q <- arrival{pkt.Clone(), time.Now()}:
+			case q <- arrival{recordPacket(pkt), time.Now()}:
 			default:
 			}
 		}

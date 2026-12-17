@@ -460,6 +460,9 @@ func main() {
 		if r < 3 {
 			size++
 		}
+		if os.Getenv("FULL_ROOM") == "1" {
+			size = 60
+		}
 		for i := 0; i < size; i++ {
 			c := join(r, i)
 			room = append(room, c)

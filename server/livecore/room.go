@@ -105,6 +105,7 @@ const (
 
 type Event struct {
 	boardFrame []byte
+	wire       []byte    // immutable standard JSON, shared across WebSocket writers
 	Supervised *bool     `json:",omitempty"`
 	Presence   *Presence `json:",omitempty"`
 	View       *View     `json:",omitempty"`
@@ -380,7 +381,7 @@ func (st *state) emit(e Event) {
 			}
 			return
 		}
-		var frame []byte
+		var frame, wire []byte
 		for _, s := range st.people {
 			out := e
 			if e.Kind == Drawn && s.compactBoard.Load() {
@@ -391,6 +392,12 @@ func (st *state) emit(e Event) {
 				out.boardFrame = frame
 			} else {
 				out.Points = append([]Point(nil), e.Points...)
+				if len(st.people) > 1 {
+					if wire == nil {
+						wire, _ = json.Marshal(struct{ Event Event }{e})
+					}
+					out.wire = wire
+				}
 			}
 			select {
 			case s.events <- out:

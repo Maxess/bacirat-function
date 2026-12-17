@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/pprof"
 	"strconv"
 	"syscall"
 	"time"
@@ -23,7 +24,19 @@ func main() {
 	port := flag.Uint("port", 7896, "loopback port")
 	media := flag.String("media-credentials", "", "optional private JSON for isolated media rooms only")
 	network := flag.String("pion-config", "", "private JSON with Network and optional Capture")
+	profile := flag.String("cpu-profile", "", "offline diagnostic profile (new private file; stop gracefully)")
 	flag.Parse()
+	if *profile != "" {
+		f, err := os.OpenFile(*profile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer f.Close()
+		if err := pprof.StartCPUProfile(f); err != nil {
+			log.Fatal(err)
+		}
+		defer pprof.StopCPUProfile()
+	}
 	u, e := url.Parse(*origin)
 	if e != nil || u.Scheme != "https" || u.Host == "" || *origin != "https://"+u.Host {
 		log.Fatal("invalid origin")

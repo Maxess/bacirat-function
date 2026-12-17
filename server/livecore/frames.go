@@ -79,7 +79,8 @@ func (g *frameGate) drain(w sink, flush bool) error {
 					return err
 				}
 			}
-			g.frame = nil
+			clear(g.frame)
+			g.frame = g.frame[:0]
 			g.started = false
 			g.synced = true
 		}

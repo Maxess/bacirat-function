@@ -1,6 +1,9 @@
 package livecore
 
 import (
+	"context"
+	"runtime/pprof"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -272,7 +275,7 @@ func (s *Session) offer(c command) (string, error) {
 			if q != nil {
 				defer close(q)
 			}
-			l.receive(t, q)
+			pprof.Do(context.Background(), pprof.Labels("lesson", s.room.key.Lesson, "source", strconv.Itoa(int(l.source))), func(context.Context) { l.receive(t, q) })
 
 		})
 	} else {

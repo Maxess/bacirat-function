@@ -1,6 +1,7 @@
 package livecore
 
 import (
+	"bufio"
 	"fmt"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4/pkg/media/ivfwriter"
@@ -54,7 +55,7 @@ func (c *Capture) segment(k Key, l *link, composite bool, end *int64) chan arriv
 		defer f.Close()
 		var w sink
 		if l.audio() {
-			w, err = oggwriter.NewWith(f, 48000, 2)
+			w, err = oggwriter.NewWith(&audioBuffer{bufio.NewWriterSize(f, 4096), f}, 48000, 2)
 		} else {
 			w, err = ivfwriter.NewWith(f, ivfwriter.WithFrameRate(1, 90000), ivfwriter.WithDirectPTS())
 		}
@@ -166,4 +167,18 @@ var movieRoom = regexp.MustCompile(`^pion:bell-[1-9][0-9]*-[a-f0-9]{24}$`)
 func captureSpace(dir string) bool {
 	var st syscall.Statfs_t
 	return syscall.Statfs(dir, &st) == nil && uint64(st.Bavail)*uint64(st.Bsize) > 512<<20
+}
+
+// OggWriter.NewWith closes the stream. Coalesce small Opus writes but
+// never publish a completed segment if the last buffered write failed.
+type audioBuffer struct {
+	*bufio.Writer
+	file *os.File
+}
+
+func (b *audioBuffer) Close() error {
+	if err := b.Flush(); err != nil {
+		return err
+	}
+	return b.file.Close()
 }

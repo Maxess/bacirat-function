@@ -426,6 +426,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
+			if e.wire != nil {
+				ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if ws.WriteMessage(websocket.TextMessage, e.wire) != nil {
+					return
+				}
+				continue
+			}
 			if send(ws, struct{ Event Event }{e}) != nil {
 				return
 			}
