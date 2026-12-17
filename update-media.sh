@@ -16,14 +16,14 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
-rev=2a2ed90602c08b0a46d3ba59052f4fd8cf0c0b74
-sha=6d6e8c2d5dd3ae2d9f840ce13b6366193fd6b1d625dcda15316090d858521aed
+rev=2526190ba0f1e97e3ec5505b3dcdfe4908817b78
+sha=100abdebc567303b5dc6e55fb69ef4b9a0c6be1d81e09fe8cd5ae059c5ea6c56
 room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/2a2ed90602c08b0a46d3ba59052f4fd8cf0c0b74/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "26ce4fe1f61a71524dfabbc1d210754faff8309ffdedfd95c96468f91f6cab64  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/2526190ba0f1e97e3ec5505b3dcdfe4908817b78/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "e3cb6058093d5b9cf917042d950e3487e26bac3c0a658627fd4e19301203182f  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -52,7 +52,7 @@ if [[ ${1:-} == --monitor ]];then
     targets+=(server/livecore/scripts/render.py server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
   fi
   if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
-    sed -E 's/ui=class(2[0-8]|1[0-9]|[3-9])/ui=class29/' "$room/index.php" >"$work/monitor/index.php"
+    sed -E 's/ui=class([12][0-9]|[3-9])([^0-9]|$)/ui=class30\2/g' "$room/index.php" >"$work/monitor/index.php"
     php -l "$work/monitor/index.php"
     targets+=("$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$room/index.php")
   fi
@@ -106,7 +106,7 @@ monitor_files
 cp "$work/monitor/transport.py" "$work/overlay/server/recorder/transport.py"
 cp "$work/monitor/pion-room.js" "$work/overlay/$room/assets/"
 cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
-sed -Ei 's/ui=class(2[0-8]|1[0-9]|[3-9])/ui=class29/' "$work/overlay/$room/index.php"
+sed -Ei 's/ui=class([12][0-9]|[3-9])([^0-9]|$)/ui=class30\2/g' "$work/overlay/$room/index.php"
 cp "$work/monitor/monitor.php" "$work/overlay/server/portal/monitor.php"
 cp "$work/monitor/dashboard.php" "$work/overlay/server/portal/dashboard.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
