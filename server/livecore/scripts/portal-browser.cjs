@@ -75,6 +75,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
     }
     try{
         const a=await enter('teacher');
+        assert.equal(await a.$('#join'),null);
         const library='#lesson-library div button';
         await a.waitForSelector(library,{visible:true,timeout:4000});
         assert.match(await a.$eval(library,n=>n.textContent),/705/);
@@ -119,6 +120,10 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>document.querySelector('#board-stage').style.transform==='scale(1)',{timeout:3000});
         await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false});
         console.log('PASS two-finger zoom + pan and reset');
+        await a.evaluate(()=>document.querySelector('#board-laser').click());
+        await a.mouse.click(box.left+35,box.top+25);
+        await b.waitForSelector('.laser-dot',{timeout:3000});
+        await a.evaluate(()=>{document.querySelector('#board-pen').click();document.querySelector('#pen-width').value=12;});
         await a.mouse.move(box.left+20,box.top+20);
         await b.waitForSelector('.ink-tip',{timeout:3000});
         assert.ok(!await b.$eval('#board-ink',c=>c.getContext('2d').getImageData(0,0,1280,800).data.some(v=>v)));
@@ -137,6 +142,7 @@ module.exports=async function test(browser,origin,ticket,fixture){
         await b.waitForFunction(()=>!document.querySelector('#board-ink').getContext('2d').getImageData(0,0,1280,800).data.some(v=>v),{timeout:3000});
         await a.evaluate(()=>document.querySelector('[title="بازگشت قلم"]').click());
         await b.waitForFunction(hasInk,{timeout:3000});
+        await a.$eval('.board-toolbar',n=>n.scrollIntoView({block:'center'}));
         await a.click('#board-colors');await a.click('button[data-ink="2"]');
         assert.equal(await a.$eval('#board-colors',n=>n.getAttribute('aria-expanded')),'false');
         await a.evaluate(()=>[...document.querySelectorAll('.board-toolbar button')].find(b=>b.textContent==='بازگشت قلم').click());
@@ -166,17 +172,22 @@ module.exports=async function test(browser,origin,ticket,fixture){
         }
         await a.evaluate(()=>document.querySelector('#screen-toggle').click());
         await b.waitForSelector('#screen-panel[hidden]',{timeout:5000});
-        await a.evaluate(async()=>{
-            const c=document.createElement('canvas');c.width=c.height=48;
-            const g=c.getContext('2d');g.fillStyle='red';g.fillRect(0,0,48,48);
-            const file=new File([await new Promise(ok=>c.toBlob(ok))],'sample.png',{type:'image/png'});
-            const click=HTMLInputElement.prototype.click;
-            HTMLInputElement.prototype.click=function(){const dt=new DataTransfer();dt.items.add(file);this.files=dt.files;this.dispatchEvent(new Event('change'));};
-            document.querySelector('#present-file').click();HTMLInputElement.prototype.click=click;
-        });
-        await b.waitForFunction(()=>{const p=document.querySelector('#board-paper').getContext('2d').getImageData(640,400,1,1).data;return p[0]>180&&p[1]<80;},{timeout:8000});
+        async function presentImage(){
+            await a.evaluate(async()=>{
+                const c=document.createElement('canvas');c.width=c.height=48;
+                const g=c.getContext('2d');g.fillStyle='red';g.fillRect(0,0,48,48);
+                const file=new File([await new Promise(ok=>c.toBlob(ok))],'sample.png',{type:'image/png'});
+                const click=HTMLInputElement.prototype.click;
+                HTMLInputElement.prototype.click=function(){const dt=new DataTransfer();dt.items.add(file);this.files=dt.files;this.dispatchEvent(new Event('change'));};
+                document.querySelector('#present-file').click();HTMLInputElement.prototype.click=click;
+            });
+            await b.waitForFunction(()=>{const p=document.querySelector('#board-paper').getContext('2d').getImageData(640,400,1,1).data;return p[0]>180&&p[1]<80;},{timeout:8000});
+        }
+        await presentImage();
         await b.click('#full-file');
         await b.waitForSelector('#board.expanded',{timeout:3000});
+        await a.click('#full-file');await a.waitForSelector('#board.expanded');
+        await a.click('#focus-file');await a.waitForSelector('.board-toolbar',{hidden:true,timeout:2000});await a.click('#focus-file');
         await a.click('#close-file');
         await b.waitForSelector('#board:not(.expanded)',{timeout:3000});
         if(process.env.TEST_WEBM){
@@ -239,6 +250,18 @@ module.exports=async function test(browser,origin,ticket,fixture){
             await a.evaluate(()=>document.querySelector('#record-start').click());
             await b.waitForFunction(()=>document.querySelector('#status-dot[data-recording=yes]'),{timeout:8000});
             await b.waitForFunction(()=>document.querySelector('#audio-tracks audio')?.currentTime>0,{timeout:8000});
+        }
+        if(process.env.MOVIE_TEST){
+            await a.waitForSelector('[data-movie-view=board]:enabled');
+            await presentImage();
+            await a.waitForSelector('[data-movie-view=screen][aria-pressed=false]',{timeout:4000});
+            const rect=await a.$eval('#board-ink',c=>{c.scrollIntoView({block:'center'});return c.getBoundingClientRect().toJSON()});
+            await a.evaluate(()=>document.querySelector('#board-pen').click());
+            await a.mouse.move(rect.left+rect.width*.4,rect.top+rect.height*.5);await a.mouse.down();
+            await a.mouse.move(rect.left+rect.width*.6,rect.top+rect.height*.5,{steps:8});await a.mouse.up();
+            await b.waitForFunction(hasInk,{timeout:3000});
+            await new Promise(ok=>setTimeout(ok,1800));await a.click('#close-file');
+            console.log('PASS live file ink with separate share excluded');
         }
         await a.evaluate(()=>document.querySelector('#camera').click());
         await b.waitForFunction(()=>document.querySelector('#camera-strip video')?.videoWidth>0,{timeout:8000});

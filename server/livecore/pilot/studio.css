@@ -1,0 +1,46 @@
+/* Scoped to the scheduled room; no runtime stylesheets or icon downloads. */
+#classroom[data-scheduled=yes] { --studio-edge:#354860; --studio-mint:#65e4c5; }
+#classroom[data-scheduled=yes] :is(.waiting,.board-card,.screen-panel,.access-menu,.wake-menu) {
+    border:1px solid var(--studio-edge); border-radius:18px; background:linear-gradient(135deg,#172637,#101b2b); color:#e7eef8;
+}
+#classroom[data-scheduled=yes] .board-toolbar { background:#101b2b!important; color:#d9e6f5; padding:7px!important; }
+#classroom[data-scheduled=yes] .board-toolbar button:not([data-ink]):not([data-movie-view]) {
+    border:1px solid var(--studio-edge)!important; color:#d8e6f7!important; background:#1d3045!important;
+    min-block-size:36px; white-space:nowrap; border-radius:11px; transition:background .16s,color .16s,transform .16s!important;
+}
+#classroom[data-scheduled=yes] .board-toolbar button:not([data-ink]):is([aria-pressed=true],[aria-expanded=true]) {
+    background:#114b47!important; color:#a4ffe8!important; border-color:var(--studio-mint)!important; box-shadow:inset 0 -3px #51d5b1!important;
+}
+#classroom[data-scheduled=yes] .board-toolbar button:not([data-ink]):hover:not(:disabled) { border-color:#93badb!important; }
+#classroom .board-toolbar button:disabled { opacity:.44; cursor:not-allowed!important; }
+#classroom .board-toolbar button:focus-visible { outline:2px solid #9bcaff; outline-offset:2px; }
+#classroom #pen-width { width:clamp(62px,9vw,108px); padding:0; margin:0; accent-color:var(--studio-mint); direction:ltr; cursor:pointer; }
+#pen-width+output { font-size:12px; font-variant-numeric:tabular-nums; min-width:2ch; color:#94f5de; }
+#classroom .laser-dot { box-shadow:0 0 0 5px #ff365a45,0 0 16px 6px #ff365a99!important; }
+#classroom [data-movie-view] { position:static!important; z-index:auto!important; }
+#classroom :is(.access-menu,.wake-menu) { z-index:30; box-shadow:0 16px 38px #02071380; }
+#classroom[data-scheduled=yes] #board.expanded { inset:0; width:100%; height:100dvh; box-sizing:border-box; border:0; border-radius:0; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#classroom #board.expanded .board-toolbar { flex-wrap:nowrap!important; overflow-x:auto; scrollbar-width:thin; flex:none; }
+#classroom #board.expanded .board-toolbar>* { flex:none; flex-wrap:nowrap!important; }
+#classroom #board.expanded:has(#full-file:not([hidden])) .board-toolbar { padding:3px!important; }
+#classroom #board.expanded #full-file { position:sticky; inset-inline-start:0; z-index:1; }
+@media (prefers-reduced-motion:no-preference) {
+    #classroom :is(.board-toast,.access-menu,.wake-menu,#lesson-library):not([hidden]) { animation:studio-enter .19s ease-out; }
+    #classroom button:is(:hover,:focus-visible,[aria-pressed=true]) svg path { animation:studio-draw .36s ease-out; }
+    #classroom .board-toolbar button:active:not(:disabled) { transform:scale(.95); }
+    @keyframes studio-enter { from { opacity:.2; transform:translateY(5px); } }
+    @keyframes studio-draw { from { stroke-dasharray:100; stroke-dashoffset:100; } to { stroke-dasharray:100; stroke-dashoffset:0; } }
+}
+#classroom .board-toolbar button { scroll-margin-block-start:6rem; }
+#classroom #board:not(.expanded) .board-toolbar { scroll-margin-top:6rem; }
+#focus-file { display:none; }
+#classroom #board.expanded:has(#full-file:not([hidden])) #focus-file {
+    display:grid; place-items:center; position:absolute; inset-inline-end:max(8px,env(safe-area-inset-left));
+    bottom:max(8px,env(safe-area-inset-bottom)); z-index:3; width:40px; height:40px; padding:0;
+    color:white; background:#112336cf; border:1px solid #ffffff65; border-radius:50%;
+}
+#classroom #board.file-focus :is(.board-toolbar,#speakers,#movie-timeline,#close-file) { display:none!important; }
+#classroom[data-scheduled=yes] .room-top { background:#101e30; border-color:#34495f; box-shadow:0 5px 18px #0002; }
+#classroom[data-scheduled=yes] .room-panel { border-color:#34495f; border-radius:16px; }
+#classroom[data-scheduled=yes] .room-panel-head { background:#182b40; border-radius:16px 16px 0 0; color:#e4efff; }
+#classroom[data-scheduled=yes] #movie-timeline { accent-color:var(--studio-mint); background:#14243a; }

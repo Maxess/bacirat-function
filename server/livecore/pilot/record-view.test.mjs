@@ -7,9 +7,10 @@ test('staff choices target individual publishers; only board pixels go to the ar
     const code=readFileSync(new URL('./portal-room.js',import.meta.url),'utf8');
     const buttons={},timers=new Set(),tiles=new Map();
     let fail=false, frames=0, board=false,track;
-    const canvas={};let drawn=[];
+    const canvas={},paper={};let drawn=[];
     const context=new Proxy({drawImage(v){
         if(fail){fail=false;throw Error('source ended');}
+        if(v===paper)drawn.push('paper');
         if(v===canvas){board=true;drawn.push('board');}
         if(v.kind)throw Error('live media must not be composited');
         if(v.getContext)frames++;
@@ -20,7 +21,7 @@ test('staff choices target individual publishers; only board pixels go to the ar
         querySelector:()=>host,querySelectorAll:()=>Object.values(buttons),addEventListener(){},removeEventListener(){}};
     const choices=[],people=new Map([['teacher',{SID:'T',Sources:64}],['student-1',{SID:'A',Sources:6}],['student-2',{SID:'B',Sources:6}]]);
     const env={send:c=>choices.push(c),displayName:u=>u,document,tiles,canvas,staff:true,identity:'teacher',root:{dataset:{movies:'yes'}},bar:host,
-        el:()=>null,info(){},view:{Zoom:100,X:500,Y:500},deck:null,rendered:false,
+        el:()=>null,info(){},view:{Zoom:100,X:500,Y:500},deck:null,paper,book:'file-test',isDeck:()=>true,isText:()=>false,ready:true,writers:new Map(),rendered:false,
         setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},room:{people,media:{maintain:()=>()=>{}}}};
     vm.runInNewContext(code.slice(code.indexOf('let archiveStop,'),code.indexOf('const menu=el'))+
         `viewButton('camera',bar,'student-1');viewButton('screen',bar,'student-2');recordSession=true;archiveBoard();`,env);
@@ -34,6 +35,10 @@ test('staff choices target individual publishers; only board pixels go to the ar
     const n=frames;fail=true;[...timers][0]();assert.equal(frames,n);
     [...timers][0]();assert.equal(frames,n+1);
     tiles.clear();board=false;[...timers][0]();assert.ok(board);
+    env.deck={};env.rendered=true;drawn=[];[...timers][0]();
+    assert.deepEqual(drawn,['paper','board']);
+    env.syncFileRecording();assert.equal(choices.at(-1).Rights,4);assert.equal(choices.at(-1).Enabled,false);
+    env.deck=null;env.syncFileRecording();assert.equal(choices.at(-1).Enabled,true);
     const old=track;track.onended();assert.notEqual(old,track);assert.equal(timers.size,1);
 });
 

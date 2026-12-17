@@ -116,3 +116,14 @@ test('independent variation supports multiple regression but not collinear activ
  const models=Array.from({length:12},(_,i)=>({At:1,N:10,X:[1,i+5,i%3,i%3,0,0],Mean:[.1+i*.01+(i%3)*.02,10+i*3,1]}));
  const p=profile({at:2,rooms:[],models});assert.ok(Math.abs(p.costs[1][1]-3)<1e-6);assert.equal(p.costs[2],null);assert.equal(p.costs[3],null);
 });
+
+test('pen width survives page replay without exceeding 96 points',()=>{
+ const [pack,width]=run('function sizedPath','function stroke(line','[sizedPath,pathWidth]');
+ const points=Array.from({length:94},(_,i)=>({X:65535-i,Y:i}));
+ for(let w=1;w<=16;w++){
+    const wire=JSON.parse(JSON.stringify(pack(points,0,w)));
+    assert.ok(wire.length<=96);assert.equal(width(wire,0),w);
+    assert.deepEqual(wire.slice(-94),points);
+ }
+ assert.equal(pack(points,5,9),points);assert.equal(pack(points,4,9),points);
+});

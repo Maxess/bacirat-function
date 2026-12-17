@@ -26,6 +26,8 @@ const symbols={
     'دعوت مهمان':'M14 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0M2 21a7 6 0 0 1 14 0M19 8v6m-3-3h6',
     'پایان کلاس':'M12 2v9M6 5a9 9 0 1 0 12 0',
     done:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',
+    tools:'M3 6h18M3 12h18M3 18h18M7 4v4m9 2v4m-7 2v4',
+    laser:'M2 12h5m10 0h5M12 2v5m0 10v5M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
     pen:'M4 16L16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4'
 };
 function glyph(key,size=19){
@@ -210,17 +212,19 @@ function chat(user,text){
 const canvas=el('board-ink'),ctx=canvas.getContext('2d');canvas.width=1280;canvas.height=800;
 const expand=el('board-expand');
 const zoom=el('board-zoom'),minus=el('board-zoom-out'),plus=el('board-zoom-in'),shared=el('board-zoom-shared');
-const pan=button('',()=>{moving=!moving;points=[];drag=null;renderView();});
+const pan=button('',()=>{laser=false;moving=!moving;points=[];drag=null;renderView();});
 pan.append(glyph('move'));pan.title='جابه‌جایی بخش بزرگ‌شده';pan.setAttribute('aria-label',pan.title);
 let view={Zoom:100,X:500,Y:500},moving=false,drag=null,lastPan=0;
 function renderView(){
     const {Zoom,X,Y}=view,stage=el('board-stage');
     stage.style.transformOrigin=`${X/10}% ${Y/10}%`;stage.style.transform=`scale(${Zoom/100})`;
     (staff?zoom:shared).textContent=Zoom.toLocaleString('fa-IR')+'٪';
-    if(!staff)return;
     if(Zoom===100)moving=false;
-    plus.disabled=Zoom>=400;minus.disabled=pan.disabled=Zoom<=100;
-    penButton.setAttribute('aria-pressed',String(!moving));pan.setAttribute('aria-pressed',String(moving));canvas.style.cursor=moving?'grab':'crosshair';
+    if(staff){plus.disabled=Zoom>=400;minus.disabled=pan.disabled=Zoom<=100;}
+    laserButton.setAttribute('aria-pressed',String(laser));
+    erase.setAttribute('aria-pressed',String(!moving&&!laser&&ink===5));
+    thickness.disabled=laser||moving||ink>=4;
+    penButton.setAttribute('aria-pressed',String(!laser&&!moving&&ink!==5));pan.setAttribute('aria-pressed',String(moving));canvas.style.cursor=moving?'grab':'crosshair';
 }
 function publishView(v){send({Op:'view',Page:currentPage(),View:v});}
 function shiftView(e){
@@ -257,7 +261,15 @@ const closeFile=button('×',()=>closeDeck()),fullFile=button('تمام‌صفح�
 fullFile.id='full-file';closeFile.id='close-file';closeFile.title='بستن فایل';closeFile.setAttribute('aria-label',closeFile.title);
 closeFile.style.cssText='position:absolute;inset-inline-end:10px;top:8px;z-index:3;background:#a42344;color:white;border-radius:50%;width:34px;height:34px;padding:0;font-size:22px';
 closeFile.hidden=fullFile.hidden=true;
-if(staff)el('board-scroll').after(closeFile);else bar.append(fullFile);
+if(staff)el('board-scroll').after(closeFile);
+const focusFile=button('',()=>{
+    const focused=el('board').classList.toggle('file-focus');
+    focusFile.setAttribute('aria-pressed',String(focused));
+    focusFile.title=focused?'نمایش ابزارها':'پنهان کردن ابزارها';
+    focusFile.setAttribute('aria-label',focusFile.title);
+});
+focusFile.id='focus-file';focusFile.title='پنهان کردن ابزارها';focusFile.setAttribute('aria-label',focusFile.title);
+focusFile.append(glyph('tools'));el('board').append(focusFile);bar.prepend(fullFile);
 let fileFullscreen=false;
 document.addEventListener('fullscreenchange',()=>{
     if(document.fullscreenElement===el('board')){fileFullscreen=true;fullFile.textContent='بازگشت';}
@@ -288,6 +300,7 @@ function fitMedia(source,w,h){
 }
 function routeDeck(){
     fullFile.hidden=!isDeck();
+    if(!isDeck()&&el('board').classList.contains('file-focus'))focusFile.click();
     if(!isDeck()&&fileFullscreen)document.exitFullscreen().catch(()=>{});
     else if(!isDeck()&&fullFile.textContent==='بازگشت')expand.click();
     clearInterval(deckTimer);
@@ -295,7 +308,7 @@ function routeDeck(){
         const [user,source]=JSON.parse(key);
         if(source!=='screen'||!(user===identity?staff:room.people.get(user)?.Staff))continue;
         tile.hidden=isDeck();
-        if(isDeck()&&!staff){
+        if(isDeck()&&!deck){
             const v=tile.querySelector('video');
             let lastFrame=-1;
             const drawFrame=()=>{
@@ -316,6 +329,7 @@ function closeDeck(reset=true){
     clearInterval(d.timer);d.video?.pause();d.image?.close();disposePDF(d.pdf);
     if(d.url)URL.revokeObjectURL(d.url);
     if(local.get('screen')?.deck)stop('screen');
+    syncFileRecording();
     chooseFile.textContent='ارائه فایل';playFile.hidden=true;
     if(reset&&ready)flip(0,'');
 }
@@ -362,6 +376,7 @@ fileInput.onchange=async()=>{
             else paper.getContext('2d').drawImage(paper,0,0,1,1,0,0,1,1);
             imageTrack.requestFrame?.();
         },d.video?83:600);
+        syncFileRecording();
         const entry={id:'screen-toggle',deck:true,stream,stops:[]};local.set('screen',entry);
         for(const t of stream.getTracks())entry.stops.push(room.media.maintain(t.kind==='audio'?'screenAudio':'screen',t));
         closeFile.hidden=false;chooseFile.textContent='بستن فایل';send({Op:'page',Page:{Book:d.id,Number:1}});
@@ -480,6 +495,7 @@ async function renderRaster(doc,n){
 let previousBookPage,bookIdle;
 async function background(){
     clearTimeout(bookIdle);
+    bookSwitch.setAttribute('aria-pressed',String(isText(book)));chooseFile.setAttribute('aria-pressed',String(isDeck()));
     caption(bookSwitch,isText(book)?'بستن کتاب':'کتاب درس');
     arrange();
     const turn=++serial;
@@ -611,7 +627,7 @@ jump.onsubmit=e=>{
 };
 const compact=matchMedia('(max-width: 680px)');
 function arrange(){
-    for(const item of bar.querySelectorAll('button[title] > span'))if(item.parentElement!==expand)item.hidden=compact.matches;
+    for(const item of bar.querySelectorAll('button[title] > span'))if(item.parentElement!==expand&&item.parentElement.id!=='board-colors')item.hidden=compact.matches;
 }
 compact.addEventListener('change',arrange);arrange();
 const colors=['#168e85','#2272dc','#db3b52','#25283a','#f5be21','#ffffff'];
@@ -622,6 +638,30 @@ penButton.id='board-pen';penButton.title='بازگشت به قلم و نوشتن
 penButton.setAttribute('aria-label',penButton.title);penButton.append(nib);
 penButton.style.cssText='padding:6px;border-radius:9px;cursor:pointer';
 penBox.append(penButton);
+const thickness=document.createElement('input'),weight=document.createElement('output');
+thickness.type='range';thickness.min=1;thickness.max=16;thickness.value=4;thickness.id='pen-width';
+thickness.setAttribute('aria-label','ضخامت قلم');weight.htmlFor=thickness.id;
+thickness.oninput=()=>{weight.textContent=Number(thickness.value).toLocaleString('fa-IR');thickness.title='ضخامت قلم: '+weight.textContent;};
+thickness.oninput();
+let laser=false,lineWidth=4;
+const laserButton=button('',()=>{
+    if(laser)return chooseInk(ink);
+    chooseInk(ink===5?0:ink);laser=true;renderView();
+});
+laserButton.id='board-laser';laserButton.title='نشانگر لیزری';laserButton.setAttribute('aria-label',laserButton.title);laserButton.append(glyph('laser'));
+penBox.append(thickness,weight,laserButton);
+// A cursor-only preview never enters the page journal or undo stack.
+function pointLaser(e){
+    const r=canvas.getBoundingClientRect(),unit=x=>Math.round(Math.max(0,Math.min(1,x))*65535);
+    if(!r.width||!r.height)return;
+    const p={X:unit((e.clientX-r.left)/r.width),Y:unit((e.clientY-r.top)/r.height)};
+    writer(identity,p,6);
+    const now=performance.now();
+    if(now-lastHover>=Math.max(85,previewDelay())){
+        lastHover=now;send({Op:'preview',Points:[p,p,p],Ink:2,Page:currentPage()});
+    }
+}
+
 const palette=document.createElement('div'),picker=button('',()=>{
     palette.hidden=!palette.hidden;picker.setAttribute('aria-expanded',String(!palette.hidden));
     if(!palette.hidden){
@@ -647,7 +687,7 @@ const swatches=['سبز','آبی','قرمز','مشکی','برجسته‌ساز']
     b.style.margin='4px';palette.append(b);return b;
 });
 function chooseInk(i){
-    closePalette();erase.setAttribute('aria-pressed',String(i===5));
+    laser=false;closePalette();erase.setAttribute('aria-pressed',String(i===5));
     if(i!==5)sample.style.background=colors[i];
     moving=false;drag=null;ink=i;renderView();nib.style.color=i===5?'#64748b':colors[i];
     swatches.forEach((b,j)=>{b.setAttribute('aria-pressed',String(j===i));b.style.outline=j===i?'2px solid var(--ink)':'none';b.style.outlineOffset='2px';});
@@ -695,6 +735,7 @@ preview.onclick=()=>{
 el('board-chat-close').onclick=dismissMessage;
 expand.onclick=()=>{
     const open=el('board').classList.toggle('expanded');expand.setAttribute('aria-pressed',String(open));
+    if(!open&&el('board').classList.contains('file-focus'))focusFile.click();
     if(!open){pendingChat=null;dismissMessage();joinToast.hidden=true;fullFile.textContent='تمام‌صفحه';if(fileFullscreen)document.exitFullscreen().catch(()=>{});}
 };
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&el('board').classList.contains('expanded')){if(!detail.hidden)dismissMessage();else expand.click();}});
@@ -723,8 +764,9 @@ function writer(user,p,style=ink){
         tag.tip.style.cssText='pointer-events:none;position:absolute;z-index:5;border-radius:50%;border:2px solid white;box-shadow:0 0 0 1px #18384e77,0 2px 5px #0003;transform:translate(-50%,-50%);box-sizing:border-box';
         el('board-stage').append(tag.tip,tag);writers.set(user,tag);
     }
+    tag.tip.classList.toggle('laser-dot',style===6);tag.point=p;
     tag.style.left=(100*p.X/65535)+'%';tag.style.top=(100*p.Y/65535)+'%';
-    Object.assign(tag.tip.style,{left:tag.style.left,top:tag.style.top,background:style===5?'#ffffff44':colors[style],width:style===5?'4.375%':(1000/view.Zoom)+'px',aspectRatio:'1'});
+    Object.assign(tag.tip.style,{left:tag.style.left,top:tag.style.top,background:style===6?'#ff284e':style===5?'#ffffff44':colors[style],width:style===5?'4.375%':(1000/view.Zoom)+'px',aspectRatio:'1'});
     tag.style.fontSize='11px';tag.style.transformOrigin=(p.X>32767?'right':'left')+' '+(p.Y>32767?'bottom':'top');
     tag.style.transform=`translate(${p.X>32767?'-100%':'0'},${p.Y>32767?'-100%':'0'}) scale(${100/view.Zoom}) translate(${p.X>32767?-7:7}px,${p.Y>32767?-7:7}px)`;
     clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(user),950);
@@ -758,9 +800,21 @@ function dropPreview(user){
     const old=previews.get(user);if(!old)return;
     clearTimeout(old.timer);previews.delete(user);refreshPreview();
 }
-function stroke(line,style=0,ctx=canvas.getContext('2d')){
+// Preserve the six existing ink IDs. A tiny backtracking prefix encodes
+// non-default widths within the existing 96-point journal/preview format.
+function sizedPath(path,style,width){
+    if(style>=4||width===4)return path;
+    const p=path[0];return [p,{X:p.X^width,Y:p.Y^17},...path];
+}
+function pathWidth(path,style){
+    const [a,b,c]=path;
+    if(style>=4||path.length<4||a.X!==c.X||a.Y!==c.Y||(a.Y^b.Y)!==17)return 4;
+    const w=a.X^b.X;return w>=1&&w<=16?w:4;
+}
+function stroke(line,style=0,ctx=canvas.getContext('2d'),width=pathWidth(line,style)){
+    if(width!==4&&pathWidth(line,style)!==4)line=line.slice(2);
     ctx.lineJoin='round';
-    ctx.save();ctx.strokeStyle=colors[style];ctx.lineWidth=style===5?56:style===4?18:4;ctx.lineCap='round';
+    ctx.save();ctx.strokeStyle=colors[style];ctx.lineWidth=style===5?56:style===4?18:width;ctx.lineCap='round';
     if(style===5)ctx.globalCompositeOperation='destination-out';if(style===4)ctx.globalAlpha=0.3;
     ctx.beginPath();for(const p of line)ctx.lineTo(p.X*1280/65535,p.Y*800/65535);ctx.stroke();ctx.restore();
 }
@@ -826,13 +880,13 @@ function draw(e,final=false){
             if(dx*dx+dy*dy<(final?0.000001:e.pointerType==='pen'?0.09:0.36))continue;
         }
         path.push(p);points.push(p);
-        if(points.length===96){pathSplit=true;send({Op:'draw',Points:points,Ink:ink,Page:currentPage()});points=[p];}
+        if(points.length===(ink<4&&lineWidth!==4?94:96)){pathSplit=true;send({Op:'draw',Points:sizedPath(points,ink,lineWidth),Ink:ink,Page:currentPage()});points=[p];}
     }
-    if(path.length>1)stroke(path,ink);
+    if(path.length>1)stroke(path,ink,ctx,lineWidth);
     writer(identity,points.at(-1));
     const now=performance.now();
     if(!final&&points.length>1&&now-lastPreview>=previewDelay()){
-        send({Op:'preview',Points:previewPoints(points),Ink:ink,Page:currentPage()});lastPreview=now;
+        send({Op:'preview',Points:sizedPath(previewPoints(points),ink,lineWidth),Ink:ink,Page:currentPage()});lastPreview=now;
     }
 }
 // Anchor the document coordinate under the original midpoint to the moving midpoint.
@@ -882,10 +936,13 @@ for(const type of ['pointerdown','pointermove','pointerup','pointercancel','lost
 canvas.onpointerdown=e=>{
     if(!ready||!(rights&8)||activePointer!=null||e.button!==0)return;
     activePointer=e.pointerId;canvas.setPointerCapture(e.pointerId);
+    if(laser)return pointLaser(e);
+    lineWidth=Number(thickness.value);
     if(moving){drag={...view,x:e.clientX,y:e.clientY};return;}
     points=[];pathSplit=false;lastPreview=performance.now();draw(e);
 };
 canvas.onpointermove=e=>{
+    if(laser&&ready&&(rights&8)&&(activePointer===e.pointerId||activePointer==null&&e.pointerType!=='touch'))return pointLaser(e);
     if(activePointer===null||activePointer===undefined){
         if(!ready||!(rights&8)||moving||e.pointerType==='touch')return;
         const r=canvas.getBoundingClientRect();if(!r.width||!r.height)return;
@@ -911,8 +968,8 @@ canvas.onpointerup=e=>{
     if(!points.length)return;
     draw(e,true);
     if(points.length===1&&pathSplit){points=[];return;}
-    if(points.length===1&&ink!==5){points.push(points[0]);stroke(points,ink);}
-    send({Op:'draw',Points:points,Ink:ink,Page:currentPage()});points=[];
+    if(points.length===1&&ink!==5){points.push(points[0]);stroke(points,ink,ctx,lineWidth);}
+    send({Op:'draw',Points:sizedPath(points,ink,lineWidth),Ink:ink,Page:currentPage()});points=[];
 };
 canvas.onlostpointercapture=canvas.onpointercancel=e=>{
     if(e.pointerId!==activePointer)return;
@@ -921,7 +978,9 @@ canvas.onlostpointercapture=canvas.onpointercancel=e=>{
 function event({Snapshot:s,Event:e,error,Preview}){
     if(Preview){
         const user=Preview.Member.User;if(!mayWrite(user))return;
-        dropPreview(user);writer(user,Preview.Points.at(-1),Preview.Ink||0);
+        dropPreview(user);
+        if(Preview.Ink===2&&Preview.Points.length===3&&Preview.Points.every(p=>p.X===Preview.Points[0].X&&p.Y===Preview.Points[0].Y))return writer(user,Preview.Points[0],6);
+        writer(user,Preview.Points.at(-1),Preview.Ink||0);
         const [a,b]=Preview.Points;
         if(Preview.Points.length===2&&a.X===b.X&&a.Y===b.Y)return;
         Preview.timer=setTimeout(()=>dropPreview(user),900);previews.set(user,Preview);refreshPreview();return;
@@ -952,6 +1011,7 @@ function event({Snapshot:s,Event:e,error,Preview}){
     if([1,2,3].includes(e.Kind))roster();
     if(e.Kind===16){recordingState(true);info('ضبط کلاس آغاز شد؛ میکروفون‌ها، صدای اشتراک و تصاویر انتخاب‌شده ضبط می‌شوند.');}
     if(e.Kind===12&&staff){roster();refreshViews();}
+    if((e.Kind===2||e.Kind===3)&&staff)refreshViews();
     if(e.Kind===1||e.Kind===4)boardNotice(e);
     if(e.Kind===2&&e.Member.Staff)boardState(e.Enabled);
     if(e.Kind===4){chat(e.Member.User,e.Text);if(e.Member.User===identity&&el('chat-text').value===e.Text)el('chat-text').value='';}
@@ -1053,7 +1113,21 @@ async function endBell(){
 let archiveStop,recordSession=false,owner=true,inviteButton;
 room.composite=true;
 let refreshArchive;
+// File transport is a screen track for live delivery only. While the
+// board is recorded, keep the composited board as the single movie source.
+let suppressedShare=false;
+function syncFileRecording(){
+    if(!staff||!ready||root.dataset.movies!=='yes')return;
+    const m=room.people.get(identity);if(!m)return;
+    const merge=!!deck&&recordSession&&[...room.people.values()].some(p=>(p.Sources&64)&&!(p.Excluded&64));
+    if(merge&&!suppressedShare&&!(m.Excluded&4)){
+        suppressedShare=true;send({Op:'record-view',User:identity,SID:m.SID,Rights:4,Enabled:false});
+    }else if(!merge&&suppressedShare){
+        suppressedShare=false;send({Op:'record-view',User:identity,SID:m.SID,Rights:4,Enabled:true});
+    }
+}
 function refreshViews(){
+    syncFileRecording();
     for(const b of document.querySelectorAll('[data-movie-view]'))b.updateView?.();
 }
 function viewButton(key,host,user=identity,belowVideo=false){
@@ -1061,11 +1135,11 @@ function viewButton(key,host,user=identity,belowVideo=false){
     const bit={board:64,camera:2,screen:4}[key];
     const label={board:'تخته',camera:'وب‌کم',screen:'اشتراک صفحه'}[key];
     const b=document.createElement('button');b.type='button';b.dataset.movieView=key;b.dataset.user=user;
-    b.style.cssText='font:inherit;font-size:11px;white-space:nowrap;border-radius:12px;padding:4px 9px;cursor:pointer;z-index:2;max-width:100%';
+    b.style.cssText='font:inherit;font-size:11px;white-space:nowrap;border-radius:12px;padding:4px 9px;cursor:pointer;z-index:auto;max-width:100%';
     if(belowVideo)Object.assign(b.style,{position:'static',display:'block',margin:'3px auto',fontSize:'10px',lineHeight:'16px',minHeight:'20px',padding:'1px 4px',borderRadius:'6px',whiteSpace:'normal'});
     b.updateView=()=>{
         const m=room.people.get(user),on=!(m?.Excluded&bit);
-        b.hidden=key==='board'&&!owner;
+        b.hidden=key==='board'&&!owner||key==='screen'&&user===identity&&suppressedShare;
         b.disabled=!m||(key==='board'&&!(m.Sources&64));
         b.setAttribute('aria-pressed',String(on));
         b.style.background=on?'#115e59':'#334155';b.style.color='white';b.style.border='1px solid '+(on?'#2dd4bf':'#94a3b8');
@@ -1096,8 +1170,11 @@ function archiveBoard(){
         g.save();try{
             g.fillStyle='white';g.fillRect(0,0,1280,800);
             g.translate((1-z)*view.X*1.28,(1-z)*view.Y*.8);g.scale(z,z);
-            if(rendered&&isText(book))g.drawImage(paper,0,0,1280,800);
+            if(rendered&&(isText(book)||isDeck()))g.drawImage(paper,0,0,1280,800);
             g.drawImage(canvas,0,0);
+            for(const tag of writers.values())if(tag.tip.classList.contains('laser-dot')){
+                g.fillStyle='#ff284e';g.beginPath();g.arc(tag.point.X*1280/65535,tag.point.Y*800/65535,8,0,2*Math.PI);g.fill();
+            }
         }finally{g.restore();}
     }
     let timer,track,stopped=false,failures=0,beat=false;
@@ -1230,29 +1307,32 @@ if(staff&&scheduled&&root.dataset.movies==='yes'){
         }catch(e){recordButton.disabled=false;info(e.message||'ضبط آغاز نشد.');}
     };
 }
+let waitRetry;
 async function enter(slot){
-    if(opening||closed||room.recovery)return;
+    if(opening||closed||room.recovery||epoch)return;
     opening=true;
     try{
         const result=await request(slot?'pion-open':'pion-ticket',slot?{slot}:{},AbortSignal.timeout(10000));
         if(closed)return;
         if(result.ticket&&result.epoch){
             if(staff)el('staff-start').hidden=true;
-            el('join').hidden=true;el('wait-message').textContent=result.period+' • '+result.subject;
+            el('wait-message').textContent=result.period+' • '+result.subject;
             offerBook=!!slot&&staff;connect(result);return;
         }
-        el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'پس از شروع زنگ، ورود را بزنید.';
+        el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'منتظر آغاز زنگ هستید؛ ورود خودکار است.';
         if(staff)el('staff-start').hidden=false;
-    }catch(e){el('wait-message').textContent=e.message;}
+    }catch(e){el('wait-message').textContent=e.message;if(staff)el('staff-start').hidden=false;if(e.permanent)return;}
     finally{opening=false;}
-    el('join').hidden=false;
+    clearTimeout(waitRetry);
+    if(!closed&&!ready&&!staff&&!document.hidden)waitRetry=setTimeout(()=>{if(!document.hidden&&!ready&&!closed&&!epoch)enter();},8000+Math.random()*2500);
 }
 if(scheduled){
     if(staff)recordButton.before(inviteButton=button('دعوت مهمان',async()=>{
         try{const data=await request('pion-invite',{epoch});prompt('لینک یک‌بارمصرف مهمان، معتبر تا پنج دقیقه',new URL(data.invite,location.href).href);}
         catch{info('دعوت ساخته نشد.');}
     }));
-    el('join').textContent='ورود به زنگ فعال';el('join').onclick=()=>enter();
+    el('join').remove();
+    document.addEventListener('visibilitychange',()=>{if(!staff&&!document.hidden&&!epoch&&!closed)enter();});
     if(staff){
         const select=el('slot');
         for(const opt of [...select.options])if(opt.value&&!/^(?:[1-9][0-9]*|virtual|repeat-[a-f0-9]{32})$/.test(opt.value))opt.remove();
