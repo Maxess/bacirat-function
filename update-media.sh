@@ -16,14 +16,14 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
-rev=dfa9540077a85ebdef387164b4e7b1e00eda1e82
-sha=472ae46f4d79239c959c49babbbb749723c35666ed8dd191384afb0aa7282ca4
+rev=6ffd164451ceedc8d62419128a8ba70453de23a2
+sha=3d82c3a0f8549862b7fdbc318ef594a2ca7565af7d07a2cd04c2bbb8f8c5f4b6
 room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/dfa9540077a85ebdef387164b4e7b1e00eda1e82/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
-  echo "ad060e06d46a2737b16b091b2ef6d9b980f79879f0a7e91b19ced5ba2bb57a75  $work/monitor.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 3 'https://raw.githubusercontent.com/Maxess/bacirat-function/6ffd164451ceedc8d62419128a8ba70453de23a2/artifacts/pion-monitor.tar.gz' -o "$work/monitor.tar.gz"
+  echo "048d87caac791a46c342ebcc115c836c13dd4fad2b063b58065a40f6be097e52  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -52,7 +52,7 @@ if [[ ${1:-} == --monitor ]];then
     targets+=(server/livecore/scripts/render.py server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
   fi
   if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
-    sed -E 's/ui=class(2[0-4]|1[0-9]|[3-9])/ui=class25/' "$room/index.php" >"$work/monitor/index.php"
+    sed -E 's/ui=class(2[0-5]|1[0-9]|[3-9])/ui=class26/' "$room/index.php" >"$work/monitor/index.php"
     php -l "$work/monitor/index.php"
     targets+=("$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$room/index.php")
   fi
@@ -86,7 +86,7 @@ if [[ -f $state/movies ]];then
 fi
 if [[ -f $state/media && $(cat "$state/media") == "$sha" && $movies == 0 ]];then echo 'PION: already installed';exit;fi
 case $(sha256sum "$bin"|cut -d' ' -f1) in
- 3954eaf780cc588c07df5f502c2be4140080e8b7a57608f5d1f9c3fa5eab3097|8a034bddb8acce83d5554b5b8959a404e713975e26b8c4cb29c25fc43b1446ef|41eab3378c3b3276120be5a01974e88f2a527ce343173cd7d6ed217cd1f095f1|f5c6e0744b6f49483424e59c8e7d81ab8cc0d2a7519b343650cbe70984653f0a|0a3cf82d2033eaee06038f399bb3a25d67e588a6849e0d2259a182644872b191|4eecaf6860010c124076a699b11f7ff2d3e9235b992fc8a3efa907a7f3411658|c3cbdf10fbce9fdf3017b7e85f31ee59220e11cb6028baa5ca5ba45e72239a88|9afa593a353b5568e4a31bade420a0216aef7126b6c999bdb49b7a92e32145c6|9efa533afe36e09cdb02bf6e1bb7ce2cf19c1ac98534737cefc9cb65beff693d|ec47fe5e1ce7f31b34552e82b7247bfbe98c1a40cda3092c1824f1fed2d07bb2|c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
+ 9ef2a39c4a10e8d721a5e2de09351f85c865b21022b7d34509695209d295700a|3954eaf780cc588c07df5f502c2be4140080e8b7a57608f5d1f9c3fa5eab3097|8a034bddb8acce83d5554b5b8959a404e713975e26b8c4cb29c25fc43b1446ef|41eab3378c3b3276120be5a01974e88f2a527ce343173cd7d6ed217cd1f095f1|f5c6e0744b6f49483424e59c8e7d81ab8cc0d2a7519b343650cbe70984653f0a|0a3cf82d2033eaee06038f399bb3a25d67e588a6849e0d2259a182644872b191|4eecaf6860010c124076a699b11f7ff2d3e9235b992fc8a3efa907a7f3411658|c3cbdf10fbce9fdf3017b7e85f31ee59220e11cb6028baa5ca5ba45e72239a88|9afa593a353b5568e4a31bade420a0216aef7126b6c999bdb49b7a92e32145c6|9efa533afe36e09cdb02bf6e1bb7ce2cf19c1ac98534737cefc9cb65beff693d|ec47fe5e1ce7f31b34552e82b7247bfbe98c1a40cda3092c1824f1fed2d07bb2|c4869317f94a8e62423cad3df7719b115174432067130b93e870f1e004d83eab|9584e856b4a3d8a6d832ba7d4ee2d0853ed6f0fcf8b7b39c10ce1c1c379c33b6|68ac64e8be3e0713868b7fbcc1b1ee729b34b14234443e8d504ee3fb2f75be91|ff7925430dc07d185c2fbc71567a7fbaa2c85c30cba095f3ef9520c3df4d60ee|006f221e0e46985ae14504c1ce424549dcb511c167ff006986972c38ccf157c9) ;;
  *) fail 'Unexpected engine';; esac
 [[ -z $(find "$base" \( -type l -o ! -user root -o -perm /022 \) -print -quit) ]] || fail 'Unsafe portal permissions'
 for f in "${files[@]}"; do [[ -f $f ]] || fail "Missing $f"; done
@@ -106,7 +106,7 @@ monitor_files
 cp "$work/monitor/transport.py" "$work/overlay/server/recorder/transport.py"
 cp "$work/monitor/pion-room.js" "$work/overlay/$room/assets/"
 cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
-sed -Ei 's/ui=class(2[0-4]|1[0-9]|[3-9])/ui=class25/' "$work/overlay/$room/index.php"
+sed -Ei 's/ui=class(2[0-5]|1[0-9]|[3-9])/ui=class26/' "$work/overlay/$room/index.php"
 cp "$work/monitor/monitor.php" "$work/overlay/server/portal/monitor.php"
 cp "$work/monitor/dashboard.php" "$work/overlay/server/portal/dashboard.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
