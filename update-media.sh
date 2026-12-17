@@ -16,14 +16,14 @@ flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
 cd "$base"
-rev=ed491469c55e0b8d37cc7dde9d5d810cfdafbe0c
-sha=c800a91ab7d1fa6e010dc77b1983c4697885889ed77e878dcc5db170fa3894f5
+rev=ffc7773962edf49d50be58dc899b61eb6e6cd158
+sha=bd317dd25dde91d3b16f49a23cc096684324571aab38c2ad6063d0c665027a3a
 room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
   curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/$rev/artifacts/pion-monitor.tar.gz" -o "$work/monitor.tar.gz"
-  echo "cae23ec186217fd7db9652bbb68f1e0d65472df60b5128b3aea3edf416461b55  $work/monitor.tar.gz" | sha256sum -c -
+  echo "402620577b6b45a95be5b2600232ff192b229c90edfec5225e8c3045fe4b2cbb  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
 }
@@ -42,7 +42,7 @@ if [[ ${1:-} == --monitor ]];then
   monitor_files
   if ! cmp -s "$work/monitor/dashboard.php" "$portal/dashboard.php";then
     case $(sha256sum "$portal/dashboard.php" | cut -d' ' -f1) in
-      e4bbaa2a7a8ebadc033702fc7c2e53f2edf1dcce56323beb5fee76cbb5f57347|44557bbd9ea391c0d67ae036182d27923928d4bfe52e4149f994d39392b2358d|c24fdbcb9a5674c19ab058c44be5de9619e86f073094b8c1ec5a7833cba129d3|be8630f21f37cbe9c8672272587b4aa7eb036cbf9f453ac9b0e7ae3437ffd8cc|cc58ebc67867c040f2eca589fc5bbc41c3c107da9899eb7e8430af87174dd799|2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
+      0d0d287f94e9592113425cf409ce2c6e4157cd427a6e7bcb8e699d29ddad70b2|e4bbaa2a7a8ebadc033702fc7c2e53f2edf1dcce56323beb5fee76cbb5f57347|44557bbd9ea391c0d67ae036182d27923928d4bfe52e4149f994d39392b2358d|c24fdbcb9a5674c19ab058c44be5de9619e86f073094b8c1ec5a7833cba129d3|be8630f21f37cbe9c8672272587b4aa7eb036cbf9f453ac9b0e7ae3437ffd8cc|cc58ebc67867c040f2eca589fc5bbc41c3c107da9899eb7e8430af87174dd799|2d464cd5013410e9c9e1f6a8d378ee1441ebbcec09b2e40c8ba70e3326841c41|e6171cb2f75c499148333beb4a1942e0069baef91779cfdf9c9926be4d30dabf) ;;
       *) fail 'Unexpected dashboard';;
     esac
   fi
@@ -52,7 +52,7 @@ if [[ ${1:-} == --monitor ]];then
     targets+=(server/livecore/scripts/render.py server/portal/movie.php server/livecore/scripts/movie_queue.py server/recorder/transport.py)
   fi
   if [[ -f $state/media && $(cat "$state/media") == "$sha" ]];then
-    sed -E 's/ui=class(3[012]|[12][0-9]|[3-9])([^0-9]|$)/ui=class33\2/g' "$room/index.php" >"$work/monitor/index.php"
+    sed -E 's/ui=class(3[0123]|[12][0-9]|[3-9])([^0-9]|$)/ui=class34\2/g' "$room/index.php" >"$work/monitor/index.php"
     php -l "$work/monitor/index.php"
     targets+=("$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$room/index.php")
   fi
@@ -106,7 +106,7 @@ monitor_files
 cp "$work/monitor/transport.py" "$work/overlay/server/recorder/transport.py"
 cp "$work/monitor/pion-room.js" "$work/overlay/$room/assets/"
 cp "$work/monitor/"pion-room.js* "$work/overlay/$portal/static-livepilot1/"
-sed -Ei 's/ui=class(3[012]|[12][0-9]|[3-9])([^0-9]|$)/ui=class33\2/g' "$work/overlay/$room/index.php"
+sed -Ei 's/ui=class(3[0123]|[12][0-9]|[3-9])([^0-9]|$)/ui=class34\2/g' "$work/overlay/$room/index.php"
 cp "$work/monitor/monitor.php" "$work/overlay/server/portal/monitor.php"
 cp "$work/monitor/dashboard.php" "$work/overlay/server/portal/dashboard.php"
 cp "$work/monitor/movie.php" "$work/overlay/server/portal/movie.php"
