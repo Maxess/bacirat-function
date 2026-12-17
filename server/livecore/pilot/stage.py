@@ -80,13 +80,13 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
     }
     if ($action === 'book-import')""")
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
-    <link rel="modulepreload" href="<?= cl_html(cl_asset('pion-room.js').'&ui=class35') ?>" fetchpriority="high">
-    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class35') ?>"></script>
+    <link rel="modulepreload" href="<?= cl_html(cl_asset('pion-room.js').'&ui=class36') ?>" fetchpriority="high">
+    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class36') ?>"></script>
     <?php elseif ($roomPage): ?>''')
 patch(room/'room-view.php','<section data-pilot=', '''<section data-movies="<?= !empty($pionLab['movies']) ? 'yes' : 'no' ?>" data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 css=room/'assets/classroom.css'
 changes[css]=css.read_text()+'\n'+(src/'studio.css').read_text()
-patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class35'")
+patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class36'")
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
 patch(room/'reports.php', '        <section class="card report-summary">', '''        <section class="card report-summary">
             <?php if (isset($r['pion_epoch'])): ?>
@@ -154,18 +154,18 @@ patch(portal/'public/index.php', "'attendance_min_minutes'=>cl_attendance_minimu
       "'notice_present'=>isset($_POST['notice_present']),'notice_absent'=>isset($_POST['notice_absent']),\n            'attendance_min_minutes'=>cl_attendance_minimum($_POST)")
 for name in ['book-import.php','textbooks-view.php','recordings-view.php']:
     changes[room/name]=(src.parents[2]/'school-addon/upload/online-classroom'/name).read_text()
-for font in ['Sahel-FD.woff2','Sahel-Bold-FD.woff2','Sahel-LICENSE']:
+for font in ['Shabnam-FD.woff2','Shabnam-Bold-FD.woff2','Shabnam-LICENSE']:
     (portal/'fonts'/font).write_bytes((src.parents[1]/'portal/fonts'/font).read_bytes())
-patch(portal/'public/index.php',"readfile(dirname(__DIR__).'/fonts/Vazirmatn-FD-'.$weight.'.woff2');", """$file=($_GET['v']??'')==='sahel35' ? ($weight==='Bold'?'Sahel-Bold-FD':'Sahel-FD') : 'Vazirmatn-FD-'.$weight;
+patch(portal/'public/index.php',"readfile(dirname(__DIR__).'/fonts/Vazirmatn-FD-'.$weight.'.woff2');", """$file=($_GET['v']??'')==='shabnam36' ? ($weight==='Bold'?'Shabnam-Bold-FD':'Shabnam-FD') : 'Vazirmatn-FD-'.$weight;
     readfile(dirname(__DIR__).'/fonts/'.$file.'.woff2');""")
 patch(room/'textbooks-view.php',"style-src 'self';", "style-src 'self'; font-src 'self';")
-changes[css]=changes[css].replace('ClassroomVazir','Sahel').replace("../assets/fonts/screen/Vazirmatn-Regular.woff2",'/?route=font&weight=400&v=sahel35',1).replace("../assets/fonts/screen/Vazirmatn-Bold.woff2",'/?route=font&weight=700&v=sahel35',1)
+changes[css]=changes[css].replace('ClassroomVazir','Shabnam').replace("../assets/fonts/screen/Vazirmatn-Regular.woff2",'/?route=font&weight=400&v=shabnam36',1).replace("../assets/fonts/screen/Vazirmatn-Bold.woff2",'/?route=font&weight=700&v=shabnam36',1)
 # The teaching canvas keeps its own layout; administrative pages share the portal theme.
 changes[portal/'public/portal.css']=(src.parents[1]/'portal/public/portal.css').read_text()
-style='<link rel="stylesheet" href="/portal.css?v=535">'
+style='<link rel="stylesheet" href="/portal.css?v=536">'
 for name in ['index.php','recordings-view.php','textbooks-view.php']:
     if name!='index.php':
-        patch(room/name,"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class35'")
+        patch(room/name,"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class36'")
     theme=style if name!='index.php' else '<?php if (!$roomPage): ?>'+style+'<?php endif ?>'
     patch(room/name,'</head>',theme+'\n</head>')
     if name=='index.php':

@@ -1259,9 +1259,9 @@ function finish(text){
     const cover=document.createElement('dialog'),card=document.createElement('section');
     cover.id='class-ended';cover.dir='rtl';cover.setAttribute('aria-labelledby','ended-title');
     cover.style.cssText='position:fixed;inset:0;margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none;box-sizing:border-box;display:grid;place-items:center;background:#071d32ed;backdrop-filter:blur(8px);padding:16px';
-    card.style.cssText='text-align:center;background:white;color:#087f75;border-radius:24px;padding:36px 22px;width:min(360px,100%);box-sizing:border-box;box-shadow:0 24px 72px #0004';
+    card.style.cssText='text-align:center;background:var(--enamel);color:var(--accent);border-radius:24px;padding:36px 22px;width:min(360px,100%);box-sizing:border-box;box-shadow:0 24px 72px #0004';
     const title=document.createElement('h2'),back=document.createElement('a');
-    title.id='ended-title';title.textContent=text;title.style.cssText='color:#142e42;margin:14px 0 26px';
+    title.id='ended-title';title.textContent=text;title.style.cssText='color:var(--ink);margin:14px 0 26px';
     back.href=el('leave')?.href||'/';back.textContent='بازگشت به پنل';
     back.style.cssText='display:block;background:#08766e;color:white;border-radius:13px;padding:13px;font-weight:bold;text-decoration:none';
     card.append(glyph('done',60),title,back);cover.append(card);document.body.append(cover);
