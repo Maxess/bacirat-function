@@ -40,8 +40,11 @@ CREATE TABLE IF NOT EXISTS selected(epoch TEXT,book TEXT,PRIMARY KEY(epoch,book)
 CREATE TABLE IF NOT EXISTS roll(epoch TEXT PRIMARY KEY,meta TEXT NOT NULL,sent INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,strict INTEGER,minimum INTEGER,features TEXT DEFAULT '{}');
 INSERT OR IGNORE INTO preferences(id,strict,minimum,features) VALUES(1,0,5,'{}');
+
 CREATE TABLE IF NOT EXISTS attempts(name BLOB PRIMARY KEY,minute INTEGER,n INTEGER); CREATE TABLE IF NOT EXISTS school_sessions(token BLOB PRIMARY KEY,role TEXT,person TEXT,version TEXT,expires INTEGER);
-CREATE TABLE IF NOT EXISTS lessons(epoch TEXT PRIMARY KEY,slot TEXT,title TEXT,teacher TEXT,started INTEGER,deadline INTEGER,closed INTEGER DEFAULT 0,recording INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS lessons(epoch TEXT PRIMARY KEY,slot TEXT,title TEXT,teacher TEXT,started INTEGER,deadline INTEGER,closed INTEGER DEFAULT 0,recording INTEGER DEFAULT 0,closed_at INTEGER);
+CREATE TABLE IF NOT EXISTS blocked(identity TEXT PRIMARY KEY,at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS report_retry(epoch TEXT PRIMARY KEY,attempts INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,login TEXT UNIQUE NOT NULL,hash BLOB NOT NULL,staff INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);`
@@ -94,11 +97,20 @@ func main() {
 		check(schoolCommand(db, *school))
 		return
 	}
-	_, e = db.Exec(schema)
+	_, e = db.Exec(`CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,strict INTEGER,minimum INTEGER,features TEXT DEFAULT '{}')`)
 	check(e)
 	if _, e = db.Exec(`ALTER TABLE preferences ADD COLUMN features TEXT NOT NULL DEFAULT '{}'`); e != nil && !strings.Contains(strings.ToLower(e.Error()), "duplicate column") {
 		log.Fatal(e)
 	}
+	_, e = db.Exec(schema)
+	check(e)
+	for _, migration := range []string{`ALTER TABLE lessons ADD COLUMN closed_at INTEGER`} {
+		if _, e = db.Exec(migration); e != nil && !strings.Contains(strings.ToLower(e.Error()), "duplicate column") {
+			log.Fatal(e)
+		}
+	}
+	_, e = db.Exec(`INSERT OR IGNORE INTO preferences(id,strict,minimum,features) VALUES(1,0,5,'{}')`)
+	check(e)
 	if *history {
 		check(importHistory(db, os.Stdin))
 		return
@@ -143,6 +155,7 @@ func main() {
 	go func() { defer close(sampled); g.SampleCapacity(ctx.Done()) }()
 	defer func() { cancel(); <-sampled }()
 	go p.syncLoop(ctx)
+	go p.attendanceLoop(ctx)
 	go func() { <-ctx.Done(); srv.Close() }()
 	if *proxy {
 		srv.Addr = "127.0.0.1:7896"
@@ -175,6 +188,8 @@ func (p *portal) routes() http.Handler {
 	m.HandleFunc("GET /admin/films", p.room)
 	m.HandleFunc("POST /admin/films", p.room)
 	m.HandleFunc("POST /admin/options", p.room)
+	m.HandleFunc("GET /admin/users", p.room)
+	m.HandleFunc("POST /admin/users/toggle", p.room)
 	m.HandleFunc("GET /{$}", p.room)
 	m.HandleFunc("POST /ticket", p.room)
 	m.HandleFunc("GET /admin/settings", p.room)
@@ -188,6 +203,17 @@ func (p *portal) routes() http.Handler {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		if r.URL.Path != "/logout" {
+			if c, e := r.Cookie("__Host-baci"); e == nil {
+				if u := p.schoolSession(c.Value); u != nil && (u.Role == "student" || u.Role == "teacher") {
+					var blocked int
+					if p.db.QueryRow(`SELECT 1 FROM blocked WHERE identity=?`, u.Role+"-"+u.ID).Scan(&blocked) == nil {
+						http.Error(w, "دسترسی این حساب توسط مدیر مدرسه غیرفعال شده است.", 403)
+						return
+					}
+				}
+			}
+		}
 		m.ServeHTTP(w, r)
 	})
 }
@@ -274,6 +300,15 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if c != nil && r.URL.Path != "/logout" {
+		if u := p.schoolSession(c.Value); u != nil && (u.Role == "student" || u.Role == "teacher") {
+			var blocked int
+			if p.db.QueryRow(`SELECT 1 FROM blocked WHERE identity=?`, u.Role+"-"+u.ID).Scan(&blocked) == nil {
+				http.Error(w, "دسترسی این حساب توسط مدیر مدرسه غیرفعال شده است.", 403)
+				return
+			}
+		}
+	}
 	if access == 2 && r.URL.Path == "/" {
 		http.Redirect(w, r, "/portal", 303)
 		return
@@ -289,6 +324,10 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.URL.Path == "/admin/close" {
 			p.closeLesson(w, r)
+			return
+		}
+		if r.URL.Path == "/admin/users" || r.URL.Path == "/admin/users/toggle" {
+			p.users(w, r)
 			return
 		}
 		if r.URL.Path == "/admin/history" {

@@ -62,6 +62,9 @@ func TestNativeClass42OptionsRoundTrip(t *testing.T) {
 	if _, e = db.Exec(schema); e != nil {
 		t.Fatal(e)
 	}
+	if _, e = db.Exec(`INSERT OR IGNORE INTO preferences(id,strict,minimum,features) VALUES(1,0,5,'{}')`); e != nil {
+		t.Fatal(e)
+	}
 	p := portal{db: db}
 	form := url.Values{"seats": {"64"}, "minimum": {"0"}, "strict": {"yes"}, "auto": {"yes"}, "fridayClasses": {"yes"}, "fridayStudents": {"yes"}, "manualBells": {"yes"}, "weeklyBells": {"yes"}, "repeatBells": {"yes"}, "camera": {"yes"}, "noticePresent": {"yes"}, "noticeAbsent": {"yes"}, "recordDelay": {"30"}}
 	r := httptest.NewRequest("POST", "/admin/options", strings.NewReader(form.Encode()))

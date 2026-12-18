@@ -26,7 +26,7 @@ func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	d := p.g.NativePulse(ctx, names)
 	var movies, notices, failed, review int
-	if p.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE recording=1 AND (state IS NULL OR state='working')),count(*) FILTER(WHERE state='failed'),count(*) FILTER(WHERE delivery LIKE 'نیازمند بررسی%') FROM lessons LEFT JOIN films USING(epoch)`).Scan(&movies, &failed, &review) != nil || p.db.QueryRowContext(ctx, `SELECT count(*) FROM roll JOIN lessons USING(epoch) WHERE sent=0 AND (closed=1 OR deadline<=unixepoch())`).Scan(&notices) != nil {
+	if p.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE recording=1 AND state IS NULL),count(*) FILTER(WHERE state IN ('failed','working')),count(*) FILTER(WHERE delivery LIKE 'نیازمند بررسی%') FROM lessons LEFT JOIN films USING(epoch)`).Scan(&movies, &failed, &review) != nil || p.db.QueryRowContext(ctx, `SELECT count(*) FROM roll JOIN lessons USING(epoch) WHERE sent=0 AND (closed=1 OR deadline<=unixepoch())`).Scan(&notices) != nil {
 		w.WriteHeader(503)
 		return
 	}
@@ -63,7 +63,7 @@ func (p *portal) closeLesson(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
-	if _, e := p.db.Exec(`UPDATE lessons SET closed=1 WHERE epoch=?`, id); e != nil {
+	if _, e := p.db.Exec(`UPDATE lessons SET closed=1,closed_at=unixepoch() WHERE epoch=?`, id); e != nil {
 		w.WriteHeader(503)
 		return
 	}

@@ -2,7 +2,9 @@ package main
 
 import (
 	"baci/livecore"
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -55,6 +57,9 @@ func (o *options) loadFeatures(raw string) {
 	o.NoticePresent = f.NoticePresent
 	o.NoticeAbsent = f.NoticeAbsent
 	o.RecordDelay = f.RecordDelay
+	if o.RecordDelay == 0 {
+		o.RecordDelay = 180
+	}
 }
 func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 	n, e := strconv.Atoi(r.PostFormValue("minimum"))
@@ -79,7 +84,7 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	f := featureOptions{r.PostFormValue("fridayClasses") == "yes", r.PostFormValue("fridayStudents") == "yes", r.PostFormValue("manualBells") == "yes", r.PostFormValue("weeklyBells") == "yes", r.PostFormValue("repeatBells") == "yes", r.PostFormValue("camera") == "yes", r.PostFormValue("noticePresent") == "yes", r.PostFormValue("noticeAbsent") == "yes", 0}
 	f.RecordDelay, e = strconv.Atoi(r.PostFormValue("recordDelay"))
-	if e != nil || f.RecordDelay < 0 || f.RecordDelay > 240 {
+	if e != nil || f.RecordDelay < 1 || f.RecordDelay > 720 {
 		w.WriteHeader(400)
 		return
 	}
@@ -159,17 +164,26 @@ func (p *portal) sendReport(w http.ResponseWriter, r *http.Request) {
 	}
 	defer p.syncing.Unlock()
 	epoch := r.PostFormValue("epoch")
-	var end int64
-	var raw string
-	var m rollCall
-	if p.db.QueryRow(`SELECT meta,deadline FROM lessons JOIN roll USING(epoch) WHERE epoch=? AND sent=0 AND (closed=1 OR deadline<=unixepoch())`, epoch).Scan(&raw, &end) != nil || json.Unmarshal([]byte(raw), &m) != nil || !m.ready() {
-		w.WriteHeader(409)
+	if err := p.sendAttendance(r.Context(), epoch, true); err != nil {
+		http.Error(w, "گزارش هنوز تأیید نشده است؛ بعداً دوباره تلاش کنید.", 502)
 		return
+	}
+	http.Redirect(w, r, "/portal?view=reports", 303)
+}
+
+func (p *portal) sendAttendance(ctx context.Context, epoch string, filtered bool) error {
+	var raw string
+	var end int64
+	if p.db.QueryRowContext(ctx, `SELECT meta,deadline FROM lessons JOIN roll USING(epoch) WHERE epoch=? AND sent=0 AND (closed=1 OR deadline<=unixepoch())`, epoch).Scan(&raw, &end) != nil {
+		return fmt.Errorf("report unavailable")
+	}
+	var m rollCall
+	if json.Unmarshal([]byte(raw), &m) != nil || !m.ready() {
+		return fmt.Errorf("incomplete report")
 	}
 	f, e := p.g.CompletedBell(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, end)
 	if e != nil || f.Active <= 0 || f.Recovered {
-		w.WriteHeader(409)
-		return
+		return fmt.Errorf("incomplete engine journal")
 	}
 	first := map[string]int64{}
 	secs := map[string]int64{}
@@ -179,16 +193,76 @@ func (p *portal) sendReport(w http.ResponseWriter, r *http.Request) {
 			first[id] = at
 		}
 	}
-	data := response{"id": m.ID, "phase": "finished", "class_id": m.ClassID, "class_name": m.Class, "subject": m.Subject, "year": m.Year, "date": m.Date, "period": m.Period, "started": f.Started, "ended": f.Ended, "active_seconds": f.Active, "attendance_min_minutes": m.Minimum, "first_seen": first, "seconds": secs, "roster": m.Roster}
-	ans, e := p.schoolBridge.exchange(r.Context(), http.DefaultTransport, "attendance", data)
+	notice := p.options()
+	if filtered && (notice.NoticePresent || notice.NoticeAbsent) {
+		for id := range m.Roster {
+			present := secs[id] > 0 && secs[id] >= int64(m.Minimum*60)
+			if present && !notice.NoticePresent || !present && !notice.NoticeAbsent {
+				delete(m.Roster, id)
+				delete(secs, id)
+				delete(first, id)
+			}
+		}
+		if len(m.Roster) == 0 {
+			return fmt.Errorf("no recipients selected")
+		}
+	}
+	data := response{"id": m.ID, "notice_present": notice.NoticePresent, "notice_absent": notice.NoticeAbsent, "phase": "finished", "class_id": m.ClassID, "class_name": m.Class, "subject": m.Subject, "year": m.Year, "date": m.Date, "period": m.Period, "started": f.Started, "ended": f.Ended, "active_seconds": f.Active, "attendance_min_minutes": m.Minimum, "first_seen": first, "seconds": secs, "roster": m.Roster}
+	ans, e := p.schoolBridge.exchange(ctx, http.DefaultTransport, "attendance", data)
 	var ack struct{ Accepted string }
 	if e != nil || json.Unmarshal([]byte(ans), &ack) != nil || ack.Accepted != m.ID {
-		http.Error(w, "تأیید مدرسه دریافت نشد. از گزارش‌ها دوباره تلاش کنید.", 502)
-		return
+		return fmt.Errorf("school did not accept report")
 	}
-	if _, e = p.db.Exec(`UPDATE roll SET sent=unixepoch() WHERE epoch=?`, epoch); e != nil {
-		w.WriteHeader(503)
-		return
+	if _, e = p.db.ExecContext(ctx, `UPDATE roll SET sent=unixepoch() WHERE epoch=? AND sent=0`, epoch); e != nil {
+		return e
 	}
-	http.Redirect(w, r, "/portal?view=reports", 303)
+	_, _ = p.db.ExecContext(ctx, `DELETE FROM report_retry WHERE epoch=?`, epoch)
+	return nil
+}
+
+// Retry automatic school notifications with a bounded exponential backoff.
+// The bridge deduplicates by immutable report ID, so a lost acknowledgement is safe.
+func (p *portal) attendanceLoop(ctx context.Context) {
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		o := p.options()
+		if !o.NoticePresent && !o.NoticeAbsent {
+			continue
+		}
+		rows, e := p.db.QueryContext(ctx, `SELECT l.epoch FROM lessons l JOIN roll r USING(epoch) WHERE r.sent=0 AND (l.closed=1 OR l.deadline<=unixepoch()) AND NOT EXISTS(SELECT 1 FROM report_retry q WHERE q.epoch=l.epoch AND q.next_at>unixepoch()) ORDER BY l.started LIMIT 12`)
+		if e != nil {
+			continue
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		for _, id := range ids {
+			if !p.syncing.TryLock() {
+				break
+			}
+			e = p.sendAttendance(ctx, id, true)
+			p.syncing.Unlock()
+			if e != nil {
+				var attempts int
+				p.db.QueryRow(`SELECT attempts FROM report_retry WHERE epoch=?`, id).Scan(&attempts)
+				attempts++
+				delay := 20 * time.Second * time.Duration(1<<min(attempts, 6))
+				if delay > 30*time.Minute {
+					delay = 30 * time.Minute
+				}
+				p.db.Exec(`INSERT INTO report_retry(epoch,attempts,next_at) VALUES(?,?,unixepoch()+?) ON CONFLICT(epoch) DO UPDATE SET attempts=excluded.attempts,next_at=excluded.next_at`, id, attempts, int(delay.Seconds()))
+			}
+		}
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -273,7 +274,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		if opt.Strict && !friday {
 			_, _, ok := u.School.window(slot, time.Now().In(tehran))
 			if !ok {
-				daily := opt.ManualBells && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
+				daily := opt.ManualBells && u.Role != "student" && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
 				weekly := opt.WeeklyBells && u.Role != "student"
 				if !daily && !weekly {
 					http.Error(w, "زمان این زنگ نیست یا ساعت آن تنظیم نشده است.", 409)
@@ -367,7 +368,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 	if b.Action == "pion-close" {
 		e = p.g.EndNative(livecore.Key{Lesson: q.Lesson, Epoch: q.Epoch})
 		if e == nil {
-			_, e = p.db.Exec(`UPDATE lessons SET closed=1 WHERE epoch=?`, q.Epoch)
+			_, e = p.db.Exec(`UPDATE lessons SET closed=1,closed_at=unixepoch() WHERE epoch=?`, q.Epoch)
 		}
 		if e != nil {
 			w.WriteHeader(503)
@@ -396,6 +397,27 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Encode(response{"ok": true, "ticket": t, "epoch": q.Epoch, "recording": rec, "endsAt": q.Deadline, "subject": a.Title, "period": slot.S("period_num")})
+}
+
+func (p *portal) users(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "POST" {
+		id := r.PostFormValue("identity")
+		if !regexp.MustCompile(`^(student|teacher)-[1-9][0-9]*$`).MatchString(id) {
+			w.WriteHeader(400)
+			return
+		}
+		if r.PostFormValue("action") == "block" {
+			p.db.Exec(`INSERT INTO blocked(identity,at) VALUES(?,unixepoch()) ON CONFLICT(identity) DO NOTHING`, id)
+		} else if r.PostFormValue("action") == "unblock" {
+			p.db.Exec(`DELETE FROM blocked WHERE identity=?`, id)
+		} else {
+			w.WriteHeader(400)
+			return
+		}
+		http.Redirect(w, r, "/portal?view="+strings.SplitN(id, "-", 2)[0]+"s", 303)
+		return
+	}
+	http.Redirect(w, r, "/portal?view=students", 303)
 }
 
 func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -510,6 +532,32 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 			data["People"] = people
 		}
+	}
+	if admin && (view == "students" || view == "teachers") {
+		selected := s.Students
+		if view == "teachers" {
+			selected = s.Teachers
+		}
+		offset, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if offset < 0 {
+			offset = 0
+		}
+		if offset > len(selected) {
+			offset = len(selected)
+		}
+		end := min(offset+50, len(selected))
+		var list []response
+		for _, v := range selected[offset:end] {
+			identity := map[bool]string{true: "teacher-", false: "student-"}[view == "teachers"] + v.S("id")
+			var blocked int
+			p.db.QueryRow(`SELECT 1 FROM blocked WHERE identity=?`, identity).Scan(&blocked)
+			list = append(list, response{"Identity": identity, "Name": v.Name(), "Class": v.S("class_name"), "Blocked": blocked == 1})
+		}
+		data["Accounts"] = list
+		data["Page"] = offset
+		data["More"] = end < len(selected)
+		data["Prev"] = max(0, offset-50)
+		data["Next"] = offset + 50
 	}
 	if admin && view == "monitor" {
 		data["Health"] = p.g.NativeHealth(r.Context())

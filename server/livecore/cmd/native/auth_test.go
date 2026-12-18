@@ -87,6 +87,19 @@ func TestSchoolRoles(t *testing.T) {
 		}
 		call("POST", "/lesson?slot=28", `{"action":"pion-open"}`, tc.open)
 	}
+	cookie = nil
+	call("POST", "/login", url.Values{"role": {"admin"}, "user": {"director"}, "password": {"SchoolPass"}}.Encode(), 303)
+	call("POST", "/admin/users/toggle", url.Values{"identity": {"student-4"}, "action": {"block"}}.Encode(), 303)
+	cookie = nil
+	call("POST", "/login", url.Values{"role": {"student"}, "user": {"۳۲۱"}, "password": {"۰۱۲۳۴۵"}}.Encode(), 303)
+	call("GET", "/portal", "", 403)
+	cookie = nil
+	call("POST", "/login", url.Values{"role": {"admin"}, "user": {"director"}, "password": {"SchoolPass"}}.Encode(), 303)
+	call("POST", "/admin/users/toggle", url.Values{"identity": {"student-4"}, "action": {"unblock"}}.Encode(), 303)
+	cookie = nil
+	call("POST", "/login", url.Values{"role": {"student"}, "user": {"۳۲۱"}, "password": {"۰۱۲۳۴۵"}}.Encode(), 303)
+	call("GET", "/portal", "", 200)
+
 }
 func TestArgonPHP(t *testing.T) {
 	salt := []byte("1234567890123456")
