@@ -80,13 +80,13 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
     }
     if ($action === 'book-import')""")
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
-    <link rel="modulepreload" href="<?= cl_html(cl_asset('pion-room.js').'&ui=class41') ?>" fetchpriority="high">
-    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class41') ?>"></script>
+    <link rel="modulepreload" href="<?= cl_html(cl_asset('pion-room.js').'&ui=class42') ?>" fetchpriority="high">
+    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class42') ?>"></script>
     <?php elseif ($roomPage): ?>''')
 patch(room/'room-view.php','<section data-pilot=', '''<section data-movies="<?= !empty($pionLab['movies']) ? 'yes' : 'no' ?>" data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 css=room/'assets/classroom.css'
 changes[css]=css.read_text()+'\n'+(src/'studio.css').read_text()
-patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class41'")
+patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class42'")
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
 patch(room/'reports.php', '        <section class="card report-summary">', '''        <section class="card report-summary">
             <?php if (isset($r['pion_epoch'])): ?>
@@ -164,10 +164,10 @@ patch(room/'textbooks-view.php',"style-src 'self';", "style-src 'self'; font-src
 changes[css]=changes[css].replace('ClassroomVazir','Shabnam').replace("../assets/fonts/screen/Vazirmatn-Regular.woff2",'/?route=font&weight=400&v=shabnam36',1).replace("../assets/fonts/screen/Vazirmatn-Bold.woff2",'/?route=font&weight=700&v=shabnam36',1)
 # The teaching canvas keeps its own layout; administrative pages share the portal theme.
 changes[portal/'public/portal.css']=(src.parents[1]/'portal/public/portal.css').read_text()
-style='<link rel="stylesheet" href="/portal.css?v=541">'
+style='<link rel="stylesheet" href="/portal.css?v=542">'
 for name in ['index.php','recordings-view.php','textbooks-view.php']:
     if name!='index.php':
-        patch(room/name,"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class41'")
+        patch(room/name,"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class42'")
     theme=style if name!='index.php' else '<?php if (!$roomPage): ?>'+style+'<?php endif ?>'
     patch(room/name,'</head>',theme+'\n</head>')
     if name=='index.php':

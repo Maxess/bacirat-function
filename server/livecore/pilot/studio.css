@@ -117,7 +117,7 @@
 #access-menu .access-row [role=switch][data-partial=true]::after { background:radial-gradient(circle at center,#fff 6px,transparent 7px) #ad7831; }
 #classroom #leave,#classroom #access-menu .access-actions #leave { background:#fd993d!important; color:#321907!important; border-color:#ffbf78!important; }
 /* Preserve button geometry while grouping tools by task. */
-#lesson-workspace .tool-cluster { display:inline-flex; align-items:center; gap:3px; flex:none; padding:2px; background:linear-gradient(155deg,#ffffffc9,#dcebf580); border:1px solid #cbdce9; color:#26394c; box-shadow:inset 0 1px white,0 1px 4px #26456910; backdrop-filter:blur(12px) saturate(135%); -webkit-backdrop-filter:blur(12px) saturate(135%); border-radius:11px; }
+#lesson-workspace .tool-cluster { display:inline-flex; align-items:center; gap:3px; flex:none; padding:2px; background:linear-gradient(#ffffffcf,#e6efea99); border:1px solid #cbdce9; color:#26394c; box-shadow:inset 0 1px white,0 1px 4px #26456910;  border-radius:11px; }
 #classroom #lesson-workspace #board .pen-tools { border:0; padding:0; justify-content:center; }
 #lesson-workspace #board-footer .tool-cluster:has(#board-page-number) { max-width:100%; flex-wrap:wrap; justify-content:center; }
 #classroom #lesson-workspace #board .board-toolbar { gap:4px!important; }
@@ -130,11 +130,11 @@
 /* Pearl enamel and satin aluminium, with shallow tactile edges. */
 :root {
  color-scheme:light; font-size:14px; font-synthesis:none;
- --page:#f4f5f7; --surface:#fff; --panel:#fcfcfd; --well:#edf0f4;
- --ink:#222833; --muted:#576271; --edge:#d8dde4; --accent:#086964; --accent-well:#e0f2ee; --focus:#16716e; --danger:#ab3145;
- --metal:linear-gradient(178deg,#fff,#f4f5f7 55%,#e9ecf0);
- --enamel:linear-gradient(155deg,#fff 20%,#fafbfc);
- --lift:inset 0 1px 1px white,0 1px 2px #2835460c,0 8px 24px #24354709;
+ --page:#f4f7f3; --surface:#fff; --panel:#fcfcfd; --well:#edf0f4;
+ --ink:#1d3635; --muted:#536967; --edge:#d9e3de; --accent:#126356; --accent-well:#e0f2ee; --focus:#16716e; --danger:#ab3145;
+ --metal:linear-gradient(#fff,#f4f8f5);
+ --enamel:white;
+ --lift:inset 0 1px 1px white,0 1px 2px #2835460c,0 3px 8px #24354707;
  --soft:inset 0 1px #ffffff59,inset 0 -1px #24354710,0 2px 4px #24354714;
  --inset:inset 0 1px 3px #24354717,0 1px 0 #fff;
  --key:var(--soft); --pressed:var(--inset); --board:white;
@@ -149,7 +149,7 @@ body:has(.room-main) { background:var(--page); }
 #classroom :is(input,select,textarea,.chat-log,.people,.room-toast) { background:var(--page)!important; color:var(--ink)!important; border-color:var(--edge)!important; box-shadow:var(--pressed); }
 #classroom :is(.access-name,.access-name svg,.room-title,#access-title,#access-title svg,.access-row,.access-actions),#classroom #board-footer>span { color:var(--ink)!important; }
 #classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file) { background:var(--metal)!important; color:var(--ink)!important; border:1px solid #cfd5db!important; border-radius:9px!important; box-shadow:var(--key)!important; }
-#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file):is([aria-pressed=true],[aria-expanded=true],[aria-checked=true],:active) { background:linear-gradient(#16817b,#09645f)!important; color:white!important; box-shadow:var(--pressed)!important; }
+#classroom#classroom button:not([data-ink]):not([data-movie-view]):not(#leave):not(#close-file):is([aria-pressed=true],[aria-expanded=true],[aria-checked=true],:active) { background:#126356!important; color:white!important; box-shadow:var(--pressed)!important; }
 #classroom #board-scroll { background:var(--well); box-shadow:var(--pressed); }
 #classroom #board-bed { background:white; box-shadow:0 2px 8px #27383c35; }
 @media(max-width:1023px){
@@ -173,7 +173,7 @@ body:has(.room-main) { background:var(--page); }
 
 #classroom :is(button,label,summary,.room-panel-head h2,.room-title,.access-name,#wait-message,.people,.chat-log) { font-weight:400; }
 #classroom .room-panel-head h2 { font-size:.95rem; }
-#classroom .room-top { background:linear-gradient(110deg,#fffdf9,#f5f3ee)!important; border-color:#dfd8cc!important; }
+#classroom .room-top { background:white!important; border-color:#dfd8cc!important; }
 #classroom :is(.room-panel,.board-card) { box-shadow:var(--lift)!important; }
 #classroom .board-toolbar svg { stroke-width:1.65; }
 #classroom #access-menu .access-row { background:transparent; }
@@ -181,7 +181,7 @@ body:has(.room-main) { background:var(--page); }
 @media(max-width:600px){#classroom :is(input[type=text],textarea,select){font-size:16px}}
 /* Frosted surfaces stay outside the drawing and capture layers. */
 #classroom #lesson-workspace #board :is(.board-toolbar,#board-footer) {
-    background:linear-gradient(175deg,#fff,#edf4f9ee)!important;
+    background:linear-gradient(#fff,#f3f8f4)!important;
     border-color:#d6e2ee; color:#24384a!important; box-shadow:inset 0 1px white;
 }
 #classroom #lesson-workspace #board :is(.board-toolbar,#board-footer) :is(.pen-tools,.board-primary,form) { background:transparent!important; color:inherit; }
@@ -210,3 +210,15 @@ body dialog[open],#classroom #access-menu:not([hidden]),#classroom .wake-menu:no
 #classroom :is(#people,#chat-log) li { font-size:12px; line-height:1.65; }
 #classroom #chat-log :is(p,strong,bdi),#classroom .room-panel-head h2 { font-size:12px; }
 #classroom #people [data-minutes] { display:inline-block; font-variant-numeric:tabular-nums; }
+/* Keep author and message direction independent in bilingual classrooms. */
+#classroom .room-panel-head { border-block-end:1px solid #dbe6df; }
+#classroom #people li,#classroom #chat-log li { padding-block:10px; border-color:#e5ece7; }
+#classroom #people .seat-label { color:var(--accent)!important; margin-inline-start:8px; font-size:11px; }
+#classroom #people [data-minutes] { color:var(--muted)!important; }
+#classroom #chat-log li p { margin:2px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; }
+#classroom #chat-log li bdi { color:var(--accent); font-size:11px; }
+#classroom #chat-log .own-message { padding-inline:10px; border-inline-start:2px solid #86af9f; background:#e7f2ea!important; }
+#classroom :is(#people,#chat-log) { background:#fff!important; box-shadow:none; }
+#classroom .room-top { border-color:var(--edge)!important; }
+#classroom .room-panel-head h2 { font-size:13px; }
+#classroom :is(#board,.room-top) button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }

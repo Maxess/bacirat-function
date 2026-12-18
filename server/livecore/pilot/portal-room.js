@@ -197,7 +197,12 @@ function roster(){
     const rank=m=>m.Staff?0:m.User===identity?1:2;
     for(const m of [...room.people.values()].sort((a,b)=>rank(a)-rank(b))){
         const item=document.createElement('li');if(m.Name)names.set(m.User,m.Name);
-        item.textContent=displayName(m.User);
+        const name=document.createElement('bdi');name.textContent=displayName(m.User);item.append(name);
+        if(m.Staff||m.User===identity){
+            const role=document.createElement('small');role.className='seat-label';
+            role.textContent=[m.Staff?'کادر آموزشی':'',m.User===identity?'شما':''].filter(Boolean).join(' · ');
+            item.append(role);
+        }
         if(m.User.startsWith('student-')){
             const minutes=document.createElement('small');minutes.dataset.minutes=m.User;minutes.style.cssText='margin-inline-start:8px;color:var(--muted);font-size:11px';item.append(minutes);
         }
@@ -220,7 +225,10 @@ function roster(){
     showMinutes();
 }
 function chat(user,text){
-    const li=document.createElement('li');li.textContent=`${displayName(user)}: ${text}`;
+    const li=document.createElement('li'),author=document.createElement('bdi'),message=document.createElement('p');
+    author.textContent=displayName(user);message.dir='auto';message.textContent=text;
+    if(user===identity)li.className='own-message';
+    li.append(author,message);
     const log=el('chat-log');log.prepend(li);if(log.children.length>120)log.lastChild.remove();el('chat-empty').hidden=true;
 }
 const canvas=el('board-ink'),ctx=canvas.getContext('2d');canvas.width=1200;canvas.height=1124;
@@ -1220,7 +1228,7 @@ function event({Snapshot:s,Event:e,error,Preview,Minutes}){
         groupRights=s.GroupRights||0;resetTrail();attendance.clear();for(const [id,p] of Object.entries(s.Presence||{}))attendance.set(id,Math.floor(p.Millis/60000));
         recordingState(s.Recording||recordSession);archiveBoard();
         lastWatch=undefined;ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
-        info(scheduled?'کلاس آزمایشی • زمان حضور بر اساس اتصال به کلاس در حضور کادر آموزشی محاسبه می‌شود':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
+        info(scheduled?'حضور در کلاس به‌صورت خودکار ثبت می‌شود.':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
         boardFrames.clear();pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
         fingers.clear();pinch=null;activePointer=penId=null;drag=null;view=s.View?.Zoom?s.View:{Zoom:100,X:500,Y:500};renderView();boardState(s.Teaching);book=s.Page.Book;page=s.Page.Number;pages.set(pageKey(book,page),s.Board||[]);points=[];paint();background();watch();refreshViews();
         if(offerBook){offerBook=false;chooseTextbook();}
