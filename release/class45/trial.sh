@@ -46,9 +46,9 @@ foreach(cl_rec_pending($s) as $j) if(($j["flight"]["until"]??0)>time())exit(1);'
 }
 idle
 install -d -m700 "$d"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/6841313b860a761307f9b46003c57d89b3b1646c/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
-echo "644794847d0112ce84ef101969f3edd29afa54defb1ad0357c09ed708f9114c3  $d/server.gz" |sha256sum -c -
-echo "https://$host/ will replace the entire portal for 30 minutes. All existing logins unavailable. No data import. Close admissions and snapshot first."
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/00a1c59814b7747ffaf138d16953cd94127ac751/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
+echo "c7228b0ba7d3fe83c6eb885d51180180ab6fa8e931962026aa8e9b1fd4a6f15a  $d/server.gz" |sha256sum -c -
+echo "https://$host/ will replace the entire portal for 30 minutes. School teacher and student logins enabled after manual sync. Manual bells. No historical migration. Close admissions and snapshot first."
 read -rp 'Type TRIAL45 to proceed: ' confirm </dev/tty
 [[ $confirm == TRIAL45 ]] || fail 'Cancelled'
 # /run is commonly mounted noexec. Stage beside the existing Class42 engine.
