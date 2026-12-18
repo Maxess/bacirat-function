@@ -38,8 +38,8 @@ CREATE TABLE IF NOT EXISTS automation(id INTEGER PRIMARY KEY,enabled INTEGER,sta
 INSERT OR IGNORE INTO automation(id,enabled) VALUES(1,0);
 CREATE TABLE IF NOT EXISTS selected(epoch TEXT,book TEXT,PRIMARY KEY(epoch,book));
 CREATE TABLE IF NOT EXISTS roll(epoch TEXT PRIMARY KEY,meta TEXT NOT NULL,sent INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,strict INTEGER,minimum INTEGER);
-INSERT OR IGNORE INTO preferences VALUES(1,0,5);
+CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,strict INTEGER,minimum INTEGER,features TEXT DEFAULT '{}');
+INSERT OR IGNORE INTO preferences(id,strict,minimum,features) VALUES(1,0,5,'{}');
 CREATE TABLE IF NOT EXISTS attempts(name BLOB PRIMARY KEY,minute INTEGER,n INTEGER); CREATE TABLE IF NOT EXISTS school_sessions(token BLOB PRIMARY KEY,role TEXT,person TEXT,version TEXT,expires INTEGER);
 CREATE TABLE IF NOT EXISTS lessons(epoch TEXT PRIMARY KEY,slot TEXT,title TEXT,teacher TEXT,started INTEGER,deadline INTEGER,closed INTEGER DEFAULT 0,recording INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,login TEXT UNIQUE NOT NULL,hash BLOB NOT NULL,staff INTEGER NOT NULL);
@@ -96,6 +96,9 @@ func main() {
 	}
 	_, e = db.Exec(schema)
 	check(e)
+	if _, e = db.Exec(`ALTER TABLE preferences ADD COLUMN features TEXT NOT NULL DEFAULT '{}'`); e != nil && !strings.Contains(strings.ToLower(e.Error()), "duplicate column") {
+		log.Fatal(e)
+	}
 	if *history {
 		check(importHistory(db, os.Stdin))
 		return

@@ -3,7 +3,9 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -47,5 +49,35 @@ func TestBookSelection(t *testing.T) {
 		if i == 0 && w.Code != 403 || i == 2 && w.Body.String() != "PDF" {
 			t.Fatal(w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestNativeClass42OptionsRoundTrip(t *testing.T) {
+	db, e := sql.Open("sqlite3", ":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, e = db.Exec(schema); e != nil {
+		t.Fatal(e)
+	}
+	p := portal{db: db}
+	form := url.Values{"seats": {"64"}, "minimum": {"0"}, "strict": {"yes"}, "auto": {"yes"}, "fridayClasses": {"yes"}, "fridayStudents": {"yes"}, "manualBells": {"yes"}, "weeklyBells": {"yes"}, "repeatBells": {"yes"}, "camera": {"yes"}, "noticePresent": {"yes"}, "noticeAbsent": {"yes"}, "recordDelay": {"30"}}
+	r := httptest.NewRequest("POST", "/admin/options", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	p.saveOptions(w, r)
+	got := p.options()
+	if w.Code != http.StatusSeeOther || got.Seats != 64 || got.Minimum != 0 || !got.Strict || !got.Auto || !got.FridayClasses || !got.FridayStudents || !got.ManualBells || !got.WeeklyBells || !got.RepeatBells || !got.CameraShare || !got.NoticePresent || !got.NoticeAbsent || got.RecordDelay != 30 {
+		t.Fatalf("save failed: code=%d options=%+v", w.Code, got)
+	}
+	form.Set("seats", "221")
+	r = httptest.NewRequest("POST", "/admin/options", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	p.saveOptions(w, r)
+	if w.Code != 400 {
+		t.Fatalf("invalid seats accepted: %d", w.Code)
 	}
 }

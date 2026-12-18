@@ -12,22 +12,53 @@ import (
 var tehran = time.FixedZone("Tehran", 12600)
 
 type options struct {
-	Seats     int
-	Auto      bool
-	SyncState string
-	Strict    bool
-	Minimum   int
+	Seats                                                                int
+	Auto                                                                 bool
+	SyncState                                                            string
+	features                                                             string
+	Strict                                                               bool
+	Minimum                                                              int
+	FridayClasses, FridayStudents, ManualBells, WeeklyBells, RepeatBells bool
+	CameraShare, NoticePresent, NoticeAbsent                             bool
+	RecordDelay                                                          int
 }
 
 func (p *portal) options() options {
 	o := options{Seats: p.seats(), Strict: true, Minimum: 5}
 	p.db.QueryRow(`SELECT enabled,status FROM automation WHERE id=1`).Scan(&o.Auto, &o.SyncState)
-	p.db.QueryRow(`SELECT strict,minimum FROM preferences WHERE id=1`).Scan(&o.Strict, &o.Minimum)
+	p.db.QueryRow(`SELECT strict,minimum,features FROM preferences WHERE id=1`).Scan(&o.Strict, &o.Minimum, &o.features)
+	o.loadFeatures(o.features)
 	return o
+}
+
+type featureOptions struct {
+	FridayClasses  bool `json:"fridayClasses"`
+	FridayStudents bool `json:"fridayStudents"`
+	ManualBells    bool `json:"manualBells"`
+	WeeklyBells    bool `json:"weeklyBells"`
+	RepeatBells    bool `json:"repeatBells"`
+	CameraShare    bool `json:"camera"`
+	NoticePresent  bool `json:"noticePresent"`
+	NoticeAbsent   bool `json:"noticeAbsent"`
+	RecordDelay    int  `json:"recordDelay"`
+}
+
+func (o *options) loadFeatures(raw string) {
+	var f featureOptions
+	json.Unmarshal([]byte(raw), &f)
+	o.FridayClasses = f.FridayClasses
+	o.FridayStudents = f.FridayStudents
+	o.ManualBells = f.ManualBells
+	o.WeeklyBells = f.WeeklyBells
+	o.RepeatBells = f.RepeatBells
+	o.CameraShare = f.CameraShare
+	o.NoticePresent = f.NoticePresent
+	o.NoticeAbsent = f.NoticeAbsent
+	o.RecordDelay = f.RecordDelay
 }
 func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 	n, e := strconv.Atoi(r.PostFormValue("minimum"))
-	if e != nil || n < 1 || n > 90 {
+	if e != nil || n < 0 || n > 120 {
 		w.WriteHeader(400)
 		return
 	}
@@ -46,7 +77,14 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
-	if _, e = tx.Exec(`UPDATE preferences SET strict=?,minimum=? WHERE id=1`, r.PostFormValue("strict") == "yes", n); e != nil {
+	f := featureOptions{r.PostFormValue("fridayClasses") == "yes", r.PostFormValue("fridayStudents") == "yes", r.PostFormValue("manualBells") == "yes", r.PostFormValue("weeklyBells") == "yes", r.PostFormValue("repeatBells") == "yes", r.PostFormValue("camera") == "yes", r.PostFormValue("noticePresent") == "yes", r.PostFormValue("noticeAbsent") == "yes", 0}
+	f.RecordDelay, e = strconv.Atoi(r.PostFormValue("recordDelay"))
+	if e != nil || f.RecordDelay < 0 || f.RecordDelay > 240 {
+		w.WriteHeader(400)
+		return
+	}
+	features, _ := json.Marshal(f)
+	if _, e = tx.Exec(`UPDATE preferences SET strict=?,minimum=?,features=? WHERE id=1`, r.PostFormValue("strict") == "yes", n, string(features)); e != nil {
 		w.WriteHeader(503)
 		return
 	}

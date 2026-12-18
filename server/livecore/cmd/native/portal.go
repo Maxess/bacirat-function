@@ -263,6 +263,25 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := actor{ID: u.Role + "-" + u.ID, Staff: u.Role == "teacher" || u.Role == "admin", Title: slot.S("class_name") + " · " + slot.S("subject_name"), Slot: id}
+	opt := p.options()
+	friday := time.Now().In(tehran).Weekday() == time.Friday && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
+	if r.Method == "POST" && r.URL.Query().Get("slot") != "" {
+		if friday && ((u.Role == "student" && !opt.FridayStudents) || (u.Role != "student" && !opt.FridayClasses)) {
+			http.Error(w, "برگزاری جمعه در تنظیمات مدیر فعال نیست.", 403)
+			return
+		}
+		if opt.Strict && !friday {
+			_, _, ok := u.School.window(slot, time.Now().In(tehran))
+			if !ok {
+				daily := opt.ManualBells && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
+				weekly := opt.WeeklyBells && u.Role != "student"
+				if !daily && !weekly {
+					http.Error(w, "زمان این زنگ نیست یا ساعت آن تنظیم نشده است.", 409)
+					return
+				}
+			}
+		}
+	}
 	if r.Method == "GET" {
 		tmpl := "student.html"
 		if a.Staff {
@@ -311,12 +330,14 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		opt := p.options()
 		if opt.Strict {
 			_, end, valid := u.School.window(slot, now)
-			if !valid {
+			if !valid && !(opt.ManualBells && sameDay(slot.S("day_of_week"), now)) && !(opt.WeeklyBells && u.Role != "student") {
 				w.WriteHeader(409)
 				out.Encode(response{"message": "زمان این زنگ نیست یا ساعت زنگ تنظیم نشده است."})
 				return
 			}
-			q.Deadline = end.Unix()
+			if valid {
+				q.Deadline = end.Unix()
+			}
 		}
 		meta := makeRoll(u.School, slot, now, opt.Minimum)
 		payload, _ := json.Marshal(meta)
