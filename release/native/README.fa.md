@@ -30,13 +30,20 @@ bash release/native/package.sh /tmp/baci-native-replacement
 
 این دستور binary static، `install.sh`، README، licenses، `SHA256SUMS`، آرشیو tar و checksum را می‌سازد و بستهٔ موجود را بازنویسی نمی‌کند. برای ساخت فقط binary: `bash release/native/build.sh OUTPUT_DIRECTORY`.
 
+## حالت ساده با `--auto`
+
+اگر hostname و فایل‌های TLS روی VPS قابل تشخیص باشند، نیازی به وارد کردن آن‌ها نیست:
+
+```bash
+sudo bash install.sh --replace --auto --confirm REPLACE_NATIVE
+```
+
+`--auto` hostname را از `/etc/baci/portal.caddy` و گواهی/کلید را از مسیرهای TLS فعلی Caddy، storage گواهی خودکار Caddy، Let’s Encrypt و `/etc/school-classroom/tls` پیدا می‌کند و symlinkها را به regular file تبدیل می‌کند. اگر پیدا نشد، installer بدون تغییر متوقف می‌شود و باید `--cert` و `--key` را explicit بدهید. برای اجرای یک‌خطی از ریپو نیز `easy-install.sh` همین مسیر را با `BACI_NATIVE_REF` روی یک commit ثابت اجرا می‌کند.
+
 ## پیش‌شرط بدون تغییر
 
 ```bash
-sudo bash install.sh --check \
-  --host school.example.org \
-  --cert /root/tls/fullchain.pem \
-  --key /root/tls/privkey.pem
+sudo bash install.sh --check --auto
 ```
 
 خروجی `Preflight OK` به معنی تست رسانه یا acceptance production نیست. اگر hostname با portal فعلی متفاوت باشد یا مسیر legacy mount باشد، installer توقف می‌کند.

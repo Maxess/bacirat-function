@@ -16,6 +16,7 @@ Usage:
 Options:
   --check                 Read-only preflight; makes no changes
   --replace               Back up, replace and retire the legacy Baci stack
+  --auto                  Auto-detect portal host and TLS files from this VPS
   --host HOST             Existing portal DNS name or IP (no port)
   --cert PATH             Full-chain PEM certificate (absolute path)
   --key PATH              Unencrypted private-key PEM (absolute path)
@@ -36,6 +37,7 @@ EOF
 fail() { printf 'Native replacement: %s\n' "$*" >&2; exit 1; }
 
 mode=--check
+auto=0
 host=${BACI_NATIVE_HOST:-}
 cert=${BACI_NATIVE_CERT:-}
 key=${BACI_NATIVE_KEY:-}
@@ -50,6 +52,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --check) mode=--check; shift ;;
     --replace) mode=--replace; shift ;;
+    --auto) auto=1; shift ;;
     --host) [[ $# -ge 2 ]] || fail '--host needs a value'; host=$2; shift 2 ;;
     --cert) [[ $# -ge 2 ]] || fail '--cert needs a value'; cert=$2; shift 2 ;;
     --key) [[ $# -ge 2 ]] || fail '--key needs a value'; key=$2; shift 2 ;;
@@ -125,6 +128,72 @@ verify_package() {
   (cd "$package_dir" && sha256sum -c --strict SHA256SUMS >/dev/null) || \
     fail 'package checksum verification failed'
   gzip -t "$binary_gz" || fail 'compressed binary is invalid'
+}
+
+cert_matches_host() {
+  local candidate=$1
+  if [[ $host =~ ^[0-9.]+$ ]]; then
+    openssl x509 -in "$candidate" -checkip "$host" -noout 2>/dev/null | grep -q 'does match'
+  else
+    openssl x509 -in "$candidate" -checkhost "$host" -noout 2>/dev/null | grep -q 'does match'
+  fi
+}
+
+auto_detect() {
+  ((auto == 1)) || return 0
+  local route detected_host candidate cert_candidate key_candidate
+  route=$(p /etc/baci/portal.caddy)
+  [[ -f $route && ! -L $route ]] || fail 'auto mode cannot read the existing portal route'
+  detected_host=$(awk 'NF && $1 !~ /^#/ {print $1; exit}' "$route")
+  [[ -n $detected_host ]] || fail 'auto mode cannot determine the portal host'
+  if [[ -n $host && $host != "$detected_host" ]]; then
+    fail "auto host must match the existing portal: $detected_host"
+  fi
+  host=$detected_host
+  if [[ -z $cert && -z $key ]]; then
+    local -a candidates=(
+      '/etc/school-classroom/tls/fullchain.pem|/etc/school-classroom/tls/privkey.pem'
+      "/etc/letsencrypt/live/$detected_host/fullchain.pem|/etc/letsencrypt/live/$detected_host/privkey.pem"
+      '/var/lib/school-classroom-https/tls/fullchain.pem|/var/lib/school-classroom-https/tls/privkey.pem'
+      '/var/lib/school-classroom-https/fullchain.pem|/var/lib/school-classroom-https/privkey.pem'
+    )
+    for candidate in "${candidates[@]}"; do
+      cert_candidate=$(p "${candidate%%|*}")
+      key_candidate=$(p "${candidate#*|}")
+      if [[ -f $cert_candidate && -f $key_candidate ]]; then
+        cert=$(readlink -f "$cert_candidate") || fail 'cannot resolve certificate path'
+        key=$(readlink -f "$key_candidate") || fail 'cannot resolve private-key path'
+        break
+      fi
+    done
+    if [[ -z $cert && -z $key && -d $(p /var/lib/school-classroom-https) ]]; then
+      while IFS= read -r cert_candidate; do
+        key_candidate=${cert_candidate%.crt}.key
+        [[ -f $key_candidate ]] || continue
+        if ! cert_matches_host "$cert_candidate"; then continue; fi
+        cert=$(readlink -f "$cert_candidate") || fail 'cannot resolve Caddy certificate path'
+        key=$(readlink -f "$key_candidate") || fail 'cannot resolve Caddy private-key path'
+        break
+      done < <(find "$(p /var/lib/school-classroom-https)" -type f -name '*.crt' -print 2>/dev/null)
+    fi
+    if [[ -z $cert || -z $key ]]; then
+      while read -r cert_candidate key_candidate; do
+        [[ -n $cert_candidate && -n $key_candidate ]] || continue
+        cert_candidate=$(p "$cert_candidate")
+        key_candidate=$(p "$key_candidate")
+        if [[ -f $cert_candidate && -f $key_candidate ]]; then
+          cert=$(readlink -f "$cert_candidate") || fail 'cannot resolve certificate path'
+          key=$(readlink -f "$key_candidate") || fail 'cannot resolve private-key path'
+          break
+        fi
+      done < <(awk '$1 == "tls" && NF >= 3 {print $2, $3}' \
+        "$(p /etc/school-classroom/Caddyfile)" "$(p /etc/baci/portal.caddy)" 2>/dev/null)
+    fi
+  elif [[ -z $cert || -z $key ]]; then
+    fail 'CERT and KEY must be supplied together'
+  fi
+  [[ -n $cert && -n $key ]] || \
+    fail 'auto mode could not find TLS files; supply --cert and --key explicitly'
 }
 
 check_tls() {
@@ -457,10 +526,11 @@ health_check() {
     grep -q '/web/portal.css' "$work/health-$port.html"
 }
 
-for cmd in openssl gzip sha256sum ss stat systemctl curl useradd runuser install findmnt tar du df python3; do
+for cmd in openssl gzip sha256sum ss stat systemctl curl useradd runuser install findmnt tar du df python3 readlink find; do
   command -v "$cmd" >/dev/null || fail "missing $cmd"
 done
 verify_package
+auto_detect
 check_new_paths
 check_legacy
 if [[ $mode == --replace ]]; then
