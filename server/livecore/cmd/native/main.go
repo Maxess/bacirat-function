@@ -195,7 +195,7 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 		p.loginPage(w, r, 400, "اطلاعات فرم کامل نیست.")
 		return
 	}
-	loginKey := sha256.Sum256([]byte(digits(strings.TrimSpace(r.PostForm.Get("user")))))
+	loginKey := sha256.Sum256([]byte(adminKey(r.PostForm.Get("user"))))
 	var count int
 	if p.db.QueryRow(`INSERT INTO attempts VALUES(?,unixepoch()/60,1) ON CONFLICT(name) DO UPDATE SET n=CASE WHEN minute=excluded.minute THEN n+1 ELSE 1 END,minute=excluded.minute RETURNING n`, loginKey[:]).Scan(&count) != nil || count > 15 {
 		p.loginPage(w, r, 429, "تعداد درخواست‌ها زیاد است. یک دقیقه دیگر امتحان کنید.")

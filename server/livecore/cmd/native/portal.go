@@ -7,7 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"html"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -167,13 +167,12 @@ func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string
 		return
 	}
 	login := strings.TrimSpace(r.PostForm.Get("user"))
-	if role != "admin" {
-		login = digits(login)
-	}
-	u := s.account(role, "login_name", login)
-	if u == nil && role == "admin" {
-		escaped := strings.ReplaceAll(html.EscapeString(login), "&#34;", "&quot;")
-		u = s.account(role, "login_name", escaped)
+	var u *person
+	reason := "password-not-verified"
+	if role == "admin" {
+		u, reason = s.adminLogin(login)
+	} else {
+		u = s.account(role, "login_name", digits(login))
 	}
 	pass := r.PostForm.Get("password")
 	ok := false
@@ -199,6 +198,9 @@ func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string
 		}
 	}
 	if !ok {
+		if role == "admin" {
+			log.Printf("school-admin-login: %s", reason)
+		}
 		p.loginPage(w, r, 401, "ورود انجام نشد. نقش، نام کاربری یا کد ملی و رمز را بررسی کنید. حساب باید فعال و دارای دسترسی باشد.")
 		return
 	}

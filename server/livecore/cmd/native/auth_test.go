@@ -87,3 +87,24 @@ func TestArgonPHP(t *testing.T) {
 		t.Fatal("argon verification")
 	}
 }
+
+func TestAdminNameResolution(t *testing.T) {
+	h, _ := bcrypt.GenerateFromPassword([]byte("p@ss"), 4)
+	admin := func(id, name string) row {
+		return row{"id": id, "login_name": name, "login_hash": string(h), "role": "super_admin", "status": "1"}
+	}
+	s := school{Admins: []row{admin("1", "Principal01"), admin("2", "علي&#039;ك"), admin("3", "Office"), admin("4", "office")}}
+	for input, id := range map[string]string{"principal۰۱": "1", "Principal01": "1", "علی'ک": "2", "office": "4"} {
+		u, why := s.adminLogin(input)
+		if u == nil || u.ID != id {
+			t.Fatal(input, why)
+		}
+	}
+	if u, why := s.adminLogin("OFFICE"); u != nil || why != "ambiguous-username" {
+		t.Fatal(why)
+	}
+	s.Admins[3]["role"] = "limited"
+	if u, why := s.adminLogin("office"); u != nil || why != "class-permission-missing" {
+		t.Fatal(why)
+	}
+}
