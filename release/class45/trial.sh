@@ -56,8 +56,8 @@ idle
 command -v ffmpeg >/dev/null || fail 'FFmpeg required for MP4. Class42 unchanged.'
 ffmpeg -hide_banner -encoders 2>/dev/null | grep -w libx264 >/dev/null || fail 'FFmpeg libx264 encoder missing'
 install -d -m700 "$d"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/a5ee1efccdc3dc0378a940f325cd7fee8e25dffd/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
-echo "bdc4c5ba102bcc8465a2038098a21ac70e80aa2f29f4ed1906581d1bd85ff810  $d/server.gz" |sha256sum -c -
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/50fd20a/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
+echo "58406aaf883dfe164692fd7f826cb97e1974d2f07ab7ac648420c3fc6e89e12e  $d/server.gz" |sha256sum -c -
 read -rp 'Maintenance duration in minutes (30 or 120; default 30): ' minutes </dev/tty
 minutes=${minutes:-30}
 [[ $minutes == 30 || $minutes == 120 ]] || fail 'Choose 30 or 120'
