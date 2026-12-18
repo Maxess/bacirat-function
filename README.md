@@ -1,3 +1,11 @@
+# Class42 — Go/Pion
+
+مسیر اصلی توسعهٔ رسانه در این شاخه `server/livecore` است. [راهنمای ارتقای Class42](release/class42/README.fa.md) · [انتشار](https://github.com/Maxess/bacirat-function/releases/tag/class42)
+
+این نسخه **ارتقای نصب موجود Pion** است، نه نصب روی سیستم‌عامل خالی. مدیریت مدرسه هنوز PHP/MariaDB است. قبل از اجرا روی ماشین اختصاصی، snapshot بگیرید، ورود به کلاس‌ها را ببندید و ابتدا روی کپی تست کنید. نصب‌کننده‌های زیر برای نسل قدیم هستند و نباید روی Class42 اجرا شوند.
+
+## سابقه و مستندات نسل قبل
+
 [ارتقای افزونهٔ فعلی کلاس به پل مدرسه و ربات بله](docs/baci-classroom-site-v0.5.1.fa.txt) · [بستهٔ سایت](artifacts/baci-classroom-site-upgrade-v0.5.1.zip)
 
 [تشخیص نسخه و ارتقای سرور رسانهٔ موجود به پرتال — ۰٫۵٫۶ RC1](docs/portal-upgrade.fa.md)

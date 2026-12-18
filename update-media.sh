@@ -15,6 +15,12 @@ exec 9>/run/baci-install.lock
 flock -n 9 || fail 'Another update is running'
 movies=0
 case ${1:-} in --monitor) ;; --movies) movies=1;; '') ;; *) fail 'Usage: update-media.sh [--monitor|--movies]';; esac
+bundle=$(cd "$(dirname "$0")" && pwd -P)
+local42=0
+if ((local42));then
+  [[ $# == 0 ]] || fail 'Use install.sh for Class42'
+  (cd "$bundle" && sha256sum -c SHA256SUMS)
+fi
 cd "$base"
 rev=d419a6588862fe1cbe05b6166d6c2ffd1b017b70
 sha=7b0b04270b65181a22b36d9b12af542d47bd9e41e05d80f02ed70932342312aa
@@ -22,7 +28,8 @@ room=school-addon/upload/online-classroom
 portal=server/portal
 monitor_files(){
   mkdir "$work/monitor"
-  curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/$rev/artifacts/pion-monitor.tar.gz" -o "$work/monitor.tar.gz"
+  if ((local42));then cp "$bundle/pion-monitor.tar.gz" "$work/monitor.tar.gz"
+  else curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/$rev/artifacts/pion-monitor.tar.gz" -o "$work/monitor.tar.gz";fi
   echo "aecc0d5e4e7b972c4960322c46f262c77ebd98be13490a602bad0d42c6b97615  $work/monitor.tar.gz" | sha256sum -c -
   tar xzf "$work/monitor.tar.gz" -C "$work/monitor"
   for f in "$work/monitor"/*.php;do php -l "$f";done
@@ -79,6 +86,7 @@ if [[ ${1:-} == --monitor ]];then
 fi
 [[ -f $portal/monitor.php ]] || fail 'Install the monitor first: bash /root/update-media.sh --monitor'
 files=("$portal/static-livepilot1/classroom.css" "$portal/static-livepilot1/classroom.css.gz" "$portal/public/portal.css" "$room/recordings-view.php" "$portal/monitor.php" "$portal/dashboard.php" "$portal/public/index.php" "$portal/live-adapter.php" "$room/book-import.php" "$room/textbooks-view.php" "$room/index.php" "$room/assets/pion-room.js" "$portal/static-livepilot1/pion-room.js" "$portal/static-livepilot1/pion-room.js.gz" "$portal/movie.php" server/livecore/scripts/{render,movie_queue,delivery}.py server/recorder/transport.py)
+if ((local42));then files+=("$room/api.php" "$room/room-view.php");fi
 if [[ -f $state/movies ]];then
  systemctl is-active --quiet baci-movies.timer || fail 'Check existing movie timer'
  systemctl is-active --quiet baci-movies.service && fail 'Movie processing in progress'
@@ -98,7 +106,8 @@ if ((movies));then
   [[ $(df -Pk /var/lib/baci-live | awk 'END{print $4}') -gt 2097152 ]] || fail 'Need 2 GiB free for recording'
 fi
 work=$(mktemp -d);trap 'rm -rf "$work"' EXIT
-curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/$rev/artifacts/pion-media.tar.gz" -o "$work/update"
+if ((local42));then cp "$bundle/pion-media.tar.gz" "$work/update"
+else curl -fsSL --retry 3 "https://raw.githubusercontent.com/Maxess/bacirat-function/$rev/artifacts/pion-media.tar.gz" -o "$work/update";fi
 echo "$sha  $work/update"|sha256sum -c -
 tar xzf "$work/update" -C "$work"
 cp -r "$work/server/." "$work/overlay/server/"
@@ -123,7 +132,7 @@ net['Movies']='/var/lib/baci-live/movies';lab['movies']=True
 for name,data in [('network',net),('lab',lab)]: (pathlib.Path(sys.argv[3])/name).write_text(json.dumps(data))
 PY
 fi
-read -rp 'فقط روی کپی آزمایشی با snapshot، پس از بستن دسترسی و پایان کلاس‌ها UPDATE را وارد کنید: ' answer </dev/tty
+read -rp 'پس از تهیهٔ snapshot، بستن دسترسی و پایان کلاس‌ها UPDATE را وارد کنید: ' answer </dev/tty
 [[ $answer == UPDATE ]] || fail 'Cancelled'
 queue_status || { rc=$?; [[ $rc == 20 ]] || fail 'Could not read queues'; fail 'مانع ارتقا؛ در پنل مدیر بخش مانیتور را بررسی کنید. نصب مانیتور: bash /root/update-media.sh --monitor'; }
 backup=$(mktemp -d /root/baci-media.XXXXXXXX);echo "Backup: $backup"
@@ -188,6 +197,7 @@ if ((movies));then
  systemctl is-active --quiet baci-movies.timer
  echo 'PION: MOVIE TIMER OK'
 fi
+if ((local42));then bash "$bundle/probe.sh";fi
 echo "$sha" >"$state/media"
 trap - ERR
 echo 'PION: MEDIA UPDATE OK'
