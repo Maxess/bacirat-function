@@ -30,6 +30,7 @@ const symbols={
     'پایان کلاس':'M12 2v9M6 5a9 9 0 1 0 12 0',
     done:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',
     tools:'M3 6h18M3 12h18M3 18h18M7 4v4m9 2v4m-7 2v4',
+    eraser:'M3 13 13 3a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3L11 21H8l-5-5a2 2 0 0 1 0-3ZM7 9l8 8M10 21h11',
     laser:'M2 12h5m10 0h5M12 2v5m0 10v5M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
     pen:'M4 16L16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4'
 };
@@ -678,39 +679,59 @@ const laserButton=button('',()=>{
 laserButton.id='board-laser';laserButton.title='نشانگر لیزری';laserButton.setAttribute('aria-label',laserButton.title);laserButton.append(glyph('laser'));
 penBox.append(thickness,weight,laserButton);
 // A cursor-only preview never enters the page journal or undo stack.
-let laserPulse,laserRelease;
+// Batch pen samples inside the existing preview budget. A repeated prefix
+// and a reserved delta distinguish transient paths from ordinary red ink.
+function laserPacket(samples,phase,width){
+    const path=previewPoints(samples),p=path[0];
+    return sizedPath([p,p,p,{X:p.X^phase,Y:p.Y^38},...path],2,width);
+}
+function laserBatch(path){
+    if(path.length<5)return;
+    const [p,b,c,flag,d]=path,phase=p.X^flag.X;
+    if((p.Y^flag.Y)!==38||phase>2||![b,c,d].every(q=>q.X===p.X&&q.Y===p.Y))return;
+    return {phase,points:path.slice(4)};
+}
+let laserPulse,laserRelease,laserSamples=[];
 function finishLaser(){
     clearInterval(laserPulse);laserPulse=null;
     const tag=writers.get(identity);
     if(!tag?.classList.contains('laser-name'))return;
     traceLaser(identity,tag.point,Number(thickness.value));
     clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(identity),500);
-    // Five identical points signal release. Respect the 80ms preview gate.
+    // Flush unsent samples after the 80ms preview gate.
     const page=currentPage(),p=tag.point,width=Number(thickness.value);
+    const tail=laserSamples.splice(0);tail.push(p);
     laserRelease=setTimeout(()=>{
-        if(ready&&(rights&8))send({Op:'preview',Points:sizedPath(Array(5).fill(p),2,width),Ink:2,Page:page});
+        if(ready&&(rights&8)){lastHover=performance.now();send({Op:'preview',Points:laserPacket(tail,2,width),Ink:2,Page:page});}
     },Math.max(0,95-performance.now()+lastHover));
 }
 function pointLaser(e){
     const r=canvas.getBoundingClientRect(),unit=x=>Math.round(Math.max(0,Math.min(1,x))*65535);
     if(!r.width||!r.height)return;
-    const p={X:unit((e.clientX-r.left)/r.width),Y:unit((e.clientY-r.top)/r.height)};
     if(laserStart){
+        laserSamples=[];
         clearTimeout(laserRelease);clearInterval(laserPulse);breakTrail(identity);
         laserPulse=setInterval(()=>{
             if(!laser||!ready||!(rights&8)||activePointer==null)return finishLaser();
             const tag=writers.get(identity);
             if(tag&&performance.now()-lastHover>=250){
                 lastHover=performance.now();writer(identity,tag.point,6,Number(thickness.value));
-                send({Op:'preview',Points:sizedPath(Array(3).fill(tag.point),2,Number(thickness.value)),Ink:2,Page:currentPage()});
+                laserSamples.push(tag.point);send({Op:'preview',Points:laserPacket(laserSamples.splice(0),0,Number(thickness.value)),Ink:2,Page:currentPage()});
             }
         },250);
     }
     const width=Number(thickness.value);
-    writer(identity,p,6,width);
+    const samples=e.getCoalescedEvents?.()||[];
+    for(const sample of samples.length?samples:[e]){
+        const p={X:unit((sample.clientX-r.left)/r.width),Y:unit((sample.clientY-r.top)/r.height)};
+        laserSamples.push(p);
+        if(laserSamples.length>128)laserSamples=previewPoints(laserSamples);
+        if(sample!==samples.at(-1)&&samples.length)traceLaser(identity,p,width);
+        else writer(identity,p,6,width);
+    }
     const now=performance.now();
     if(laserStart||now-lastHover>=Math.max(85,previewDelay())){
-        lastHover=now;send({Op:'preview',Points:sizedPath(laserStart?[p,p,p,p]:[p,p,p],2,width),Ink:2,Page:currentPage()});laserStart=false;
+        lastHover=now;send({Op:'preview',Points:laserPacket(laserSamples.splice(0),laserStart?1:0,width),Ink:2,Page:currentPage()});laserStart=false;
     }
 }
 
@@ -730,6 +751,7 @@ document.addEventListener('pointerdown',e=>{if(!palette.contains(e.target)&&!pic
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!palette.hidden){closePalette();picker.focus();}});
 window.addEventListener('resize',closePalette);
 const erase=button('پاک‌کن',()=>{chooseInk(5);info('روی خط بزنید یا از روی آن بکشید؛ هر حرکت یک خط را کامل پاک می‌کند.');});
+erase.replaceChildren(glyph('eraser'));erase.setAttribute('aria-label','پاک‌کن');
 erase.id='board-eraser';erase.title='پاک‌کن • حذف یک خط در هر لمس';
 penBox.append(picker,erase,palette);
 const swatches=['سبز','آبی','قرمز','مشکی','برجسته‌ساز'].map((name,i)=>{
@@ -825,14 +847,14 @@ function traceLaser(user,p,width){
         const k=inkBlend(point.x-prev.x,point.y-prev.y);
         point.x=prev.x+(point.x-prev.x)*k;point.y=prev.y+(point.y-prev.y)*k;
     }
-    if(prev&&!prev.end&&now-prev.t<12&&path.length>1)path[path.length-1]=point;
+    if(prev&&!prev.end&&now-prev.t<12&&Math.hypot(point.x-prev.x,point.y-prev.y)<.35)path[path.length-1]=point;
     else path.push(point);
     trails.set(user,path);
     if(!trailLayer){
         trailLayer=document.createElement('canvas');trailLayer.width=1200;trailLayer.height=1124;
         trailLayer.id='laser-trail';trailLayer.style.pointerEvents='none';el('board-stage').append(trailLayer);
     }
-    if(!trailTimer)renderTrail();
+    if(!trailTimer)trailTimer=requestAnimationFrame(renderTrail);
 }
 function renderTrail(){
     const now=performance.now(),g=trailLayer.getContext('2d');
@@ -846,10 +868,10 @@ function renderTrail(){
             g.beginPath();g.moveTo(q.x,q.y);g.lineTo(p.x+.01,p.y);g.stroke();
         }
     }
-    trailTimer=trails.size?setTimeout(renderTrail,50):null;
+    trailTimer=trails.size?requestAnimationFrame(renderTrail):null;
 }
 function resetTrail(){
-    trails.clear();clearTimeout(trailTimer);trailTimer=null;
+    trails.clear();cancelAnimationFrame(trailTimer);trailTimer=null;
     trailLayer?.getContext('2d').clearRect(0,0,1200,1124);
 }
 function writer(user,p,style=ink,width=4){
@@ -1148,6 +1170,17 @@ function event({Snapshot:s,Event:e,error,Preview}){
         dropPreview(user);
         if(Preview.Ink===2){
             const width=pathWidth(Preview.Points,2),path=width===4?Preview.Points:Preview.Points.slice(2);
+            const batch=laserBatch(path);
+            if(batch){
+                if(batch.phase===1)breakTrail(user);
+                for(const p of batch.points.slice(0,-1))traceLaser(user,p,width);
+                writer(user,batch.points.at(-1),6,width);
+                if(batch.phase===2){
+                    const tag=writers.get(user);
+                    clearTimeout(tag.timer);tag.timer=setTimeout(()=>hideWriter(user),500);
+                }
+                return;
+            }
             if([3,4,5].includes(path.length)&&path.every(p=>p.X===path[0].X&&p.Y===path[0].Y)){
                 if(path.length===5){
                     writer(user,path[0],6,width);

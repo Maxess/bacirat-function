@@ -36,3 +36,17 @@ test('laser release clears the label at 500ms without deleting the trail',()=>{
     });
     run();assert.ok(visible&&trace);timers.find(t=>t.ms===500).fn();assert.ok(!visible&&trace);
 });
+
+test('laser batches preserve curves, width and phase without matching ordinary pen previews',()=>{
+    const code=source.slice(source.indexOf('function laserPacket'),source.indexOf('let laserPulse'))+
+        source.slice(source.indexOf('function sizedPath'),source.indexOf('function stroke('));
+    const {laserPacket,laserBatch,pathWidth}=vm.runInNewContext(code+'\n({laserPacket,laserBatch,pathWidth})',{previewPoints:p=>p});
+    const path=[{X:0,Y:65535},{X:250,Y:400},{X:1000,Y:30}];
+    for(const width of [1,4,16])for(const phase of [0,1,2]){
+        const packet=laserPacket(path,phase,width);
+        assert.equal(pathWidth(packet,2),width);
+        const batch=laserBatch(packet.slice(width===4?0:2));
+        assert.equal(batch.phase,phase);assert.deepEqual([...batch.points],path);
+    }
+    assert.equal(laserBatch([...path,...path]),undefined);
+});

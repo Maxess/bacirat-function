@@ -189,3 +189,7 @@ main .class-grid a.class-link:nth-child(3n) { border-inline-start-color:#91acde!
 main .class-grid a.class-link:hover { background:var(--metal)!important; }
 main .report-pages a:not([aria-current]) { background:var(--metal); }
 main .grid section>a:last-child:hover,main button:not(:disabled):hover { filter:brightness(1.14); }
+main:is(.school-main,.panel) nav.portal-rail { background:linear-gradient(125deg,#fffefae8,#f2f6fae6); -webkit-backdrop-filter:blur(24px) saturate(145%); backdrop-filter:blur(24px) saturate(145%); }
+body dialog::backdrop { background:#20354a40; -webkit-backdrop-filter:blur(9px); backdrop-filter:blur(9px); }
+body dialog[open] { background:#fffffff0; color:var(--ink); border:1px solid white; border-radius:22px; box-shadow:0 20px 60px #20354a30; }
+@media(max-width:900px){main:has(.rail-switch:checked)::before { content:''; position:fixed; inset:0; z-index:48; background:#23374b40; -webkit-backdrop-filter:blur(7px); backdrop-filter:blur(7px); pointer-events:none; }}

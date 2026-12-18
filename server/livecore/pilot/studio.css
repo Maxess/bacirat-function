@@ -179,3 +179,23 @@ body:has(.room-main) { background:var(--page); }
 #classroom #access-menu .access-row { background:transparent; }
 #classroom #leave { background:linear-gradient(#fff4ed,#fbe4d6)!important; color:#913d22!important; border-color:#efcdbb!important; }
 @media(max-width:600px){#classroom :is(input[type=text],textarea,select){font-size:16px}}
+/* Frosted surfaces stay outside the drawing and capture layers. */
+#classroom #lesson-workspace #board :is(.board-toolbar,#board-footer) {
+    background:linear-gradient(175deg,#fff,#edf4f9ee)!important;
+    border-color:#d6e2ee; color:#24384a!important; box-shadow:inset 0 1px white;
+}
+#classroom #lesson-workspace #board :is(.board-toolbar,#board-footer) :is(.pen-tools,.board-primary,form) { background:transparent!important; color:inherit; }
+#classroom #lesson-workspace #board #board-eraser { display:inline-grid; place-items:center; }
+#classroom #lesson-workspace #board #board-eraser svg { width:19px; height:19px; }
+body dialog::backdrop { background:#13263b42; -webkit-backdrop-filter:blur(9px) saturate(130%); backdrop-filter:blur(9px) saturate(130%); }
+body dialog[open],#classroom #access-menu:not([hidden]),#classroom .wake-menu:not([hidden]) {
+    background:linear-gradient(145deg,#fffffffa,#eef5fbee)!important; border:1px solid #ffffffdc!important;
+    box-shadow:inset 0 1px white,0 22px 65px #17304e30!important; border-radius:23px!important;
+    -webkit-backdrop-filter:blur(24px) saturate(150%); backdrop-filter:blur(24px) saturate(150%);
+}
+#classroom:has(#access-menu:not([hidden])) #live-panel { filter:blur(5px); }
+#classroom #lesson-library button { color:var(--ink)!important; }
+@media(max-width:767px){
+    #classroom .room-top .room-name .class-name { display:none; }
+    #classroom .room-top .room-name .school-name { display:block; white-space:nowrap; text-overflow:ellipsis; font-weight:400; }
+}
