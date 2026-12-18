@@ -1,0 +1,232 @@
+// Native single-school pilot. Run from a private state directory.
+package main
+
+import (
+	"baci/livecore"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	_ "github.com/mattn/go-sqlite3"
+	"golang.org/x/crypto/bcrypt"
+	"html/template"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+)
+
+//go:embed web
+var web embed.FS
+var pages = template.Must(template.ParseFS(web, "web/*.html"))
+
+const schema = `CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,login TEXT UNIQUE NOT NULL,hash BLOB NOT NULL,staff INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);`
+
+type portal struct {
+	db    *sql.DB
+	g     *livecore.Gateway
+	title string
+	mu    sync.Mutex
+	jobs  chan struct{}
+}
+type actor struct {
+	ID, Title string
+	Staff     bool
+}
+
+func token(n int) string { b := make([]byte, n); rand.Read(b); return hex.EncodeToString(b) }
+func check(e error) {
+	if e != nil {
+		log.Fatal(e)
+	}
+}
+func main() {
+	syscall.Umask(0077)
+	origin := flag.String("origin", "", "HTTPS origin")
+	listen := flag.String("listen", ":8443", "TLS address")
+	ip := flag.String("ip", "", "public IPv4 for NAT")
+	title := flag.String("title", "کلاس ۴۵", "room name")
+	add := flag.String("add", "", "create user and print generated password")
+	staff := flag.Bool("teacher", false, "create teacher")
+	flag.Parse()
+	db, e := sql.Open("sqlite3", "file:baci.db?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
+	check(e)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, e = db.Exec(schema)
+	check(e)
+	if *add != "" {
+		pass := token(16)
+		h, e := bcrypt.GenerateFromPassword([]byte(pass), 11)
+		check(e)
+		_, e = db.Exec(`INSERT INTO users(login,hash,staff) VALUES(?,?,?)`, *add, h, *staff)
+		check(e)
+		fmt.Println(pass)
+		return
+	}
+	u, e := url.Parse(*origin)
+	if e != nil || u.Hostname() == "" || *origin != "https://"+u.Host {
+		log.Fatal("expected HTTPS origin")
+	}
+	check(os.MkdirAll("journal", 0700))
+	g := livecore.NewGateway(*origin, "journal")
+	check(g.ConfigureNetwork(livecore.Network{SharedUDP: 18969, PublicIP: *ip}))
+	defer g.Stop()
+	p := &portal{db: db, g: g, title: *title, jobs: make(chan struct{}, 2)}
+	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	go func() { <-ctx.Done(); srv.Close() }()
+	if e := srv.ListenAndServeTLS("cert.pem", "key.pem"); e != http.ErrServerClosed {
+		log.Fatal(e)
+	}
+}
+func (p *portal) routes() http.Handler {
+	m := http.NewServeMux()
+	m.Handle("GET /live/ws", p.g)
+	m.Handle("GET /web/", http.FileServerFS(web))
+	m.HandleFunc("POST /login", p.login)
+	m.HandleFunc("GET /{$}", p.room)
+	m.HandleFunc("POST /ticket", p.room)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss://"+r.Host+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		if "https://"+r.Host != p.g.Origin || r.Method == "POST" && r.Header.Get("Origin") != p.g.Origin {
+			w.WriteHeader(403)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		m.ServeHTTP(w, r)
+	})
+}
+func (p *portal) login(w http.ResponseWriter, r *http.Request) {
+	select {
+	case p.jobs <- struct{}{}:
+		defer func() { <-p.jobs }()
+	default:
+		w.WriteHeader(429)
+		return
+	}
+	var uid int
+	var h []byte
+	if r.ParseForm() != nil {
+		w.WriteHeader(400)
+		return
+	}
+	err := p.db.QueryRow(`SELECT id,hash FROM users WHERE login=?`, r.PostForm.Get("user")).Scan(&uid, &h)
+	if err != nil || bcrypt.CompareHashAndPassword(h, []byte(r.PostForm.Get("password"))) != nil {
+		http.Error(w, "نام کاربری یا رمز اشتباه است", 401)
+		return
+	}
+	t := token(32)
+	hash := sha256.Sum256([]byte(t))
+	_, err = p.db.Exec(`DELETE FROM sessions WHERE expires<=unixepoch()`)
+	if err == nil {
+		_, err = p.db.Exec(`INSERT INTO sessions VALUES(?,?,unixepoch()+28800)`, hash[:], uid)
+	}
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Value: t, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, "/", 303)
+}
+func (p *portal) room(w http.ResponseWriter, r *http.Request) {
+	c, e := r.Cookie("__Host-baci")
+	var uid int
+	var name string
+	a := actor{Title: p.title}
+	if e == nil {
+		h := sha256.Sum256([]byte(c.Value))
+		e = p.db.QueryRow(`SELECT id,login,staff FROM users JOIN sessions ON uid=id WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&uid, &name, &a.Staff)
+	}
+	if e != nil {
+		if r.Method == "GET" {
+			pages.ExecuteTemplate(w, "login.html", nil)
+		} else {
+			w.WriteHeader(401)
+		}
+		return
+	}
+	role := "student"
+	if a.Staff {
+		role = "teacher"
+	}
+	a.ID = fmt.Sprintf("%s-%d", role, uid)
+	if r.Method == "GET" {
+		pages.ExecuteTemplate(w, role+".html", a)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	var b struct {
+		Action, Epoch, Slot string
+		Class               int
+	}
+	if json.NewDecoder(r.Body).Decode(&b) != nil || b.Class != 1 {
+		w.WriteHeader(400)
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	result, code := p.admit(a, name, b.Action, b.Epoch, b.Slot)
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(result)
+}
+
+type response map[string]any
+
+func (p *portal) admit(a actor, name, action, epoch, slot string) (response, int) {
+	if action != "pion-ticket" && (!a.Staff || action != "pion-close" && (action != "pion-open" || slot != "11")) {
+		return response{"message": "عملیات مجاز نیست"}, 403
+	}
+	var q livecore.Request
+	err := p.db.QueryRow(`SELECT epoch,deadline FROM bells WHERE closed=0 AND deadline>unixepoch() ORDER BY deadline DESC LIMIT 1`).Scan(&q.Epoch, &q.Deadline)
+	if err == sql.ErrNoRows {
+		if action != "pion-open" {
+			return response{"ok": true, "waiting": true}, 200
+		}
+		q.Epoch = token(12)
+		q.Deadline = time.Now().Add(90 * time.Minute).Unix()
+		_, err = p.db.Exec(`INSERT INTO bells(epoch,deadline) VALUES(?,?)`, q.Epoch, q.Deadline)
+	}
+	if err != nil {
+		return nil, 503
+	}
+	if epoch != "" && epoch != q.Epoch {
+		return nil, 410
+	}
+	q.Lesson = "pion:bell-1-" + q.Epoch
+	if action == "pion-close" {
+		if epoch == "" {
+			return nil, 400
+		}
+		if err = p.g.EndNative(livecore.Key{Lesson: q.Lesson, Epoch: q.Epoch}); err != nil {
+			return nil, 503
+		}
+		if _, err = p.db.Exec(`UPDATE bells SET closed=1 WHERE epoch=?`, epoch); err != nil {
+			return nil, 503
+		}
+		return response{"ok": true}, 200
+	}
+	q.Name = name
+	q.Staff = a.Staff
+	q.User = a.ID
+	q.SID = token(16)
+	ticket, err := p.g.AdmitNative(q)
+	if err != nil {
+		return nil, 503
+	}
+	return response{"ok": true, "ticket": ticket, "epoch": q.Epoch, "endsAt": q.Deadline, "period": "زنگ کلاس", "subject": p.title}, 200
+}

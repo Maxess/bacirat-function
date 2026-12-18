@@ -18,11 +18,13 @@ import (
 // Gateway has two trust boundaries. Control is ONLY for a filesystem-protected
 // Unix socket. Public sockets cannot specify identities, roles or room names.
 type Gateway struct {
-	load        loadWindow
-	network     *pionNetwork
-	Capture     *Capture
-	Movies      string
-	SFU         *LiveKit
+	load    loadWindow
+	network *pionNetwork
+	Capture *Capture
+	Movies  string
+	SFU     interface {
+		grantLegacy(*Session, string, bool, string, string, Rights) error
+	}
 	ScreenAudio bool
 	Origin      string
 	core        Core
@@ -281,8 +283,7 @@ func (g *Gateway) execute(s *Session, c command) error {
 			if g.SFU == nil || !strings.HasSuffix(transport, "-"+s.room.key.Epoch) {
 				return ErrDenied
 			}
-			controller := MediaController{Room: s.room, Transport: transport, SFU: g.SFU, ScreenAudio: g.ScreenAudio}
-			return controller.Grant(s, c.User, c.SID, c.Rights)
+			return g.SFU.grantLegacy(s, transport, g.ScreenAudio, c.User, c.SID, c.Rights)
 		}
 		return s.Grant(c.User, c.SID, c.Rights)
 	case "end":

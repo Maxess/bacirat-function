@@ -185,3 +185,8 @@ func (m *MediaController) Grant(actor *Session, user, sid string, r Rights) erro
 	}
 	return ErrDenied
 }
+
+func (l *LiveKit) grantLegacy(s *Session, transport string, audio bool, user, sid string, r Rights) error {
+	controller := MediaController{Room: s.room, Transport: transport, SFU: l, ScreenAudio: audio}
+	return controller.Grant(s, user, sid, r)
+}

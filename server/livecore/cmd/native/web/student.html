@@ -1,0 +1,162 @@
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}}</title><link rel="stylesheet" href="/web/classroom.css"><body><section data-movies="no" data-scheduled="yes" data-identity="{{.ID}}" data-pilot="yes" id="classroom" class="room-shell" data-portal="yes" data-api="/ticket"
+   data-audio="no"
+  data-class="1"  data-moderator="no"
+  data-page-delivery="1" data-content="/ticket"
+  data-pdf="/pdf?name=runtime/pdf.min.mjs" data-pdf-worker="/pdf?name=runtime/pdf.worker.min.mjs"
+  data-pdf-data="/pdf?name=">
+    <header class="room-top">
+        <h1 class="room-name" title="{{.Title}}">
+            <bdi class="school-name">{{.Title}}</bdi>            <bdi class="class-name" dir="auto">{{.Title}}</bdi>
+        </h1>
+        <div class="room-controls" role="group" aria-label="کنترل‌های اتاق">
+            <button type="button" id="microphone" class="icon-button mic-toggle" aria-pressed="false" aria-label="روشن‌کردن میکروفون" title="روشن‌کردن میکروفون" disabled>
+                <svg class="room-icon icon-mic-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m3 3 18 18M9 9v3a3 3 0 0 0 5 2m1-4V6a3 3 0 0 0-5-2M5 11v1a7 7 0 0 0 11 5m3-6v1a7 7 0 0 1-.5 2.6M12 19v3m-3 0h6"/></svg><svg class="room-icon icon-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/></svg>            </button>
+            <button type="button" id="camera" class="icon-button camera-toggle" aria-pressed="false" aria-label="روشن‌کردن دوربین" title="روشن‌کردن دوربین" hidden>
+                <svg class="room-icon icon-camera-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m3 3 18 18M3 7v9a2 2 0 0 0 2 2h11M9 6h5a2 2 0 0 1 2 2v2l5-3v9"/></svg><svg class="room-icon icon-camera" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>            </button>
+            <button type="button" id="screen-toggle" class="icon-button screen-toggle" aria-pressed="false" aria-label="اشتراک صفحه" title="اشتراک صفحه" disabled hidden>
+                <svg class="room-icon icon-present" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8m-4-4v4m0-7V8m-3 3 3-3 3 3"/></svg><span id="screen-action">اشتراک صفحه</span>            </button>
+            <button type="button" id="enable-audio" class="icon-button audio-toggle" aria-label="فعال‌کردن پخش صدا" title="فعال‌کردن پخش صدا" hidden><svg class="room-icon icon-sound" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 5 6 9H3v6h3l5 4V5Zm4.5 4a4.2 4.2 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/></svg></button>
+            <button type="button" id="toggle-people" class="icon-button" aria-label="حاضران" aria-controls="people-panel" aria-expanded="false" title="نمایش یا بستن فهرست حاضران" disabled><svg class="room-icon icon-people" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="9" cy="7.5" r="3"/><path d="M2.5 20v-2a4 4 0 0 1 4-4h5a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 3.5 4v2"/></svg></button>
+            <button type="button" id="toggle-chat" class="icon-button" aria-label="گفت‌وگوی کلاس" aria-controls="chat-panel" aria-expanded="true" title="نمایش یا بستن گفت‌وگو" disabled><svg class="room-icon icon-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 11.5A8.5 8.5 0 0 1 12.5 20H5l1.3-3A8.5 8.5 0 1 1 21 11.5ZM8 10h8m-8 4h5"/></svg></button>
+        </div>
+        <div class="room-indicators">
+            <div class="room-signal">
+                <span class="status-dot" id="status-dot" title="اتاق انتظار"><span class="sr-only" id="status" role="status">اتاق انتظار</span></span>
+                <span class="lesson-start" id="lesson-start" title="ساعت شروع کلاس به وقت تهران" hidden>شروع <bdi dir="ltr" id="lesson-start-time"></bdi></span>
+            </div>
+                        <a id="leave" class="icon-button leave-button" href="/" aria-label="خروج از اتاق" title="خروج از اتاق و بازگشت به پنل"><svg class="room-icon icon-exit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m-1-8h12m-4-4 4 4-4 4"/></svg><span>خروج</span></a>
+                    </div>
+        <p id="screen-hint" class="screen-hint" role="status" hidden></p>
+        <p id="screen-warning" class="screen-warning" role="status" hidden></p>
+    </header>
+    <span id="recording-status" class="sr-only" role="status"></span>
+                <p id="notice" role="status" class="room-toast" hidden></p>
+    <section class="waiting" id="waiting" data-wait="yes" aria-label="وضعیت ورود به کلاس">
+        <div class="waiting-copy">
+            <p id="wait-message" role="status">آماده‌سازی کلاس…</p>
+                        <ul class="waiting-devices" id="waiting-devices" aria-label="وضعیت دوربین و میکروفون">
+                                <li class="device-status" id="device-microphone" data-state="checking" role="status" aria-live="polite">
+                    <span class="device-icons" aria-hidden="true"><svg class="room-icon icon-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><svg class="room-icon icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg><svg class="room-icon icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></span>
+                    <span id="device-microphone-label">میکروفون: در حال بررسی</span>
+                </li>
+                                <li class="device-status" id="device-camera" data-state="checking" role="status" aria-live="polite">
+                    <span class="device-icons" aria-hidden="true"><svg class="room-icon icon-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><svg class="room-icon icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg><svg class="room-icon icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></span>
+                    <span id="device-camera-label">دوربین: در حال بررسی</span>
+                </li>
+                            </ul>
+                        <a id="other-browser" class="other-browser-link" href="/" hidden>لینک همین کلاس برای بازکردن در مرورگر دیگر</a>
+            <noscript>
+                <p>برای بررسی دستگاه‌ها و ورود به کلاس، جاوااسکریپت را فعال کن.</p>
+                <a class="other-browser-link" href="/">لینک همین کلاس برای بازکردن در مرورگر دیگر</a>
+            </noscript>
+            <button type="button" id="join" hidden>تلاش دوباره</button>
+        </div>
+    </section>
+    <div id="live-panel" hidden>
+        <div class="connection-tools">
+            <button type="button" id="play-class-audio" class="subtle-button" hidden>فعال‌کردن صدای کلاس</button>
+            <label id="audio-only-label"><input type="checkbox" id="audio-only"> دریافت فقط صدا، بدون ویدیو</label>
+            <span id="request-progress" role="status" hidden><span class="mini-spinner" aria-hidden="true"></span> در حال انجام درخواست…</span>
+        </div>
+        <section class="camera-strip" id="camera-strip" aria-label="دوربین‌های روشن" hidden></section>
+        <dialog class="camera-preview" id="camera-preview" aria-labelledby="camera-preview-name">
+            <header>
+                <h2 id="camera-preview-name" dir="auto"></h2>
+                <form method="dialog"><button type="submit" class="icon-button" autofocus>بستن تصویر</button></form>
+            </header>
+            <video id="camera-preview-video" muted playsinline autoplay disablepictureinpicture></video>
+        </dialog>
+        <section class="screen-panel" id="screen-panel" aria-labelledby="screen-label" hidden>
+            <header class="screen-heading">
+                <h2 id="screen-label"></h2>
+                            </header>
+            <video id="screen-video" muted playsinline autoplay controls disablepictureinpicture></video>
+        </section>
+        <section class="board-card" id="board" aria-label="تختهٔ کلاس">
+            <div class="board-toolbar">
+                <div class="board-primary">
+                    <div class="board-heading"><span class="board-signal" aria-hidden="true"><svg class="room-icon icon-board" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21l4-4 4 4M7 12l3-3 3 2 3-4"/></svg></span><h2>تختهٔ کلاس</h2></div>
+                    <div class="board-layout-tools" role="group" aria-label="حالت نمایش تخته">
+                        <button type="button" id="board-expand" class="icon-button" aria-label="نمای بزرگ تخته" aria-pressed="false" title="نمای بزرگ تخته"><svg class="room-icon icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5"/></svg><svg class="room-icon icon-shrink" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/></svg></button>
+                                            </div>
+                </div>
+                <div class="board-tools">
+                    <div class="ink-tools" id="ink-tools" role="group" aria-label="ابزار نوشتن" hidden>
+                        <button type="button" class="icon-button" id="pen" aria-pressed="true" title="قلم" aria-label="قلم"><svg class="room-icon icon-pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m3 21 1-5L16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 2Zm11-15 3 3"/></svg></button>
+                        <button type="button" class="icon-button" id="eraser" aria-pressed="false" aria-label="پاک‌کن فقط خط‌های خودم" title="پاک‌کن فقط خط‌های خودم" hidden><svg class="room-icon icon-erase" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m8 20-5-5a2.1 2.1 0 0 1 0-3L12 3a2.1 2.1 0 0 1 3 0l5 5a2.1 2.1 0 0 1 0 3l-9 9m-4-12 8 8m-7 4h13"/></svg></button>
+                        <button type="button" class="icon-button" id="board-undo" title="واگرد آخرین خط خودم" aria-label="واگرد آخرین خط خودم" hidden><svg class="room-icon icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 5l-5 5 5 5m-5-5h10a5 5 0 0 1 0 10h-3"/></svg></button>
+                        <button type="button" class="icon-button" id="board-redo" title="بازانجام آخرین خط خودم" aria-label="بازانجام آخرین خط خودم" hidden><svg class="room-icon icon-redo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 5 5 5-5 5m5-5H10a5 5 0 0 0 0 10h3"/></svg></button>
+                                                                        <label class="color-control" title="رنگ قلم"><span class="sr-only">رنگ قلم</span><input type="color" id="ink-color" value="#278bc7"></label>
+                        <label class="size-control" title="ضخامت قلم"><span class="sr-only">ضخامت قلم</span><input type="range" id="ink-size" min="1" max="36" value="4"></label>
+                                            </div>
+                                        <div class="view-tools" role="group" aria-label="اندازهٔ نمایش تخته">
+                                                <bdi id="board-zoom-shared" class="board-zoom-shared" dir="ltr" title="بزرگ‌نماییِ نمای ارائه‌دهندهٔ تخته">۱۰۰٪</bdi>
+                    </div>
+                                    </div>
+            </div>
+                        <div class="board-file-receive" id="board-file-receive" hidden>
+                <button type="button" id="board-load-file" class="subtle-button">تلاش دوباره برای نمایش فایل تخته</button>
+            </div>
+            <div class="board-workspace">
+                <div id="board-scroll" class="board-scroll board-grid" data-follow="yes" tabindex="0" aria-label="نمای تخته، همگام با دبیر">
+                    <div id="board-bed" class="board-bed"><div id="board-stage" class="board-stage">
+                        <canvas id="board-paper" aria-label="صفحهٔ فایل یا تصویر تخته"></canvas>
+                        <canvas id="board-ink" aria-label="نوشته‌های روی تخته"></canvas>
+                        <span id="eraser-tip" class="eraser-tip" aria-hidden="true" hidden></span>
+                        <div id="board-writers" class="board-writers" aria-hidden="true"></div>
+                        <svg class="laser-trails" viewBox="0 0 10000 10000" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                            <g id="board-laser-remote-trail"></g><g id="board-laser-local-trail"></g>
+                        </svg>
+                        <span id="board-remote-cursor" class="board-remote-cursor" aria-hidden="true" hidden></span>
+                        <span id="board-laser-remote" class="laser-dot" aria-hidden="true" hidden></span>
+                        <span id="board-laser-local" class="laser-dot" aria-hidden="true" hidden></span>
+                    </div></div>
+                </div>
+                <div class="board-notices">
+                    <p id="board-screen-hint" class="board-toast" role="status" hidden></p>
+                    <p id="board-join-toast" class="board-toast join-toast" role="status" hidden></p>
+                    <span id="board-chat-status" class="sr-only" role="status"></span>
+                    <div id="board-chat-toast" class="board-toast chat-toast" hidden>
+                        <button type="button" id="board-chat-preview" aria-controls="board-chat-detail" aria-expanded="false">
+                            <svg class="room-icon icon-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 11.5A8.5 8.5 0 0 1 12.5 20H5l1.3-3A8.5 8.5 0 1 1 21 11.5ZM8 10h8m-8 4h5"/></svg><bdi id="board-chat-snippet"></bdi>
+                            <span class="sr-only">نمایش متن کامل</span><svg class="room-icon icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5"/></svg>                        </button>
+                        <section id="board-chat-detail" aria-label="متن کامل پیام دانش‌آموز" hidden>
+                            <div class="board-chat-head">
+                                <bdi id="board-chat-sender"></bdi>
+                                <button type="button" id="board-chat-close" class="icon-button" aria-label="بستن پیام" title="بستن پیام"><svg class="room-icon icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+                            </div>
+                            <p id="board-chat-full" dir="auto" tabindex="0"></p>
+                        </section>
+                    </div>
+                </div>
+            </div>
+            <div class="board-footer" id="board-footer" hidden>
+                <bdi class="board-page" id="board-page-label" dir="ltr" aria-label="شمارهٔ صفحهٔ تخته"></bdi>
+                <a id="board-file-original" class="subtle-button" rel="noreferrer" download hidden>دریافت فایل اصلی</a>
+            </div>
+        </section>
+        <section class="speaker-strip" id="speaker-strip" aria-label="در حال صحبت" hidden>
+            <svg class="room-icon icon-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/></svg>            <ul id="speakers" class="speakers" role="list"></ul>
+        </section>
+        <div class="room-side">
+            <section class="room-panel" id="people-panel" aria-labelledby="people-title" hidden>
+                <div class="room-panel-head">
+                    <h2 id="people-title"><svg class="room-icon icon-people" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="9" cy="7.5" r="3"/><path d="M2.5 20v-2a4 4 0 0 1 4-4h5a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 3.5 4v2"/></svg> حاضران <bdi id="people-count" class="count-chip">۰</bdi></h2>
+                </div>
+                <ul id="people" class="people"></ul>
+            </section>
+            <section class="room-panel" id="chat-panel" aria-labelledby="chat-title">
+                <div class="room-panel-head"><h2 id="chat-title"><svg class="room-icon icon-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 11.5A8.5 8.5 0 0 1 12.5 20H5l1.3-3A8.5 8.5 0 1 1 21 11.5ZM8 10h8m-8 4h5"/></svg> گفت‌وگوی کلاس</h2></div>
+                <p id="chat-empty" class="chat-empty">هنوز پیامی در کلاس نیست.</p>
+                <ol id="chat-log" class="chat-log" role="log" aria-label="پیام‌های کلاس"></ol>
+                <form id="chat-form">
+                    <label for="chat-text" class="sr-only">متن پیام</label>
+                    <textarea id="chat-text" maxlength="600" rows="1" placeholder="متن پیام…" required></textarea>
+                    <button type="submit" aria-label="ارسال پیام" title="ارسال پیام"><svg class="room-icon icon-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m21 4-5 16-4-7-8-3 17-6Zm-9 9 5-5"/></svg><span>ارسال</span></button>
+                </form>
+            </section>
+        </div>
+    </div>
+    <div id="audio-tracks" aria-hidden="true"></div>
+</section>
+<script type="module" src="/web/pion-room.js"></script></body></html>
