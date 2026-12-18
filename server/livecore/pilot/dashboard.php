@@ -4,7 +4,7 @@ if (!empty($admin) && isset($_GET["monitor"])) {require __DIR__."/monitor.php";e
 $title=cl_school_name($db) ?: 'کلاس مجازی';
 ?>
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=540">
+<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=541">
 <main class="<?=$actor?'panel':'login'?>">
 <header><strong><b>ب</b> <?=cl_html($title)?></strong>
 <?php if ($actor): ?><form method="post"><?=$token?><button name="logout">خروج</button></form><?php endif ?></header>

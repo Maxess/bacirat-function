@@ -431,7 +431,7 @@ export class PionRoom {
             const packet=JSON.parse(data);
             if (packet.ID) return;
             if(packet.screenDemand===true){this.onScreenDemand?.();return;}
-            if (packet.error) return this.onEvent(packet);
+            if (packet.error || packet.Minutes) return this.onEvent(packet);
             if (packet.Snapshot) {
                 const s=packet.Snapshot;
                 const key=JSON.stringify([s.Room.Lesson,s.Room.Epoch]);
@@ -513,7 +513,7 @@ export class PionRoom {
                 r.deadline=setTimeout(()=>ws.close(),12000);
                 ws.onopen=()=>{
                     if (!current()||this.ws!==ws) return ws.close();
-                    ws.send(JSON.stringify({ticket:auth.ticket,ChatWire:1,BoardWire:1,ScreenLayers:true}));
+                    ws.send(JSON.stringify({ticket:auth.ticket,ChatWire:1,MinuteFeed:true,BoardWire:1,ScreenLayers:true}));
                 };
                 ws.onclose=()=>{if (this.ws===ws) retry();};
             } catch (err) {

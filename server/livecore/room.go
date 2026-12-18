@@ -131,6 +131,8 @@ type Session struct {
 	quality       atomic.Pointer[linkSample]
 	senderBase    atomic.Pointer[senderAnchor]
 	compactBoard  atomic.Bool
+	minuteFeed    atomic.Bool
+	shownMinute   int64
 	lastPreview   time.Time
 	watching      bool
 	online        bool
@@ -158,29 +160,30 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
-	sessionClock bool
-	groupRights  Rights
-	movie        *Capture
-	exclusions   map[string]Rights
-	lanes        [voiceSlots]audioLane
-	view         View
-	teaching     bool
-	dirty        map[*Session]struct{}
-	next         time.Time
-	page         Page
-	pages        map[Page][]Stroke
-	strokes      int
-	attendance   Attendance
-	log          *journal
-	r            *Room
-	people       map[string]*Session
-	seq          uint64
-	lastPost     map[string]time.Time
-	chat         []Message
-	board        []Stroke
-	now          time.Time
-	ended        bool
-	writeFailed  bool
+	sessionClock   bool
+	refreshMinutes bool
+	groupRights    Rights
+	movie          *Capture
+	exclusions     map[string]Rights
+	lanes          [voiceSlots]audioLane
+	view           View
+	teaching       bool
+	dirty          map[*Session]struct{}
+	next           time.Time
+	page           Page
+	pages          map[Page][]Stroke
+	strokes        int
+	attendance     Attendance
+	log            *journal
+	r              *Room
+	people         map[string]*Session
+	seq            uint64
+	lastPost       map[string]time.Time
+	chat           []Message
+	board          []Stroke
+	now            time.Time
+	ended          bool
+	writeFailed    bool
 }
 
 func New(key Key, deadline time.Time) (*Room, error) {
@@ -230,6 +233,7 @@ func (r *Room) run(st *state) {
 			st.end()
 		} else if !st.now.Before(st.next) {
 			st.next = r.deadline
+			st.refreshMinutes = true
 			for _, s := range st.people {
 				if !st.now.Before(s.until) {
 					st.remove(s, ErrDenied)
@@ -245,6 +249,10 @@ func (r *Room) run(st *state) {
 		st.flushMedia()
 		if !st.ended {
 			st.restoreBoard()
+		}
+		if st.refreshMinutes && !st.ended {
+			st.refreshMinutes = false
+			st.scheduleMinutes()
 		}
 		if !armed.Equal(st.next) {
 			armed = st.next
@@ -374,6 +382,9 @@ func (st *state) emit(e Event) {
 		e.Seq = st.seq
 		e.At = st.now
 		st.observe(e)
+		if e.Kind == Joined || e.Kind == Left {
+			st.refreshMinutes = true
+		}
 		if e.Kind == Joined || e.Kind == MediaUp || e.Kind == MediaDown || e.Kind == Left {
 			v := st.attendance.presence(e.Member.User, st.now)
 			e.Presence = &v
@@ -683,4 +694,39 @@ func (s *Session) grantGroup(bit Rights, enabled bool) error {
 		st.emit(Event{Kind: GroupGranted, Member: Member{Rights: bit}, Enabled: enabled})
 		return nil
 	})
+}
+
+// Use the existing room timer. Only broadcast changed whole minutes, never
+// persist display updates or advance the authoritative attendance reducer.
+func (st *state) scheduleMinutes() {
+	if !st.sessionClock || st.attendance.staff == 0 {
+		return
+	}
+	var changed map[string]int64
+	for id, p := range st.people {
+		if !strings.HasPrefix(id, "student-") || p.member.Staff {
+			continue
+		}
+		ms := st.attendance.presence(id, st.now).Millis
+		next := st.now.Add(time.Duration(60000-ms%60000) * time.Millisecond)
+		if next.Before(st.next) {
+			st.next = next
+		}
+		if m := ms / 60000; m != p.shownMinute {
+			if changed == nil {
+				changed = make(map[string]int64)
+			}
+			changed[id] = m
+			p.shownMinute = m
+		}
+	}
+	if len(changed) == 0 {
+		return
+	}
+	wire, _ := json.Marshal(struct{ Minutes map[string]int64 }{changed})
+	for _, p := range st.people {
+		if p.minuteFeed.Load() && len(p.events) < cap(p.events)/2 {
+			p.events <- Event{wire: wire}
+		}
+	}
 }

@@ -90,21 +90,14 @@ function unlockSound(){
 }
 for(const key of ['click','keydown','touchend'])document.addEventListener(key,unlockSound,{passive:true});
 el('play-class-audio').remove();
-const attendance=new Map();let supervised=false,clockAt=0;
-function advanceClock(){
-    const now=performance.now();
-    if(supervised&&ready)for(const p of attendance.values())if(p.Online)p.Millis+=now-clockAt;
-    clockAt=now;
-}
+const attendance=new Map();
 function showMinutes(){
-    advanceClock();
     for(const n of el('people').querySelectorAll('[data-minutes]')){
-        const seconds=Math.floor((attendance.get(n.dataset.minutes)?.Millis||0)/1000);
-        const value=Math.floor(seconds/60).toLocaleString('fa-IR')+' دقیقه و '+(seconds%60).toLocaleString('fa-IR')+' ثانیه';
+        const value=(attendance.get(n.dataset.minutes)??0).toLocaleString('fa-IR')+' دقیقه';
         if(n.textContent!==value)n.textContent=value;
     }
 }
-const speakerTimer=setInterval(detectSpeech,140),minutesTimer=setInterval(showMinutes,1000);
+const speakerTimer=setInterval(detectSpeech,140);
 function display(m,name,track) {
     if(name==='mic')level(m.User,track);
     const key=JSON.stringify([m.User,name]);
@@ -1183,7 +1176,11 @@ canvas.onlostpointercapture=canvas.onpointercancel=e=>{
     if(e.pointerId!==activePointer)return;
     activePointer=null;drag=null;points=[];if(laserPulse)return finishLaser();paint();
 };
-function event({Snapshot:s,Event:e,error,Preview}){
+function event({Snapshot:s,Event:e,error,Preview,Minutes}){
+    if(Minutes){
+        for(const [id,value] of Object.entries(Minutes))attendance.set(id,value);
+        showMinutes();return;
+    }
     if(Preview){
         const user=Preview.Member.User;if(!mayWrite(user))return;
         dropPreview(user);
@@ -1220,8 +1217,8 @@ function event({Snapshot:s,Event:e,error,Preview}){
     if(e?.Kind===5&&e.Member.User!==identity)writer(e.Member.User,e.Points.at(-1),e.Ink||0);
     if(error){points=[];paint();info(error==='record-view denied'?'تغییر نمای ضبط مجاز نیست؛ حداقل یک تصویر باید در ضبط بماند.':'فرمان اجرا نشد؛ مجوز و ظرفیت را بررسی کنید.');return;}
     if(s){
-        groupRights=s.GroupRights||0;resetTrail();attendance.clear();for(const [id,p] of Object.entries(s.Presence||{}))attendance.set(id,p);
-        supervised=!!s.Supervised;clockAt=performance.now();recordingState(s.Recording||recordSession);archiveBoard();
+        groupRights=s.GroupRights||0;resetTrail();attendance.clear();for(const [id,p] of Object.entries(s.Presence||{}))attendance.set(id,Math.floor(p.Millis/60000));
+        recordingState(s.Recording||recordSession);archiveBoard();
         lastWatch=undefined;ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
         info(scheduled?'کلاس آزمایشی • زمان حضور بر اساس اتصال به کلاس در حضور کادر آموزشی محاسبه می‌شود':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
         boardFrames.clear();pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
@@ -1233,11 +1230,8 @@ function event({Snapshot:s,Event:e,error,Preview}){
         room.ws.addEventListener('close',()=>{ready=false;if(!closed)info('در حال بازیابی ارتباط…');},{once:true});
         return;
     }
-    if([1,2,9,10].includes(e.Kind)){
-        advanceClock();if(e.Member.Staff)supervised=e.Supervised??(e.Kind===9);
-        else if(e.Presence)attendance.set(e.Member.User,e.Presence);
-        showMinutes();
-    }
+    if(e.Kind===1&&e.Presence)attendance.set(e.Member.User,Math.floor(e.Presence.Millis/60000));
+    if(e.Kind===2)attendance.delete(e.Member.User);
     if(e.Kind===17){
         const bit=e.Member.Rights;
         groupRights=e.Enabled?groupRights|bit:groupRights&~bit;
@@ -1306,7 +1300,7 @@ function connection(){
 const signalTimer=setInterval(connection,1500);
 function finish(text){
     if(closed)return;
-    closed=true;ready=false;clearInterval(signalTimer);clearInterval(minutesTimer);clearInterval(speakerTimer);clearInterval(deckTimer);
+    closed=true;ready=false;clearInterval(signalTimer);clearInterval(speakerTimer);clearInterval(deckTimer);
     archiveStop?.();closeDeck(false);audioContext?.close();
     const cover=document.createElement('dialog'),card=document.createElement('section');
     cover.id='class-ended';cover.dir='rtl';cover.setAttribute('aria-labelledby','ended-title');

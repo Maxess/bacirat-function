@@ -321,6 +321,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Ticket       string
 		ChatWire     int
 		BoardWire    int
+		MinuteFeed   bool
 		ScreenLayers bool
 	}
 	if ws.ReadJSON(&hello) != nil {
@@ -332,6 +333,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.Leave()
 	s.compactBoard.Store(hello.BoardWire == 1)
+	s.minuteFeed.Store(hello.MinuteFeed)
 	pionRoom := strings.HasPrefix(s.room.key.Lesson, "pion:")
 	if pionRoom {
 		ws.SetReadLimit(49152)

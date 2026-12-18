@@ -235,3 +235,37 @@ func TestScheduledJoinPublishesClockWithoutMedia(t *testing.T) {
 		}
 	}
 }
+
+func TestMinuteFeedBrowserReplacement(t *testing.T) {
+	r, err := New(Key{"pion:bell-5-clock", "clock"}, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Stop()
+	teacher, _ := join(t, r, "teacher-1", "staff", true)
+	teacher.minuteFeed.Store(true)
+	id := "student-7"
+	old, _ := join(t, r, id, "browser-one", false)
+	<-teacher.Events()
+	// Move the accumulated server credit close to the next minute boundary.
+	if err := old.apply(func(st *state) error { st.attendance.Elapsed[id] = 119 * time.Second; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	_, snap := join(t, r, id, "browser-two", false)
+	if len(snap.People) != 2 || snap.Presence[id].Millis < 119000 || !snap.Presence[id].Online {
+		t.Fatal(snap)
+	}
+	if (<-teacher.Events()).Kind != Left || (<-teacher.Events()).Kind != Joined {
+		t.Fatal("replacement order")
+	}
+	for _, want := range []string{`{"Minutes":{"student-7":1}}`, `{"Minutes":{"student-7":2}}`} {
+		select {
+		case ev := <-teacher.Events():
+			if string(ev.wire) != want {
+				t.Fatalf("want %s got %s", want, ev.wire)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing minute update")
+		}
+	}
+}

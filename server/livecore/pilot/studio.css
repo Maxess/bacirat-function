@@ -210,8 +210,3 @@ body dialog[open],#classroom #access-menu:not([hidden]),#classroom .wake-menu:no
 #classroom :is(#people,#chat-log) li { font-size:12px; line-height:1.65; }
 #classroom #chat-log :is(p,strong,bdi),#classroom .room-panel-head h2 { font-size:12px; }
 #classroom #people [data-minutes] { display:inline-block; font-variant-numeric:tabular-nums; }
-@media(max-width:767px){
- #classroom .room-top { flex-wrap:wrap; }
- #classroom .room-top .room-controls { order:3; flex:1 0 100%; justify-content:center; gap:clamp(4px,2vw,12px); flex-wrap:wrap; }
- #classroom .room-top .room-controls .icon-button { min-inline-size:40px; min-block-size:40px; }
-}
