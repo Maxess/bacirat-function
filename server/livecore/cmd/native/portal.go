@@ -2,6 +2,7 @@ package main
 
 import (
 	"baci/livecore"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -40,14 +41,52 @@ type school struct {
 	Slots                                                   []row `json:"class_schedules"`
 	Books                                                   map[string]json.RawMessage
 	Year, Version                                           string `json:"-"`
+	accounts                                                map[string]row
 }
 
+// loadSchool caches the parsed snapshot by its durable revision. Sync updates
+// the revision in the same statement as the payload, so a changed school is
+// never served from an old cache after the next read. The common request path
+// reads only a small integer instead of decoding the whole school JSON again.
 func (p *portal) loadSchool() *school {
-	var raw string
-	if p.db.QueryRow(`SELECT payload FROM school_stage WHERE singleton=1`).Scan(&raw) != nil {
+	invalidate := func() *school {
+		p.schoolMu.Lock()
+		p.schoolCache = nil
+		p.schoolCacheRevision = 0
+		p.schoolCacheValid = false
+		p.schoolMu.Unlock()
 		return nil
 	}
-	return parseSchool(raw)
+	var revision int64
+	// The cache-hit path reads only the small durable revision, not the large
+	// school JSON. The second read is atomic with its payload on a cache miss.
+	if p.db.QueryRow(`SELECT revision FROM school_stage WHERE singleton=1`).Scan(&revision) != nil {
+		return invalidate()
+	}
+	p.schoolMu.RLock()
+	if p.schoolCacheValid && p.schoolCacheRevision >= revision {
+		s := p.schoolCache
+		p.schoolMu.RUnlock()
+		return s
+	}
+	p.schoolMu.RUnlock()
+	var raw string
+	if p.db.QueryRow(`SELECT revision,payload FROM school_stage WHERE singleton=1`).Scan(&revision, &raw) != nil {
+		return invalidate()
+	}
+	p.schoolMu.Lock()
+	defer p.schoolMu.Unlock()
+	// Serialize cache misses so simultaneous first requests do not parse the
+	// same large snapshot repeatedly, and an older parse cannot overwrite a
+	// newer revision cached while this request was waiting.
+	if p.schoolCacheValid && p.schoolCacheRevision >= revision {
+		return p.schoolCache
+	}
+	parsed := parseSchool(raw)
+	p.schoolCacheRevision = revision
+	p.schoolCache = parsed
+	p.schoolCacheValid = true
+	return parsed
 }
 func parseSchool(raw string) *school {
 	var s school
@@ -69,6 +108,29 @@ func parseSchool(raw string) *school {
 	for _, y := range s.Years {
 		if y != nil {
 			y["year_name"] = normalizeYear(y.S("year_name"))
+		}
+	}
+	// Keep first-row semantics while making authenticated account lookup O(1)
+	// for large synchronized school snapshots.
+	s.accounts = make(map[string]row)
+	for role, list := range map[string][]row{"student": s.Students, "teacher": s.Teachers, "admin": s.Admins} {
+		for _, u := range list {
+			if u == nil {
+				continue
+			}
+			for _, field := range []string{"id", "login_name"} {
+				value := u.S(field)
+				if field == "login_name" && role != "admin" {
+					value = digits(value)
+				}
+				if value == "" {
+					continue
+				}
+				key := role + "\x00" + field + "\x00" + value
+				if _, exists := s.accounts[key]; !exists {
+					s.accounts[key] = u
+				}
+			}
 		}
 	}
 	stable, _ := json.Marshal(s)
@@ -104,37 +166,46 @@ type person struct {
 	School   *school
 }
 
+func (s *school) personFromRow(role string, u row) *person {
+	if role == "admin" && (u.S("status") != "1" || !canManageClasses(u)) {
+		return nil
+	}
+	if role == "teacher" && u.S("status") != "1" || role == "student" && (u.S("status") != "active" || u.S("academic_year") != s.Year) {
+		return nil
+	}
+	id := u.S("id")
+	if n, err := strconv.Atoi(id); err != nil || n < 1 {
+		return nil
+	}
+	return &person{role, id, u, s}
+}
+
 func (s *school) account(role, field, value string) *person {
 	if s == nil || value == "" {
 		return nil
+	}
+	if role != "student" && role != "teacher" && role != "admin" {
+		return nil
+	}
+	if u, ok := s.accounts[role+"\x00"+field+"\x00"+value]; ok {
+		return s.personFromRow(role, u)
 	}
 	list := s.Students
 	if role == "teacher" {
 		list = s.Teachers
 	} else if role == "admin" {
 		list = s.Admins
-	} else if role != "student" {
-		return nil
 	}
 	for _, u := range list {
 		login := u.S(field)
 		if field == "login_name" && role != "admin" {
 			login = digits(login)
 		}
-		if login != value {
-			continue
+		if login == value {
+			// The first matching row retains the original fail-closed behavior,
+			// including when that row is inactive or malformed.
+			return s.personFromRow(role, u)
 		}
-		if role == "admin" && (u.S("status") != "1" || !canManageClasses(u)) {
-			return nil
-		}
-		if role == "teacher" && u.S("status") != "1" || role == "student" && (u.S("status") != "active" || u.S("academic_year") != s.Year) {
-			return nil
-		}
-		id := u.S("id")
-		if n, e := strconv.Atoi(id); e != nil || n < 1 {
-			return nil
-		}
-		return &person{role, id, u, s}
 	}
 	return nil
 }
@@ -228,6 +299,38 @@ func (p *portal) schoolSession(t string) *person {
 	}
 	return s.account(role, "id", id)
 }
+
+type schoolSessionContextKey struct{}
+type schoolSessionContext struct{ person *person }
+
+// identifySchoolRequest memoizes only the current HTTP request. It is not a
+// cross-request authentication cache: logout, expiry, blocking and school
+// version changes are still checked by the normal request path.
+func (p *portal) identifySchoolRequest(r *http.Request) *http.Request {
+	if _, ok := r.Context().Value(schoolSessionContextKey{}).(schoolSessionContext); ok {
+		return r
+	}
+	var u *person
+	if c, err := r.Cookie("__Host-baci"); err == nil {
+		u = p.schoolSession(c.Value)
+	}
+	return r.WithContext(context.WithValue(r.Context(), schoolSessionContextKey{}, schoolSessionContext{u}))
+}
+
+func (p *portal) freshSchoolSession(r *http.Request) *person {
+	c, err := r.Cookie("__Host-baci")
+	if err != nil {
+		return nil
+	}
+	return p.schoolSession(c.Value)
+}
+
+func (p *portal) requestSchoolSession(r *http.Request) *person {
+	if result, ok := r.Context().Value(schoolSessionContextKey{}).(schoolSessionContext); ok {
+		return result.person
+	}
+	return p.freshSchoolSession(r)
+}
 func (p *portal) logoutTokens(r *http.Request) {
 	if c, e := r.Cookie("__Host-baci"); e == nil {
 		h := sha256.Sum256([]byte(c.Value))
@@ -241,12 +344,12 @@ func (p *portal) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", 303)
 }
 func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
-	c, e := r.Cookie("__Host-baci")
+	_, e := r.Cookie("__Host-baci")
 	if e != nil {
 		w.WriteHeader(401)
 		return
 	}
-	u := p.schoolSession(c.Value)
+	u := p.requestSchoolSession(r)
 	if u == nil {
 		w.WriteHeader(401)
 		return
@@ -310,7 +413,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if current := p.schoolSession(c.Value); current == nil || current.School.Version != u.School.Version {
+	if current := p.freshSchoolSession(r); current == nil || current.School.Version != u.School.Version {
 		w.WriteHeader(401)
 		return
 	}
@@ -437,7 +540,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	h := sha256.Sum256([]byte(c.Value))
 	var access int
 	admin := p.db.QueryRow(`SELECT staff FROM users JOIN sessions ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&access) == nil && access == 2
-	u := p.schoolSession(c.Value)
+	u := p.requestSchoolSession(r)
 	admin = admin || u.super()
 	if !admin && u == nil {
 		http.Redirect(w, r, "/", 303)

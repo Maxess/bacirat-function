@@ -16,12 +16,20 @@ import (
 type journal struct {
 	file   *os.File
 	writer *json.Encoder
+	buffer *bufio.Writer
 }
 
+func (j *journal) flush() error {
+	if j == nil || j.buffer == nil {
+		return nil
+	}
+	return j.buffer.Flush()
+}
 func (j *journal) close() {
 	if j != nil {
-		j.file.Sync()
-		j.file.Close()
+		_ = j.flush()
+		_ = j.file.Sync()
+		_ = j.file.Close()
 	}
 }
 func (st *state) load(dir string) error {
@@ -44,7 +52,8 @@ func (st *state) load(dir string) error {
 		f.Close()
 		return err
 	}
-	st.log = &journal{f, json.NewEncoder(f)}
+	buffer := bufio.NewWriterSize(f, 32768)
+	st.log = &journal{file: f, writer: json.NewEncoder(buffer), buffer: buffer}
 	reader := bufio.NewReaderSize(f, 32768)
 	var size int64
 	for {
@@ -107,6 +116,32 @@ func (st *state) load(dir string) error {
 		}
 	}
 }
+
+// flushJournal writes all events accepted by the current room actor to the
+// file at the operation boundary. Buffering coalesces writes without
+// acknowledging a command before its journal bytes reach the file.
+func (st *state) flushJournal() bool {
+	if st.log == nil {
+		return true
+	}
+	if st.writeFailed {
+		return false
+	}
+	if st.log.flush() != nil {
+		st.writeFailed = true
+		return false
+	}
+	return true
+}
+
+func (st *state) failJournal() {
+	st.writeFailed = true
+	st.ended = true
+	for _, s := range st.people {
+		st.remove(s, ErrClosed)
+	}
+}
+
 func (st *state) appendChat(m Message) {
 	if len(st.chat) == MaxChat {
 		st.chat = st.chat[1:]

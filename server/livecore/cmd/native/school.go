@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -111,17 +112,28 @@ func inspect(raw string) (summary, error) {
 }
 
 // Keep staged school identities separate from single-room trial accounts.
+func ensureSchoolStage(db *sql.DB) error {
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS school_stage(singleton INTEGER PRIMARY KEY CHECK(singleton=1),received INTEGER NOT NULL,payload TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0)`)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE school_stage ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`)
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return err
+	}
+	return nil
+}
+
 func stage(db *sql.DB, raw string) (summary, error) {
 	s, e := inspect(raw)
 	if e != nil {
 		return s, e
 	}
-	s.Received = time.Now().Unix()
-	_, e = db.Exec(`CREATE TABLE IF NOT EXISTS school_stage(singleton INTEGER PRIMARY KEY CHECK(singleton=1),received INTEGER NOT NULL,payload TEXT NOT NULL)`)
-	if e != nil {
+	if e = ensureSchoolStage(db); e != nil {
 		return s, e
 	}
-	_, e = db.Exec(`INSERT INTO school_stage VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET received=excluded.received,payload=excluded.payload`, s.Received, raw)
+	s.Received = time.Now().Unix()
+	_, e = db.Exec(`INSERT INTO school_stage(singleton,received,payload,revision) VALUES(1,?,?,1) ON CONFLICT(singleton) DO UPDATE SET received=excluded.received,payload=excluded.payload,revision=CASE WHEN school_stage.payload=excluded.payload THEN school_stage.revision ELSE school_stage.revision+1 END`, s.Received, raw)
 	return s, e
 }
 func schoolCommand(db *sql.DB, op string) error {

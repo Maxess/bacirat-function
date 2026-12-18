@@ -1,0 +1,553 @@
+#!/usr/bin/env bash
+# Replace the legacy Class42/LiveKit/PHP stack with one fresh native baci.service.
+# This is a destructive maintenance operation; never run it as a sidecar install.
+set -Eeuo pipefail
+export PATH=${BACI_NATIVE_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+umask 077
+
+usage() {
+  cat <<'EOF'
+Usage:
+  bash install.sh --check [TLS options]
+  bash install.sh --replace --host HOST --cert FULLCHAIN.pem --key PRIVATE.pem \
+    [--udp-port 18969] [--network-config PATH] [--backup-dir PATH] \
+    [--admin-user admin] --confirm REPLACE_NATIVE
+
+Options:
+  --check                 Read-only preflight; makes no changes
+  --replace               Back up, replace and retire the legacy Baci stack
+  --host HOST             Existing portal DNS name or IP (no port)
+  --cert PATH             Full-chain PEM certificate (absolute path)
+  --key PATH              Unencrypted private-key PEM (absolute path)
+  --udp-port PORT         Final shared UDP port (default 18969; 0 disables mux)
+  --network-config PATH   Optional owner-only JSON Network for NAT/TURN
+  --backup-dir PATH       New backup directory (default: /root/baci-native-backup-TIMESTAMP)
+  --admin-user NAME       Fresh local administrator name (default: admin)
+  --confirm WORD          Non-interactive confirmation; must be REPLACE_NATIVE
+  -h, --help              Show this help
+
+The package directory must contain baci-linux-amd64.gz and SHA256SUMS.
+Set BACI_NATIVE_PACKAGE_DIR to use a different extracted package directory.
+This installer requires the recognized Class42 layout on Ubuntu 24.04 amd64.
+It starts with fresh SQLite; legacy data is archived, never imported.
+It does not apt-purge operating-system packages or remove unrelated accounts.
+EOF
+}
+fail() { printf 'Native replacement: %s\n' "$*" >&2; exit 1; }
+
+mode=--check
+host=${BACI_NATIVE_HOST:-}
+cert=${BACI_NATIVE_CERT:-}
+key=${BACI_NATIVE_KEY:-}
+network_config=${BACI_NATIVE_NETWORK_CONFIG:-}
+udp_port=${BACI_NATIVE_UDP_PORT:-18969}
+backup_dir=${BACI_NATIVE_BACKUP_DIR:-}
+admin_user=${BACI_NATIVE_ADMIN_USER:-admin}
+confirm=
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+package_dir=${BACI_NATIVE_PACKAGE_DIR:-$script_dir}
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --check) mode=--check; shift ;;
+    --replace) mode=--replace; shift ;;
+    --host) [[ $# -ge 2 ]] || fail '--host needs a value'; host=$2; shift 2 ;;
+    --cert) [[ $# -ge 2 ]] || fail '--cert needs a value'; cert=$2; shift 2 ;;
+    --key) [[ $# -ge 2 ]] || fail '--key needs a value'; key=$2; shift 2 ;;
+    --udp-port) [[ $# -ge 2 ]] || fail '--udp-port needs a value'; udp_port=$2; shift 2 ;;
+    --network-config) [[ $# -ge 2 ]] || fail '--network-config needs a value'; network_config=$2; shift 2 ;;
+    --backup-dir) [[ $# -ge 2 ]] || fail '--backup-dir needs a value'; backup_dir=$2; shift 2 ;;
+    --admin-user) [[ $# -ge 2 ]] || fail '--admin-user needs a value'; admin_user=$2; shift 2 ;;
+    --confirm) [[ $# -ge 2 ]] || fail '--confirm needs a value'; confirm=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; fail "unknown argument: $1" ;;
+  esac
+done
+[[ $udp_port =~ ^[0-9]+$ ]] || fail 'UDP port must be numeric'
+udp_port=$((10#$udp_port))
+(( udp_port == 0 || (udp_port >= 1024 && udp_port <= 65535) )) || fail 'UDP port must be 0 or 1024..65535'
+if [[ -n $host && ! $host =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]]; then
+  fail 'HOST must be a DNS name or IP without a port'
+fi
+[[ $admin_user =~ ^[a-zA-Z0-9_.-]{1,64}$ ]] || fail 'admin user must contain only letters, digits, dot, underscore or hyphen'
+if [[ -n $network_config && $network_config == *[[:space:]]* ]]; then
+  fail 'network config path must not contain whitespace'
+fi
+
+# BACI_NATIVE_ROOT is intentionally a staging/test facility. Live replacement
+# always uses the real root and therefore cannot be redirected accidentally.
+root=${BACI_NATIVE_ROOT:-}
+p() { if [[ -n $root ]]; then printf '%s%s' "$root" "$1"; else printf '%s' "$1"; fi; }
+base=$(p /opt/baci)
+state=$(p /var/lib/baci)
+unit_path=$(p /etc/systemd/system/baci.service)
+account=baci
+stage_port=18443
+binary_gz=$package_dir/baci-linux-amd64.gz
+checksums=$package_dir/SHA256SUMS
+
+legacy_units=(
+  baci-live.service baci-movies.service baci-movies.timer
+  school-classroom-sfu.service school-classroom-admission.service
+  school-classroom-recorder.service school-classroom-recorder.timer
+  school-classroom-postprocess.service school-classroom-https.service
+  baci-portal.service php8.3-fpm.service mariadb.service mysql.service
+  baci-native.service baci45.service baci45-window.service baci45-return.timer
+)
+stop_order=(
+  school-classroom-https.service baci-portal.service baci-native.service
+  school-classroom-postprocess.service school-classroom-recorder.service
+  school-classroom-recorder.timer baci-movies.timer baci-movies.service
+  school-classroom-admission.service school-classroom-sfu.service
+  baci-live.service baci45-return.timer baci45-window.service baci45.service
+  php8.3-fpm.service mariadb.service mysql.service
+)
+legacy_paths=(
+  /etc/baci /etc/school-classroom /etc/school-classroom-recorder.json
+  /opt/baci-portal /var/lib/baci-portal /var/lib/baci-live
+  /opt/school-classroom /var/lib/school-classroom-https
+  /opt/school-classroom-recorder /var/lib/school-classroom-recorder
+  /opt/baci-native /var/lib/baci-native /opt/baci45 /var/lib/baci45
+)
+legacy_files=(/etc/cron.d/baci-portal /etc/cron.d/baci-pion-school)
+active_units=()
+custom_units=()
+retired_paths=()
+work=
+stage_created=0
+stage_started=0
+account_created=0
+cutover=0
+
+verify_package() {
+  [[ -d $package_dir && ! -L $package_dir ]] || fail "invalid package directory: $package_dir"
+  [[ -f $binary_gz && ! -L $binary_gz && -f $checksums && ! -L $checksums ]] || \
+    fail 'package must contain regular baci-linux-amd64.gz and SHA256SUMS files'
+  (cd "$package_dir" && sha256sum -c --strict SHA256SUMS >/dev/null) || \
+    fail 'package checksum verification failed'
+  gzip -t "$binary_gz" || fail 'compressed binary is invalid'
+}
+
+check_tls() {
+  [[ -n $host && -n $cert && -n $key ]] || fail 'HOST, CERT and KEY are all required'
+  [[ $cert == /* && $key == /* ]] || fail 'certificate and key paths must be absolute'
+  [[ $cert != "$key" ]] || fail 'certificate and key must be different files'
+  [[ -f $cert && ! -L $cert && -f $key && ! -L $key ]] || fail 'TLS files must be regular, non-symlink files'
+  openssl x509 -in "$cert" -checkend 3600 -noout || fail 'certificate is invalid or expires within one hour'
+  if [[ $host =~ ^[0-9.]+$ ]]; then
+    openssl x509 -in "$cert" -checkip "$host" -noout 2>&1 | grep -q 'does match' || \
+      fail 'certificate IP address does not match HOST'
+  else
+    openssl x509 -in "$cert" -checkhost "$host" -noout 2>&1 | grep -q 'does match' || \
+      fail 'certificate hostname does not match HOST'
+  fi
+  openssl x509 -in "$cert" -pubkey -noout >/dev/null || fail 'cannot read certificate public key'
+  openssl pkey -in "$key" -passin pass: -pubout >/dev/null || fail 'private key is missing, encrypted or invalid'
+  cmp <(openssl x509 -in "$cert" -pubkey -noout) <(openssl pkey -in "$key" -passin pass: -pubout) >/dev/null || \
+    fail 'certificate and private key do not match'
+}
+
+check_network_config() {
+  [[ -n $network_config ]] || return 0
+  [[ $network_config == /* && -f $network_config && ! -L $network_config ]] || \
+    fail 'network config must be an absolute regular non-symlink file'
+  local mode size
+  mode=$(stat -c '%a' "$network_config") || fail 'cannot inspect network config permissions'
+  size=$(stat -c '%s' "$network_config") || fail 'cannot inspect network config size'
+  (( (8#$mode & 077) == 0 && size <= 4096 )) || \
+    fail 'network config must be owner-only and no larger than 4096 bytes'
+  python3 - "$network_config" "$udp_port" <<'PY' || fail 'network config SharedUDP must match --udp-port'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as f:
+    cfg = json.load(f)
+if not isinstance(cfg, dict):
+    raise SystemExit(1)
+values = [v for k, v in cfg.items() if k.lower() == 'sharedudp']
+if len(values) > 1 or (values and values[0] != int(sys.argv[2])):
+    raise SystemExit(1)
+PY
+}
+
+check_new_paths() {
+  local path
+  for path in "$base" "$state" "$unit_path"; do
+    [[ ! -e $path && ! -L $path ]] || fail "new installation path already exists: $path"
+  done
+  if id "$account" >/dev/null 2>&1; then fail "new account already exists: $account"; fi
+  if systemctl cat baci.service >/dev/null 2>&1; then fail 'baci.service already exists'; fi
+}
+
+skip_mysql_alias() {
+  [[ $1 == mysql.service ]] && systemctl cat mariadb.service >/dev/null 2>&1
+}
+
+check_legacy() {
+  local route route_host unit fragment found=0 path
+  route=$(p /etc/baci/portal.caddy)
+  [[ -f $route && ! -L $route && -f $(p /etc/baci/portal.php) && ! -L $(p /etc/baci/portal.php) ]] || \
+    fail 'recognized Class42 portal configuration is missing'
+  [[ -f $(p /opt/baci-portal/server/portal/bootstrap.php) ]] || fail 'Class42 portal code is missing'
+  route_host=$(awk 'NF && $1 !~ /^#/ {print $1; exit}' "$route")
+  [[ -n $route_host ]] || fail 'cannot determine the existing portal hostname'
+  if [[ -n $host && $host != "$route_host" ]]; then fail "HOST must match the existing portal: $route_host"; fi
+  for unit in "${legacy_units[@]}"; do
+    if skip_mysql_alias "$unit"; then continue; fi
+    if systemctl cat "$unit" >/dev/null 2>&1; then
+      found=1
+      fragment=$(systemctl show -p FragmentPath --value "$unit")
+      case $fragment in
+        "$(p /etc/systemd/system/$unit)")
+          custom_units+=("$unit") ;;
+        /usr/lib/systemd/system/*|/lib/systemd/system/*) ;;
+        *) fail "unrecognized unit location for $unit: $fragment" ;;
+      esac
+      if systemctl is-active --quiet "$unit"; then active_units+=("$unit"); fi
+    fi
+  done
+  ((found == 1)) || fail 'no recognized legacy Baci unit was found'
+  for unit in caddy.service nginx.service apache2.service coturn.service livekit.service livekit-server.service galene.service php8.2-fpm.service php-fpm.service; do
+    if systemctl is-active --quiet "$unit"; then
+      fail "shared service is active; refusing to retire an unrecognized deployment: $unit"
+    fi
+  done
+  for path in "${legacy_paths[@]}" "${legacy_files[@]}" /etc/baci/portal.caddy /etc/baci/portal.php; do
+    path=$(p "$path")
+    [[ ! -L $path ]] || fail "legacy path is a symlink: $path"
+    if findmnt -rn -M "$path" >/dev/null 2>&1; then
+      fail "legacy path is a mount point; finish or restore the trial first: $path"
+    fi
+  done
+}
+
+check_idle() {
+  local port
+  if [[ $EUID -ne 0 && -z $root ]]; then
+    printf 'Warning: run as root to verify that legacy classes and jobs are idle.\n'
+    return 0
+  fi
+  command -v php >/dev/null || fail 'PHP CLI is required to verify the legacy queues before retirement'
+  runuser -u www-data -- php -r '
+    require "/opt/baci-portal/server/portal/bootstrap.php";
+    foreach (["active","pion_active","pion_pending","pion_movies"] as $b) if ($s->rows($b,1)) {fwrite(STDERR,"Busy: $b\n");exit(1);}
+    foreach(cl_rec_pending($s) as $j) if(($j["flight"]["until"]??0)>time())exit(1);' || \
+    fail 'legacy classes, recordings or deliveries are still busy'
+  for port in 7896 7880; do
+    if ss -Htn state established "sport = :$port" | grep -q .; then
+      fail "legacy media connections are still open on TCP $port"
+    fi
+  done
+}
+
+check_ports() {
+  local tcp udp
+  tcp=$(ss -H -ltn "sport = :$stage_port") || fail 'cannot inspect TCP ports'
+  [[ -z $tcp ]] || fail "temporary HTTPS port $stage_port is already in use"
+  if ((udp_port != 0)); then
+    udp=$(ss -H -lun "sport = :$udp_port") || fail 'cannot inspect UDP ports'
+    if [[ -n $udp ]] && ! systemctl is-active --quiet baci-live.service && \
+       ! systemctl is-active --quiet school-classroom-sfu.service; then
+      fail "final UDP port $udp_port is occupied by an unrecognized service"
+    fi
+  fi
+  tcp=$(ss -H -ltn 'sport = :443') || fail 'cannot inspect HTTPS port 443'
+  if [[ -n $tcp ]] && ! systemctl is-active --quiet school-classroom-https.service; then
+    fail 'TCP 443 is occupied by an unrecognized service'
+  fi
+}
+
+prepare_backup_dir() {
+  if [[ -z $backup_dir ]]; then backup_dir=/root/baci-native-backup-$(date +%Y%m%d-%H%M%S); fi
+  [[ $backup_dir == /* && ! -e $backup_dir && ! -L $backup_dir ]] || \
+    fail 'backup directory must be a new absolute path'
+  local path
+  for path in "${legacy_paths[@]}"; do
+    case $backup_dir in "$path"|"$path"/*) fail 'backup directory cannot be inside a legacy path';; esac
+  done
+  mkdir -p "$backup_dir"
+  chmod 700 "$backup_dir"
+  local device path_device
+  device=$(stat -c '%d' "$backup_dir")
+  for path in "${legacy_paths[@]}" "${legacy_files[@]}"; do
+    path=$(p "$path")
+    [[ -e $path || -L $path ]] || continue
+    path_device=$(stat -c '%d' "$path")
+    [[ $path_device == "$device" ]] || \
+      fail "backup and legacy data are on different filesystems; choose a same-filesystem backup directory"
+  done
+}
+
+backup_legacy() {
+  local path dest unit actual bytes size=0 avail
+  local -a archive_paths=()
+  mkdir -p "$backup_dir/systemd" "$backup_dir/config"
+  # Archive every legacy file before stopping a service. The later move is
+  # only a removal from active paths; the archive remains an independent copy.
+  for path in "${legacy_paths[@]}" "${legacy_files[@]}"; do
+    actual=$(p "$path")
+    [[ -e $actual || -L $actual ]] || continue
+    bytes=$(du -sb "$actual" | awk '{print $1}') || fail "cannot measure legacy path: $actual"
+    size=$((size + bytes))
+    archive_paths+=("${path#/}")
+  done
+  avail=$(df -P -B1 "$backup_dir" | awk 'NR==2 {print $4}')
+  (( avail >= size + 1073741824 )) || \
+    fail "insufficient backup space: need at least $((size + 1073741824)) bytes"
+  if ((${#archive_paths[@]})); then
+    (cd "${root:-/}" && tar -czf "$backup_dir/legacy-files.tar.gz" -- "${archive_paths[@]}") || \
+      fail 'legacy file archive failed; no legacy service was stopped'
+    [[ -s $backup_dir/legacy-files.tar.gz ]] || fail 'legacy file archive is empty'
+  fi
+  if [[ -d $(p /etc/systemd/system) ]]; then cp -a "$(p /etc/systemd/system)" "$backup_dir/systemd/"; fi
+  for path in /etc/baci /etc/school-classroom /etc/cron.d/baci-portal /etc/cron.d/baci-pion-school; do
+    path=$(p "$path")
+    [[ -e $path || -L $path ]] || continue
+    dest=$backup_dir/config${path#"$root"}
+    mkdir -p "$(dirname "$dest")"
+    cp -a "$path" "$dest"
+  done
+  : >"$backup_dir/active-units"
+  for unit in "${active_units[@]}"; do printf '%s\n' "$unit" >>"$backup_dir/active-units"; done
+  if ! systemctl is-active --quiet mariadb.service && ! systemctl is-active --quiet mysql.service; then
+    fail 'MariaDB must be active for a consistent database backup; start it before --replace'
+  fi
+  command -v mariadb-dump >/dev/null || fail 'mariadb-dump is required for the database backup'
+  if ! mariadb-dump --single-transaction --quick --routines --triggers --databases baci_classroom >"$backup_dir/database.sql"; then
+    fail 'database backup failed; no legacy service was stopped'
+  fi
+  [[ -s $backup_dir/database.sql ]] || fail 'database backup is empty'
+  printf 'host=%s\ncreated=%s\nfresh_sqlite=true\n' "$host" "$(date -Is)" >"$backup_dir/manifest"
+}
+
+cleanup_stage() {
+  set +e
+  if ((stage_created)); then
+    systemctl stop baci.service >/dev/null 2>&1
+    systemctl disable baci.service >/dev/null 2>&1
+    rm -f -- "$unit_path"
+    rm -rf -- "$base" "$state"
+    if ((account_created)); then userdel "$account" >/dev/null 2>&1; fi
+    systemctl daemon-reload >/dev/null 2>&1
+  fi
+}
+
+rollback() {
+  set +e
+  systemctl stop baci.service >/dev/null 2>&1
+  systemctl disable baci.service >/dev/null 2>&1
+  local i path actual saved unit
+  for ((i=${#retired_paths[@]}-1; i>=0; i--)); do
+    path=${retired_paths[$i]}
+    actual=$(p "$path")
+    saved=$backup_dir/retired$path
+    if [[ -e $saved && ! -e $actual ]]; then
+      mkdir -p "$(dirname "$actual")"
+      mv -- "$saved" "$actual"
+    fi
+  done
+  for unit in "${legacy_units[@]}"; do
+    saved=$backup_dir/systemd/system/$unit
+    if [[ -f $saved ]]; then
+      mkdir -p "$(dirname "$(p /etc/systemd/system/$unit)")"
+      cp -a "$saved" "$(p /etc/systemd/system/$unit)"
+    fi
+  done
+  systemctl daemon-reload >/dev/null 2>&1
+  # Restart in reverse dependency order rather than the discovery order.
+  local active
+  for ((i=${#stop_order[@]}-1; i>=0; i--)); do
+    unit=${stop_order[$i]}
+    for active in "${active_units[@]}"; do
+      [[ $active == "$unit" ]] && systemctl start "$unit" >/dev/null 2>&1
+    done
+  done
+  for active in "${active_units[@]}"; do
+    local seen=0
+    for unit in "${stop_order[@]}"; do [[ $active == "$unit" ]] && seen=1; done
+    ((seen == 0)) && systemctl start "$active" >/dev/null 2>&1
+  done
+  printf 'Native replacement failed; legacy services were asked to restart. Inspect %s and the new state in %s.\n' \
+    "$backup_dir" "$state" >&2
+}
+
+on_exit() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  if ((rc != 0)); then
+    if ((cutover)); then rollback; else cleanup_stage; fi
+  fi
+  [[ -z $work ]] || rm -rf -- "$work"
+  exit "$rc"
+}
+trap on_exit EXIT
+
+retire_path() {
+  local logical=$1 actual dest
+  actual=$(p "$logical")
+  [[ -e $actual || -L $actual ]] || return 0
+  [[ ! -L $actual ]] || fail "refusing to retire symlink: $actual"
+  if findmnt -rn -M "$actual" >/dev/null 2>&1; then fail "refusing to move mount point: $actual"; fi
+  dest=$backup_dir/retired$logical
+  mkdir -p "$(dirname "$dest")"
+  mv -- "$actual" "$dest"
+  retired_paths+=("$logical")
+}
+
+retire_units() {
+  local unit actual drop path
+  # Remove Baci cron entry points first so no new PHP job can start during cutover.
+  for path in "${legacy_files[@]}"; do retire_path "$path"; done
+  for unit in "${stop_order[@]}"; do
+    if skip_mysql_alias "$unit"; then continue; fi
+    if systemctl cat "$unit" >/dev/null 2>&1; then systemctl disable --now "$unit" || fail "cannot stop $unit"; fi
+  done
+  for unit in "${legacy_units[@]}"; do
+    actual=$(p /etc/systemd/system/$unit)
+    drop=$actual.d
+    [[ ! -d $drop ]] || retire_path "/etc/systemd/system/$unit.d"
+  done
+  # Use the fragment recorded during preflight; a stopped unit may no longer
+  # report FragmentPath through systemctl.
+  for unit in "${custom_units[@]}"; do
+    actual=$(p /etc/systemd/system/$unit)
+    [[ ! -f $actual ]] || rm -f -- "$actual"
+  done
+  for path in "${legacy_paths[@]}"; do retire_path "$path"; done
+  systemctl daemon-reload
+}
+
+write_unit() {
+  local listen=$1 origin=$2 udp_arg=$3 network_arg=$4
+  cat >"$unit_path" <<UNIT
+[Unit]
+Description=Baci native Go/Pion/SQLite replacement
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$account
+Group=$account
+WorkingDirectory=$state
+ExecStart=$base/baci -origin $origin -listen $listen -udp $udp_arg $network_arg
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=$state
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+UMask=0077
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 "$unit_path"
+}
+
+health_check() {
+  local port=$1
+  curl --noproxy '*' --retry 4 --retry-connrefused --max-time 10 \
+    --resolve "$host:$port:127.0.0.1" -fsS "https://$host:$port/" -o "$work/health-$port.html" && \
+    grep -q '/web/portal.css' "$work/health-$port.html"
+}
+
+for cmd in openssl gzip sha256sum ss stat systemctl curl useradd runuser install findmnt tar du df python3; do
+  command -v "$cmd" >/dev/null || fail "missing $cmd"
+done
+verify_package
+check_new_paths
+check_legacy
+if [[ $mode == --replace ]]; then
+  [[ $EUID -eq 0 || -n $root ]] || fail 'root is required for --replace'
+  [[ -n $root || -d /run/systemd/system ]] || fail 'systemd is required for --replace'
+  if [[ -z $root ]]; then
+    source /etc/os-release
+    [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]] || \
+      fail 'live replacement requires Ubuntu 24.04 amd64'
+  fi
+  for cmd in nice ffmpeg mariadb-dump php; do command -v "$cmd" >/dev/null || fail "missing install prerequisite: $cmd"; done
+  ffmpeg -hide_banner -encoders 2>/dev/null | grep -w libx264 >/dev/null || \
+    fail 'FFmpeg with libx264 is required for recording'
+  [[ -n $host && -n $cert && -n $key ]] || fail 'HOST, CERT and KEY are required for --replace'
+  [[ $confirm == REPLACE_NATIVE ]] || fail 'confirmation did not match; no changes made'
+  check_tls
+elif [[ -n $host || -n $cert || -n $key ]]; then
+  check_tls
+else
+  printf 'TLS inputs not supplied; replacement will require HOST, CERT and KEY.\n'
+fi
+check_network_config
+check_idle
+check_ports
+
+if [[ $mode == --check ]]; then
+  printf 'Preflight OK: legacy stack, idle queues, package, TLS and ports checked. No changes made.\n'
+  exit 0
+fi
+
+prepare_backup_dir
+backup_legacy
+work=$(mktemp -d)
+gzip -dc "$binary_gz" >"$work/baci"
+chmod 700 "$work/baci"
+useradd -r -U -M -d "$state" -s /usr/sbin/nologin "$account"
+account_created=1
+stage_created=1
+install -d -m755 "$base"
+install -m755 "$work/baci" "$base/baci"
+install -d -m700 -o "$account" -g "$account" "$state"
+install -d -m700 -o "$account" -g "$account" "$state/books"
+install -d -m700 -o "$account" -g "$account" "$state/movies"
+install -m440 -g "$account" -- "$cert" "$state/cert.pem"
+install -m440 -g "$account" -- "$key" "$state/key.pem"
+network_arg=
+if [[ -n $network_config ]]; then
+  install -m440 -g "$account" -- "$network_config" "$state/network.json"
+  network_arg="-network-config $state/network.json"
+fi
+runuser -u "$account" -- "$base/baci" -h >/dev/null
+admin_pass=$(runuser -u "$account" -- sh -c 'cd "$1" && exec "$2" -add "$3" -admin' sh "$state" "$base/baci" "$admin_user")
+[[ $admin_pass =~ ^[0-9a-f]{32}$ ]] || fail 'could not create the fresh local administrator'
+printf 'url=https://%s\nusername=%s\npassword=%s\n' "$host" "$admin_user" "$admin_pass" >"$backup_dir/initial-admin.txt"
+chmod 600 "$backup_dir/initial-admin.txt"
+write_unit ":$stage_port" "https://$host:$stage_port" 0 ''
+systemctl daemon-reload
+systemctl start baci.service
+stage_started=1
+health_check "$stage_port" || fail 'temporary native health check failed; legacy services were not stopped'
+
+cutover=1
+retire_units
+# The old HTTPS and media listeners must be gone before binding the final ports.
+for _ in {1..50}; do
+  if [[ -z $(ss -H -ltn 'sport = :443') && ( $udp_port == 0 || -z $(ss -H -lun "sport = :$udp_port") ) ]]; then break; fi
+  sleep .1
+done
+[[ -z $(ss -H -ltn 'sport = :443') ]] || fail 'TCP 443 did not become free'
+if ((udp_port != 0)); then [[ -z $(ss -H -lun "sport = :$udp_port") ]] || fail 'final UDP port did not become free'; fi
+write_unit ':443' "https://$host" "$udp_port" "$network_arg"
+systemctl restart baci.service
+health_check 443 || fail 'final HTTPS health check failed; rolling back legacy services'
+systemctl enable baci.service
+for unit in "${legacy_units[@]}"; do
+  if skip_mysql_alias "$unit"; then continue; fi
+  if systemctl is-active --quiet "$unit"; then fail "legacy unit is still active: $unit"; fi
+  enabled_state=$(systemctl is-enabled "$unit" 2>/dev/null || true)
+  case $enabled_state in
+    enabled|enabled-runtime) fail "legacy unit is still enabled: $unit" ;;
+  esac
+done
+systemctl is-active --quiet baci.service || fail 'native service is not active'
+# From this point the new installation is committed; output errors must not
+# trigger a rollback after a successful health check.
+cutover=0
+printf '\nReplacement complete. Only baci.service is enabled for Baci.\n'
+printf 'HTTPS: https://%s/\nShared UDP: %s\nBackup and retired legacy data: %s\n' "$host" "$udp_port" "$backup_dir"
+printf 'Fresh local administrator: %s\nInitial credentials: %s/initial-admin.txt\n' "$admin_user" "$backup_dir"
+printf 'Legacy packages and unrelated system accounts were not apt-purged; their Baci services and active paths were retired.\n'

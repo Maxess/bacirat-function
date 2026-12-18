@@ -19,6 +19,7 @@ export class LinkPressure {
 export function thumbnail(width,wasSmall,expanded){
     return !expanded && (width<=0?wasSmall:width<(wasSmall?420:340));
 }
+const hiddenTab=()=>typeof document!=='undefined'&&document.hidden;
 
 // The caller owns capture tracks and the authenticated classroom WebSocket.
 // Create after Snapshot. Closing a media link never stops the capture device.
@@ -144,12 +145,12 @@ export class ClassroomMedia {
     }
     // Only report bounded aggregate estimates on a negotiated classroom socket.
     monitor() {
-        clearInterval(this.monitorTimer);
-        let busy=false,unmeasured=0,speaking=null;
+        this.monitorStop?.();
+        let busy=false,unmeasured=0,speaking=null,stopped=false;
         const audioStats=new WeakMap(),streamsByPC=new WeakMap();
         const previous=new WeakMap();
         const sample=async()=>{
-            if (busy) return;
+            if (stopped||busy) return;
             busy=true;
             try {
                 let measured=false;
@@ -253,7 +254,7 @@ export class ClassroomMedia {
                     });
                 }
                 const now=performance.now();
-                if(this.reportHealth&&readings.some(Boolean)&&now-(this.lastReport||0)>=10000&&this.socket.readyState===1&&this.socket.bufferedAmount<2048){
+                if(this.reportHealth&&!hiddenTab()&&readings.some(Boolean)&&now-(this.lastReport||0)>=10000&&this.socket.readyState===1&&this.socket.bufferedAmount<2048){
                     const peak=i=>Math.max(...readings.map(v=>v?.[i]||0));
                     for(const k of Object.keys(media))media[k]=Math.min(1000000,Math.round(media[k]));
                     this.socket.send(JSON.stringify({Op:'quality',Media:measured?media:null,Speaking:speaking,NoLossData:losses.every(x=>x===null),ReceiveLoss:losses[0],SendLoss:losses[1],Enabled:!!this.screenLayers&&this.weak,RTT:Math.min(60000,Math.round(peak(1)*1000)),Loss:Math.min(1000,Math.round(peak(0)*1000))}));
@@ -265,9 +266,26 @@ export class ClassroomMedia {
                 }else if(this.down.level&&this.socket.readyState===1&&++unmeasured>=6){
                     this.down=new LinkPressure();this.receiveLevel(0);unmeasured=0;
                 }
-            } catch { /* A closing peer must not break the next sample. */ } finally {busy=false;}
+            } catch { /* A closing peer must not break the next sample. */ } finally {
+                busy=false;
+                if(!stopped)this.monitorTimer=setTimeout(sample,hiddenTab()?9600:3000);
+            }
         };
-        this.monitorTimer=setInterval(sample,3000);
+        this.monitorVisibility=()=>{
+            if(stopped)return;
+            clearTimeout(this.monitorTimer);
+            // Wake immediately on visibility, unless a stats read is in flight;
+            // that read will schedule the next sample in its finally block.
+            if(!busy)this.monitorTimer=setTimeout(sample,0);
+        };
+        const stopMonitor=()=>{
+            stopped=true;clearTimeout(this.monitorTimer);
+            if(typeof document!=='undefined')document.removeEventListener('visibilitychange',this.monitorVisibility);
+            if(this.monitorStop===stopMonitor)this.monitorStop=null;
+        };
+        this.monitorStop=stopMonitor;
+        if(typeof document!=='undefined')document.addEventListener('visibilitychange',this.monitorVisibility);
+        this.monitorTimer=setTimeout(sample,0);
     }
     setConstrained(weak) {
         this.uplink(weak?2:0);
@@ -394,7 +412,8 @@ export class ClassroomMedia {
         finally { clearTimeout(timeout); }
     }
     close() {
-        clearInterval(this.monitorTimer);
+        this.monitorStop?.();
+        clearTimeout(this.monitorTimer);
         for(const w of this.intents) w.stop();
         this.socket.removeEventListener('close',this.disconnect);
         this.socket.removeEventListener('message',this.message);
@@ -809,6 +828,7 @@ function level(user,track){
     }catch{/* Playback remains independent of metering. */}
 }
 function detectSpeech(){
+    if(hiddenTab())return;
     const live=[],now=performance.now();
     for(const [user,m] of levels){
         if(m.track.readyState==='ended'){level(user,null);continue;}
@@ -2032,6 +2052,7 @@ room.onScreenDemand=()=>{
 const dot=el('status-dot');dot.classList.remove('status-dot');
 dot.style.cssText='display:block;width:11px;height:11px;border-radius:50%;margin:7px';
 function connection(){
+    if(hiddenTab())return;
     const states=Array.from(room.media?.links.values()||[],x=>x.pc.connectionState);
     const down=!ready||room.ws?.readyState!==1;
     const weak=states.some(x=>x!=='connected');

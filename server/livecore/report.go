@@ -43,7 +43,7 @@ func (st *state) publishReport() {
 	if st.log == nil || st.writeFailed || !strings.HasPrefix(st.r.key.Lesson, "pion:bell-") {
 		return
 	}
-	if st.log.file.Sync() != nil {
+	if !st.flushJournal() || st.log.file.Sync() != nil {
 		return
 	}
 	path := st.log.file.Name() + ".report"

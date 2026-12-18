@@ -254,6 +254,9 @@ func (r *Room) run(st *state) {
 			st.refreshMinutes = false
 			st.scheduleMinutes()
 		}
+		if !st.ended && !st.flushJournal() {
+			st.failJournal()
+		}
 		if !armed.Equal(st.next) {
 			armed = st.next
 			timer.Reset(time.Until(armed))
@@ -274,7 +277,8 @@ func (r *Room) do(fn func(*state) error) error {
 			if !st.ended {
 				st.restoreBoard()
 			}
-			if st.writeFailed {
+			if !st.flushJournal() {
+				st.failJournal()
 				err = ErrClosed
 			}
 			reply <- err
@@ -400,11 +404,7 @@ func (st *state) emit(e Event) {
 		diskEvent.Presence = nil
 		diskEvent.Member.Name = ""
 		if st.log != nil && st.log.writer.Encode(diskEvent) != nil {
-			st.writeFailed = true
-			st.ended = true
-			for _, s := range st.people {
-				st.remove(s, ErrClosed)
-			}
+			st.failJournal()
 			return
 		}
 		var frame, wire []byte

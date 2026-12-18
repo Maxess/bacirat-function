@@ -15,6 +15,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/crypto/bcrypt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -47,21 +48,29 @@ CREATE TABLE IF NOT EXISTS blocked(identity TEXT PRIMARY KEY,at INTEGER NOT NULL
 CREATE TABLE IF NOT EXISTS report_retry(epoch TEXT PRIMARY KEY,attempts INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,login TEXT UNIQUE NOT NULL,hash BLOB NOT NULL,staff INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);`
+CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS lessons_active_slot ON lessons(slot,closed,deadline);
+CREATE INDEX IF NOT EXISTS lessons_recording_queue ON lessons(recording,closed,deadline,started);
+CREATE INDEX IF NOT EXISTS bells_active ON bells(closed,deadline);
+CREATE INDEX IF NOT EXISTS roll_outbox ON roll(sent,epoch);`
 
 type portal struct {
-	encoderMu    sync.Mutex
-	encoding     string
-	stopEncoder  context.CancelFunc
-	shipping     sync.Mutex
-	books        shelf
-	db           *sql.DB
-	g            *livecore.Gateway
-	title        string
-	mu           sync.Mutex
-	jobs         chan struct{}
-	schoolBridge bridge
-	syncing      sync.Mutex
+	encoderMu           sync.Mutex
+	encoding            string
+	stopEncoder         context.CancelFunc
+	shipping            sync.Mutex
+	books               shelf
+	db                  *sql.DB
+	g                   *livecore.Gateway
+	title               string
+	mu                  sync.Mutex
+	jobs                chan struct{}
+	schoolBridge        bridge
+	syncing             sync.Mutex
+	schoolMu            sync.RWMutex
+	schoolCacheRevision int64
+	schoolCache         *school
+	schoolCacheValid    bool
 }
 type actor struct {
 	Guest         bool
@@ -77,11 +86,41 @@ func check(e error) {
 		log.Fatal(e)
 	}
 }
+
+// readNetworkConfig reads a private, owner-only JSON Network. Omitted fields
+// retain the command-line defaults; TURN secrets never enter argv or logs.
+func readNetworkConfig(path string, base livecore.Network) (livecore.Network, error) {
+	if path == "" {
+		return base, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
+		return base, fmt.Errorf("private network config required")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return base, err
+	}
+	cfg := base
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return base, fmt.Errorf("invalid network config")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return base, fmt.Errorf("invalid network config")
+	}
+	return cfg, nil
+}
+
 func main() {
 	syscall.Umask(0077)
 	origin := flag.String("origin", "", "HTTPS origin")
 	listen := flag.String("listen", ":8443", "TLS address")
 	proxy := flag.Bool("local-proxy", false, "HTTP only behind local HTTPS proxy on 127.0.0.1:7896")
+	udp := flag.Uint("udp", 18969, "shared UDP port (0 disables the shared mux)")
+	networkConfig := flag.String("network-config", "", "private JSON Network for NAT/TURN; overrides -udp/-ip")
 	ip := flag.String("ip", "", "public IPv4 for NAT")
 	title := flag.String("title", "کلاس ۴۵", "room name")
 	add := flag.String("add", "", "create user and print generated password")
@@ -90,6 +129,9 @@ func main() {
 	school := flag.String("school", "", "sync (JSON configuration via stdin) or status")
 	history := flag.Bool("import-history", false, "read completed reports from stdin")
 	flag.Parse()
+	if *udp > 65535 {
+		log.Fatal("UDP port must be between 0 and 65535")
+	}
 	db, e := sql.Open("sqlite3", "file:baci.db?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
 	check(e)
 	defer db.Close()
@@ -105,6 +147,7 @@ func main() {
 	}
 	_, e = db.Exec(schema)
 	check(e)
+	check(ensureSchoolStage(db))
 	for _, migration := range []string{`ALTER TABLE lessons ADD COLUMN closed_at INTEGER`} {
 		if _, e = db.Exec(migration); e != nil && !strings.Contains(strings.ToLower(e.Error()), "duplicate column") {
 			log.Fatal(e)
@@ -138,7 +181,9 @@ func main() {
 	}
 	check(os.MkdirAll("journal", 0700))
 	g := livecore.NewGateway(*origin, "journal")
-	check(g.ConfigureNetwork(livecore.Network{SharedUDP: 18969, PublicIP: *ip}))
+	netCfg, e := readNetworkConfig(*networkConfig, livecore.Network{SharedUDP: uint16(*udp), PublicIP: *ip})
+	check(e)
+	check(g.ConfigureNetwork(netCfg))
 	defer g.Stop()
 	check(os.MkdirAll("movies", 0700))
 	g.Movies = "movies"
@@ -196,6 +241,9 @@ func (p *portal) routes() http.Handler {
 	m.HandleFunc("GET /admin/settings", p.room)
 	m.HandleFunc("POST /admin/settings", p.room)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webAsset := strings.HasPrefix(r.URL.Path, "/web/")
+		publicResource := webAsset || r.URL.Path == "/pdf"
+		// Errors and all personal/API responses remain private by default.
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss://"+r.Host+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -203,15 +251,19 @@ func (p *portal) routes() http.Handler {
 			w.WriteHeader(403)
 			return
 		}
+		if webAsset {
+			// Embedded JS/CSS/fonts are shared by every visitor. Bounded freshness
+			// avoids a request for every asset while allowing prompt deployment.
+			w.Header().Set("Cache-Control", "public, max-age=300")
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		if r.URL.Path != "/logout" {
-			if c, e := r.Cookie("__Host-baci"); e == nil {
-				if u := p.schoolSession(c.Value); u != nil && (u.Role == "student" || u.Role == "teacher") {
-					var blocked int
-					if p.db.QueryRow(`SELECT 1 FROM blocked WHERE identity=?`, u.Role+"-"+u.ID).Scan(&blocked) == nil {
-						http.Error(w, "دسترسی این حساب توسط مدیر مدرسه غیرفعال شده است.", 403)
-						return
-					}
+		if !publicResource && r.URL.Path != "/logout" {
+			r = p.identifySchoolRequest(r)
+			if u := p.requestSchoolSession(r); u != nil && (u.Role == "student" || u.Role == "teacher") {
+				var blocked int
+				if p.db.QueryRow(`SELECT 1 FROM blocked WHERE identity=?`, u.Role+"-"+u.ID).Scan(&blocked) == nil {
+					http.Error(w, "دسترسی این حساب توسط مدیر مدرسه غیرفعال شده است.", 403)
+					return
 				}
 			}
 		}
@@ -276,7 +328,7 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		e = p.db.QueryRow(`SELECT id,login,staff FROM users JOIN sessions ON uid=id WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&uid, &name, &access)
 	}
 	if e != nil && c != nil && strings.HasPrefix(r.URL.Path, "/admin/") {
-		u := p.schoolSession(c.Value)
+		u := p.requestSchoolSession(r)
 		if u.super() {
 			access = 2
 			e = nil
@@ -285,7 +337,7 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if e != nil && c != nil && r.Method == "GET" && r.URL.Path == "/" && p.schoolSession(c.Value) != nil {
+	if e != nil && c != nil && r.Method == "GET" && r.URL.Path == "/" && p.requestSchoolSession(r) != nil {
 		http.Redirect(w, r, "/portal", 303)
 		return
 	}
@@ -300,15 +352,6 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(401)
 		}
 		return
-	}
-	if c != nil && r.URL.Path != "/logout" {
-		if u := p.schoolSession(c.Value); u != nil && (u.Role == "student" || u.Role == "teacher") {
-			var blocked int
-			if p.db.QueryRow(`SELECT 1 FROM blocked WHERE identity=?`, u.Role+"-"+u.ID).Scan(&blocked) == nil {
-				http.Error(w, "دسترسی این حساب توسط مدیر مدرسه غیرفعال شده است.", 403)
-				return
-			}
-		}
 	}
 	if access == 2 && r.URL.Path == "/" {
 		http.Redirect(w, r, "/portal", 303)
