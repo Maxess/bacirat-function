@@ -1,0 +1,152 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"time"
+)
+
+// Class42 signs the exact JSON bytes with the ASCII key, not the decoded hex.
+type bridge struct{ URL, Key string }
+
+func sign(key, body string) string {
+	m := hmac.New(sha256.New, []byte(key))
+	m.Write([]byte(body))
+	return hex.EncodeToString(m.Sum(nil))
+}
+func (b bridge) fetch(ctx context.Context, tr http.RoundTripper) (string, error) {
+	u, e := url.Parse(b.URL)
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(b.Key) != 64 {
+		return "", errors.New("invalid bridge configuration")
+	}
+	nonce := token(24)
+	body, _ := json.Marshal(map[string]any{"action": "snapshot", "at": time.Now().Unix(), "nonce": nonce, "data": map[string]int{"groupSync": 1}})
+	req, e := http.NewRequestWithContext(ctx, "POST", b.URL, bytes.NewReader(body))
+	if e != nil {
+		return "", errors.New("invalid bridge request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Baci", sign(b.Key, string(body)))
+	client := http.Client{Timeout: 45 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, e := client.Do(req)
+	if e != nil {
+		return "", errors.New("school HTTPS connection failed")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return "", fmt.Errorf("school HTTP %d", res.StatusCode)
+	}
+	const limit = 64 << 20
+	raw, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	var reply struct{ Body, Mac string }
+	if e != nil || len(raw) > limit || json.Unmarshal(raw, &reply) != nil || !hmac.Equal([]byte(reply.Mac), []byte(sign(b.Key, nonce+reply.Body))) {
+		return "", errors.New("invalid school response or signature")
+	}
+	return reply.Body, nil
+}
+
+type summary struct {
+	Received        int64
+	Rows            map[string]int
+	BookBuckets     int
+	EncryptedGroups bool
+}
+
+func inspect(raw string) (summary, error) {
+	var data map[string]json.RawMessage
+	var s summary
+	if json.Unmarshal([]byte(raw), &data) != nil {
+		return s, errors.New("invalid snapshot")
+	}
+	s.Rows = map[string]int{}
+	for _, table := range []string{"academic_years", "settings", "classes", "class_schedules", "students", "teachers", "admins", "subjects"} {
+		var rows []map[string]json.RawMessage
+		if json.Unmarshal(data[table], &rows) != nil || rows == nil || len(rows) == 0 && (table == "classes" || table == "admins") {
+			return s, fmt.Errorf("invalid table %s", table)
+		}
+		for _, row := range rows {
+			if row == nil {
+				return s, fmt.Errorf("invalid row in %s", table)
+			}
+			if table == "teachers" || table == "students" || table == "admins" {
+				var login, hash string
+				if json.Unmarshal(row["login_name"], &login) != nil || json.Unmarshal(row["login_hash"], &hash) != nil || login == "" || hash == "" {
+					return s, fmt.Errorf("invalid account in %s", table)
+				}
+			}
+		}
+		s.Rows[table] = len(rows)
+	}
+	var books map[string]json.RawMessage
+	if json.Unmarshal(data["books"], &books) != nil || books == nil {
+		return s, errors.New("invalid book catalog")
+	}
+	s.BookBuckets = len(books)
+	var bells any
+	if json.Unmarshal(data["bells"], &bells) != nil {
+		return s, errors.New("missing bells")
+	}
+	switch bells.(type) {
+	case []any, map[string]any:
+	default:
+		return s, errors.New("invalid bells")
+	}
+	var box string
+	s.EncryptedGroups = json.Unmarshal(data["groupBox"], &box) == nil && box != ""
+	return s, nil
+}
+
+// Keep staged school identities separate from single-room trial accounts.
+func stage(db *sql.DB, raw string) (summary, error) {
+	s, e := inspect(raw)
+	if e != nil {
+		return s, e
+	}
+	s.Received = time.Now().Unix()
+	_, e = db.Exec(`CREATE TABLE IF NOT EXISTS school_stage(singleton INTEGER PRIMARY KEY CHECK(singleton=1),received INTEGER NOT NULL,payload TEXT NOT NULL)`)
+	if e != nil {
+		return s, e
+	}
+	_, e = db.Exec(`INSERT INTO school_stage VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET received=excluded.received,payload=excluded.payload`, s.Received, raw)
+	return s, e
+}
+func schoolCommand(db *sql.DB, op string) error {
+	var s summary
+	var e error
+	var raw string
+	switch op {
+	case "sync":
+		var cfg bridge
+		if json.NewDecoder(io.LimitReader(os.Stdin, 8192)).Decode(&cfg) != nil {
+			return errors.New("expected bridge configuration on stdin")
+		}
+		raw, e = cfg.fetch(context.Background(), &http.Transport{})
+		if e == nil {
+			s, e = stage(db, raw)
+		}
+	case "status":
+		var at int64
+		e = db.QueryRow(`SELECT received,payload FROM school_stage WHERE singleton=1`).Scan(&at, &raw)
+		if e == nil {
+			s, e = inspect(raw)
+			s.Received = at
+		}
+	default:
+		return errors.New("expected sync or status")
+	}
+	if e != nil {
+		return e
+	}
+	return json.NewEncoder(os.Stdout).Encode(s)
+}

@@ -60,11 +60,16 @@ func main() {
 	title := flag.String("title", "کلاس ۴۵", "room name")
 	add := flag.String("add", "", "create user and print generated password")
 	staff := flag.Bool("teacher", false, "create teacher")
+	school := flag.String("school", "", "sync (JSON configuration via stdin) or status")
 	flag.Parse()
 	db, e := sql.Open("sqlite3", "file:baci.db?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
 	check(e)
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if *school != "" {
+		check(schoolCommand(db, *school))
+		return
+	}
 	_, e = db.Exec(schema)
 	check(e)
 	if *add != "" {
