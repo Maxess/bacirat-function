@@ -16,7 +16,7 @@
 
 # bacirat-function
 
-**معماری هدف Go SFU + SQLite:** [طرح گذار از LiveKit/PHP/MariaDB به SFU مبتنی بر Galene و قابلیت‌های Baci](docs/baci-go-sfu-sqlite-architecture.fa.md). این سند طرح است، نه ادعای پیاده‌سازی یا مجوز حذف سرویس فعال.
+**معماری هدف Go/Pion SFU + SQLite:** [طرح گذار از LiveKit/PHP/MariaDB و معیار مقایسه با Galene](docs/baci-go-sfu-sqlite-architecture.fa.md). هستهٔ آزمایشی و پایلوت وجود دارد؛ این سند ادعای پذیرش production یا مجوز حذف سرویس فعال نیست.
 
 **آزمایشی و ناقص — نصب روی سایت واقعی توصیه نمی‌شود:** [بستهٔ نامزد سایت ۰٫۴٫۳۵](artifacts/candidates/site-0.4.35/baci-classroom-site-upgrade-v0.4.35.zip) فقط تغییر رسانهٔ دبیر و پیش‌فرض تخته را دارد. مهلت‌های ۵/۱۵/۲۰ دقیقه، ضبط کتاب رسمی و تأیید ضبط واقعی ویدئو هنوز انجام نشده‌اند. [جزئیات](docs/baci-classroom-site-v0.4.35.fa.txt).
 
