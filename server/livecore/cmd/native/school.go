@@ -166,16 +166,10 @@ func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer p.syncing.Unlock()
-		raw, err := p.schoolBridge.fetch(r.Context(), http.DefaultTransport)
-		if err == nil {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			var busy int
-			if p.db.QueryRow(`SELECT count(*) FROM lessons WHERE closed=0 AND deadline>unixepoch()`).Scan(&busy) != nil || busy > 0 {
-				http.Error(w, "ابتدا کلاس‌های فعال را پایان دهید", 409)
-				return
-			}
-			_, err = stage(p.db, raw)
+		err := p.refresh(r.Context())
+		if errors.Is(err, errActive) {
+			http.Error(w, "ابتدا کلاس‌های فعال را پایان دهید", 409)
+			return
 		}
 		if err != nil {
 			http.Error(w, "دریافت اطلاعات مدرسه ناموفق بود. اطلاعات قبلی حفظ شد. دوباره تلاش کنید.", 502)
@@ -203,4 +197,53 @@ func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
 		Stamp   string
 		Stats   summary
 	}{enabled, p.options(), stamp, s})
+}
+
+var errActive = errors.New("active lessons")
+
+func (p *portal) refresh(ctx context.Context) error {
+	raw, err := p.schoolBridge.fetch(ctx, http.DefaultTransport)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var busy int
+	if p.db.QueryRow(`SELECT count(*) FROM lessons WHERE closed=0 AND deadline>unixepoch()`).Scan(&busy) != nil || busy > 0 {
+		return errActive
+	}
+	_, err = stage(p.db, raw)
+	return err
+}
+func (p *portal) syncLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	var next time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if !p.options().Auto || now.Before(next) || !p.syncing.TryLock() {
+				continue
+			}
+			var last int64
+			p.db.QueryRow(`SELECT received FROM school_stage WHERE singleton=1`).Scan(&last)
+			if now.Unix()-last < 1800 {
+				p.syncing.Unlock()
+				continue
+			}
+			err := p.refresh(ctx)
+			p.syncing.Unlock()
+			msg := "دریافت موفق"
+			if err != nil {
+				msg = "ارتباط ناموفق؛ تلاش دوباره پس از پنج دقیقه"
+				next = now.Add(5 * time.Minute)
+				if errors.Is(err, errActive) {
+					msg = "در انتظار پایان زنگ"
+				}
+			}
+			p.db.Exec(`UPDATE automation SET status=? WHERE id=1`, msg)
+		}
+	}
 }

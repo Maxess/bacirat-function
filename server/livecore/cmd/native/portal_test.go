@@ -73,7 +73,7 @@ func TestScheduledSchool(t *testing.T) {
 			t.Fatal(data)
 		}
 	}
-	if _, e = stage(db, snap+" "); e != nil {
+	if _, e = stage(db, strings.Replace(snap, "Math", "Math2", 1)); e != nil {
 		t.Fatal(e)
 	}
 	call("GET", "/lesson?slot=5", "", 401)

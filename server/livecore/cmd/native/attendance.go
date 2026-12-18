@@ -12,12 +12,15 @@ import (
 var tehran = time.FixedZone("Tehran", 12600)
 
 type options struct {
-	Strict  bool
-	Minimum int
+	Auto      bool
+	SyncState string
+	Strict    bool
+	Minimum   int
 }
 
 func (p *portal) options() options {
-	o := options{true, 5}
+	o := options{Strict: true, Minimum: 5}
+	p.db.QueryRow(`SELECT enabled,status FROM automation WHERE id=1`).Scan(&o.Auto, &o.SyncState)
 	p.db.QueryRow(`SELECT strict,minimum FROM preferences WHERE id=1`).Scan(&o.Strict, &o.Minimum)
 	return o
 }
@@ -28,6 +31,10 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, e = p.db.Exec(`UPDATE preferences SET strict=?,minimum=? WHERE id=1`, r.PostFormValue("strict") == "yes", n); e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if _, err := p.db.Exec(`UPDATE automation SET enabled=? WHERE id=1`, r.PostFormValue("auto") == "yes"); err != nil {
 		w.WriteHeader(503)
 		return
 	}

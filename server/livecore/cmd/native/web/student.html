@@ -1,4 +1,4 @@
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}}</title><link rel="stylesheet" href="/web/classroom.css"><body><section data-movies="{{if .Slot}}yes{{else}}no{{end}}" data-scheduled="yes" data-identity="{{.ID}}" data-pilot="yes" id="classroom" class="room-shell" data-portal="yes" data-api="{{if .Slot}}/lesson?slot={{.Slot}}{{else}}/ticket{{end}}"
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}}</title><link rel="stylesheet" href="/web/classroom.css"><body><section data-movies="{{if .Slot}}yes{{else}}no{{end}}" data-scheduled="yes" data-identity="{{.ID}}" data-pilot="yes" id="classroom" class="room-shell" data-portal="yes" data-api="{{if .Guest}}/guest/room{{else if .Slot}}/lesson?slot={{.Slot}}{{else}}/ticket{{end}}"
    data-audio="no"
   data-class="1"  data-moderator="no"
   data-page-delivery="1" data-content="/ticket"

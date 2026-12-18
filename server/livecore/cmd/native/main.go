@@ -30,7 +30,12 @@ import (
 var web embed.FS
 var pages = template.Must(template.ParseFS(web, "web/*.html"))
 
-const schema = `CREATE TABLE IF NOT EXISTS selected(epoch TEXT,book TEXT,PRIMARY KEY(epoch,book));
+const schema = `CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,started INTEGER,payload TEXT);
+CREATE TABLE IF NOT EXISTS guests(code BLOB PRIMARY KEY,epoch TEXT,expires INTEGER,session BLOB UNIQUE,identity TEXT);
+CREATE TABLE IF NOT EXISTS films(epoch TEXT PRIMARY KEY,state TEXT NOT NULL,delivery TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS automation(id INTEGER PRIMARY KEY,enabled INTEGER,status TEXT DEFAULT '');
+INSERT OR IGNORE INTO automation(id,enabled) VALUES(1,0);
+CREATE TABLE IF NOT EXISTS selected(epoch TEXT,book TEXT,PRIMARY KEY(epoch,book));
 CREATE TABLE IF NOT EXISTS roll(epoch TEXT PRIMARY KEY,meta TEXT NOT NULL,sent INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,strict INTEGER,minimum INTEGER);
 INSERT OR IGNORE INTO preferences VALUES(1,0,5);
@@ -41,6 +46,8 @@ CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCE
 CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);`
 
 type portal struct {
+	host         measurements
+	shipping     sync.Mutex
 	books        shelf
 	db           *sql.DB
 	g            *livecore.Gateway
@@ -51,6 +58,7 @@ type portal struct {
 	syncing      sync.Mutex
 }
 type actor struct {
+	Guest     bool
 	ID, Title string
 	Slot      string
 	Staff     bool
@@ -73,6 +81,7 @@ func main() {
 	admin := flag.Bool("admin", false, "create settings administrator")
 	staff := flag.Bool("teacher", false, "create teacher")
 	school := flag.String("school", "", "sync (JSON configuration via stdin) or status")
+	history := flag.Bool("import-history", false, "read completed reports from stdin")
 	flag.Parse()
 	db, e := sql.Open("sqlite3", "file:baci.db?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
 	check(e)
@@ -84,6 +93,10 @@ func main() {
 	}
 	_, e = db.Exec(schema)
 	check(e)
+	if *history {
+		check(importHistory(db, os.Stdin))
+		return
+	}
 	if *add != "" {
 		pass := token(16)
 		h, e := bcrypt.GenerateFromPassword([]byte(pass), 11)
@@ -116,9 +129,12 @@ func main() {
 		check(err)
 		check(json.Unmarshal(raw, &p.schoolBridge))
 	}
-	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	go p.filmLoop(ctx)
+	go p.host.run(ctx)
+	go p.syncLoop(ctx)
 	go func() { <-ctx.Done(); srv.Close() }()
 	if *proxy {
 		srv.Addr = "127.0.0.1:7896"
@@ -133,6 +149,9 @@ func main() {
 }
 func (p *portal) routes() http.Handler {
 	m := http.NewServeMux()
+	for _, path := range []string{"GET /guest", "POST /guest", "GET /guest/room", "POST /guest/room"} {
+		m.HandleFunc(path, p.guest)
+	}
 	m.HandleFunc("GET /pdf", pdfResources)
 	m.Handle("GET /live/ws", p.g)
 	m.Handle("GET /web/", http.FileServerFS(web))
@@ -142,6 +161,9 @@ func (p *portal) routes() http.Handler {
 	m.HandleFunc("POST /lesson", p.lesson)
 	m.HandleFunc("POST /logout", p.logout)
 	m.HandleFunc("POST /admin/send", p.room)
+	m.HandleFunc("GET /admin/history", p.room)
+	m.HandleFunc("GET /admin/films", p.room)
+	m.HandleFunc("POST /admin/films", p.room)
 	m.HandleFunc("POST /admin/options", p.room)
 	m.HandleFunc("GET /{$}", p.room)
 	m.HandleFunc("POST /ticket", p.room)
@@ -231,6 +253,14 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/admin/") {
 		if access != 2 {
 			w.WriteHeader(403)
+			return
+		}
+		if r.URL.Path == "/admin/history" {
+			p.history(w, r)
+			return
+		}
+		if r.URL.Path == "/admin/films" {
+			p.films(w, r)
 			return
 		}
 		if r.URL.Path == "/admin/send" {

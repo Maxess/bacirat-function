@@ -61,7 +61,8 @@ func (p *portal) loadSchool() *school {
 			y["year_name"] = normalizeYear(y.S("year_name"))
 		}
 	}
-	s.Version = fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+	stable, _ := json.Marshal(s)
+	s.Version = fmt.Sprintf("%x", sha256.Sum256(stable))
 	for _, y := range s.Years {
 		if y.S("is_default") == "1" {
 			s.Year = y.S("year_name")
@@ -226,6 +227,10 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 	var b lessonInput
 	if json.NewDecoder(r.Body).Decode(&b) != nil {
 		w.WriteHeader(400)
+		return
+	}
+	if a.Staff && b.Action == "pion-invite" {
+		p.invite(w, b.Epoch, u.School.Version+":"+id)
 		return
 	}
 	if b.Action == "pion-document" || a.Staff && (b.Action == "pion-books" || b.Action == "pion-select") {
@@ -433,6 +438,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if admin && view == "monitor" {
 		data["Health"] = p.g.NativeHealth(r.Context())
+		data["Host"] = p.host.summary()
 	}
 	if view == "reports" && (admin || u.Role == "teacher") {
 		var reports []response

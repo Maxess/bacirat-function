@@ -2275,7 +2275,7 @@ function recordingState(on){
 if(staff&&scheduled&&root.dataset.movies==='yes'){
     recordButton.hidden=false;recordButton.title='ضبط سروری کلاس';recordingState(false);
     recordButton.onclick=async()=>{
-        if(!ready||recordSession||!confirm('آیا رضایت حاضران و مجوز ضبط را دارید؟ میکروفون و صدای اشتراک همهٔ کاربران فعلی و بعدی، تخته و همهٔ وب‌کم‌ها و صفحه‌ها مگر موارد غیرفعال‌شده ضبط می‌شوند. فقط فایل‌های خام روی سرور ذخیره می‌شوند. ارسال خودکار غیرفعال است.'))return;
+        if(!ready||recordSession||!confirm('آیا رضایت حاضران و مجوز ضبط را دارید؟ میکروفون و صدای اشتراک همهٔ کاربران فعلی و بعدی، تخته و همهٔ وب‌کم‌ها و صفحه‌ها مگر موارد غیرفعال‌شده ضبط می‌شوند. فیلم پس از پایان کلاس ساخته می‌شود. ارسال به گروه فقط با تأیید مدیر انجام می‌شود.'))return;
         recordButton.disabled=true;showMenu(false);
         try{
             const ticket=await request('pion-ticket',{epoch,record:true},AbortSignal.timeout(10000));
@@ -2308,6 +2308,7 @@ async function enter(slot){
     if(!closed&&!ready&&!staff&&!document.hidden)waitRetry=setTimeout(()=>{if(!document.hidden&&!ready&&!closed&&!epoch)enter();},Math.min(6000,1800+waitCount++*500)+Math.random()*750);
 }
 if(scheduled){
+    if(staff&&root.dataset.api.startsWith("/lesson?"))recordButton.before(inviteButton=button("دعوت مهمان",async()=>{try{const d=await request("pion-invite",{epoch});prompt("دعوت یک‌بارمصرف · اعتبار پنج دقیقه",new URL(d.invite,location.href).href);}catch{info("دعوت ساخته نشد.");}}));
     el('join').remove();
     document.addEventListener('visibilitychange',()=>{if(!staff&&!document.hidden&&!epoch&&!closed)enter();});
     if(staff){
