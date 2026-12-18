@@ -1,0 +1,381 @@
+package main
+
+import (
+	"baci/livecore"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"golang.org/x/crypto/bcrypt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type row map[string]any
+
+func (r row) S(k string) string {
+	if r[k] == nil {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprint(r[k]))
+}
+func (r row) Name() string {
+	return strings.TrimSpace(r.S("full_name") + " " + r.S("first_name") + " " + r.S("last_name"))
+}
+
+type school struct {
+	Years                                           []row `json:"academic_years"`
+	Settings, Classes, Students, Teachers, Subjects []row
+	Slots                                           []row `json:"class_schedules"`
+	Books                                           map[string]json.RawMessage
+	Year, Version                                   string `json:"-"`
+}
+
+func (p *portal) loadSchool() *school {
+	var raw string
+	var s school
+	if p.db.QueryRow(`SELECT payload FROM school_stage WHERE singleton=1`).Scan(&raw) != nil {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&s) != nil {
+		return nil
+	}
+	s.Version = fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+	for _, y := range s.Years {
+		if y.S("is_default") == "1" {
+			s.Year = y.S("year_name")
+		}
+	}
+	for _, v := range s.Settings {
+		if v.S("key_name") == "current_academic_year" && v.S("key_value") != "" {
+			s.Year = v.S("key_value")
+		}
+	}
+	for _, y := range s.Years {
+		if s.Year != "" && s.Year == y.S("year_name") && y.S("status") == "1" {
+			return &s
+		}
+	}
+	return nil
+}
+
+type person struct {
+	Role, ID string
+	User     row
+	School   *school
+}
+
+func (s *school) account(role, field, value string) *person {
+	if s == nil || value == "" {
+		return nil
+	}
+	list := s.Students
+	if role == "teacher" {
+		list = s.Teachers
+	} else if role != "student" {
+		return nil
+	}
+	for _, u := range list {
+		if u.S(field) != value {
+			continue
+		}
+		if role == "teacher" && u.S("status") != "1" || role == "student" && (u.S("status") != "active" || u.S("academic_year") != s.Year) {
+			return nil
+		}
+		id := u.S("id")
+		if n, e := strconv.Atoi(id); e != nil || n < 1 {
+			return nil
+		}
+		return &person{role, id, u, s}
+	}
+	return nil
+}
+func (u *person) allows(v row) bool {
+	if v.S("academic_year") != u.School.Year || v.S("class_name") == "" || v.S("id") == "" {
+		return false
+	}
+	if u.Role == "teacher" {
+		return v.S("teacher_id") == u.ID
+	}
+	return u.Role == "student" && u.User.S("class_name") == v.S("class_name")
+}
+func digits(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c >= '۰' && c <= '۹' {
+			return c - '۰' + '0'
+		}
+		if c >= '٠' && c <= '٩' {
+			return c - '٠' + '0'
+		}
+		return c
+	}, s)
+}
+func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string) {
+	u := p.loadSchool().account(role, "login_name", strings.TrimSpace(digits(r.PostForm.Get("user"))))
+	pass := r.PostForm.Get("password")
+	ok := false
+	if u != nil {
+		if role == "student" {
+			pass = digits(pass)
+		}
+		ok = bcrypt.CompareHashAndPassword([]byte(u.User.S("login_hash")), []byte(pass)) == nil
+		if !ok && role == "student" && len(p.schoolBridge.Key) == 64 {
+			n := strings.TrimLeft(strings.Map(func(c rune) rune {
+				if c >= '0' && c <= '9' {
+					return c
+				}
+				return -1
+			}, pass), "0")
+			if len(n) >= 4 {
+				proof := sign(p.schoolBridge.Key, "portal-serial-v1:"+u.ID+":"+n)
+				saved, _ := u.User["serial_proofs"].([]any)
+				for _, v := range saved {
+					ok = ok || hmac.Equal([]byte(proof), []byte(fmt.Sprint(v)))
+				}
+			}
+		}
+	}
+	if !ok {
+		http.Error(w, "حساب فعال یافت نشد یا رمز نادرست است", 401)
+		return
+	}
+	p.logoutTokens(r)
+	t := token(32)
+	h := sha256.Sum256([]byte(t))
+	_, e := p.db.Exec(`INSERT INTO school_sessions VALUES(?,?,?,?,unixepoch()+28800)`, h[:], role, u.ID, u.School.Version)
+	if e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Value: t, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, "/portal", 303)
+}
+func (p *portal) schoolSession(t string) *person {
+	h := sha256.Sum256([]byte(t))
+	var role, id, v string
+	if p.db.QueryRow(`SELECT role,person,version FROM school_sessions WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&role, &id, &v) != nil {
+		return nil
+	}
+	s := p.loadSchool()
+	if s == nil || s.Version != v {
+		return nil
+	}
+	return s.account(role, "id", id)
+}
+func (p *portal) logoutTokens(r *http.Request) {
+	if c, e := r.Cookie("__Host-baci"); e == nil {
+		h := sha256.Sum256([]byte(c.Value))
+		p.db.Exec(`DELETE FROM sessions WHERE token=?`, h[:])
+		p.db.Exec(`DELETE FROM school_sessions WHERE token=? OR expires<=unixepoch()`, h[:])
+	}
+}
+func (p *portal) logout(w http.ResponseWriter, r *http.Request) {
+	p.logoutTokens(r)
+	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Path: "/", Secure: true, HttpOnly: true, MaxAge: -1})
+	http.Redirect(w, r, "/", 303)
+}
+func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
+	c, e := r.Cookie("__Host-baci")
+	if e != nil {
+		w.WriteHeader(401)
+		return
+	}
+	u := p.schoolSession(c.Value)
+	if u == nil {
+		w.WriteHeader(401)
+		return
+	}
+	id := r.URL.Query().Get("slot")
+	var slot row
+	for _, v := range u.School.Slots {
+		if v.S("id") == id && u.allows(v) {
+			slot = v
+			break
+		}
+	}
+	if slot == nil {
+		w.WriteHeader(403)
+		return
+	}
+	a := actor{ID: u.Role + "-" + u.ID, Staff: u.Role == "teacher", Title: slot.S("class_name") + " · " + slot.S("subject_name"), Slot: id}
+	if r.Method == "GET" {
+		pages.ExecuteTemplate(w, u.Role+".html", a)
+		return
+	}
+	var b struct {
+		Action, Epoch string
+		Record        bool
+	}
+	if json.NewDecoder(r.Body).Decode(&b) != nil {
+		w.WriteHeader(400)
+		return
+	}
+	if b.Action != "pion-ticket" && b.Action != "pion-open" && b.Action != "pion-close" || !a.Staff && (b.Action != "pion-ticket" || b.Record) {
+		w.WriteHeader(403)
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.schoolSession(c.Value) == nil {
+		w.WriteHeader(401)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	out := json.NewEncoder(w)
+	var q livecore.Request
+	var rec bool
+	key := u.School.Version + ":" + id
+	e = p.db.QueryRow(`SELECT epoch,deadline,recording FROM lessons WHERE slot=? AND closed=0 AND deadline>unixepoch()`, key).Scan(&q.Epoch, &q.Deadline, &rec)
+	if e == sql.ErrNoRows {
+		if b.Action != "pion-open" {
+			out.Encode(response{"ok": true, "waiting": true})
+			return
+		}
+		q.Epoch = token(12)
+		q.Deadline = time.Now().Add(90 * time.Minute).Unix()
+		_, e = p.db.Exec(`INSERT INTO lessons(epoch,slot,title,teacher,started,deadline) VALUES(?,?,?,?,unixepoch(),?)`, q.Epoch, key, a.Title, u.ID, q.Deadline)
+	}
+	if e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if b.Epoch != "" && b.Epoch != q.Epoch || (b.Action == "pion-close" || b.Record) && b.Epoch == "" {
+		w.WriteHeader(410)
+		return
+	}
+	q.Lesson = "pion:bell-1-" + q.Epoch
+	if b.Action == "pion-close" {
+		e = p.g.EndNative(livecore.Key{Lesson: q.Lesson, Epoch: q.Epoch})
+		if e == nil {
+			_, e = p.db.Exec(`UPDATE lessons SET closed=1 WHERE epoch=?`, q.Epoch)
+		}
+		if e != nil {
+			w.WriteHeader(503)
+			return
+		}
+		out.Encode(response{"ok": true})
+		return
+	}
+	q.Name = u.User.Name()
+	q.Staff = a.Staff
+	q.User = a.ID
+	q.SID = token(16)
+	var t string
+	if a.Staff && (rec || b.Record) {
+		t, e = p.g.NativeRecord(q)
+		if e == nil && !rec {
+			_, e = p.db.Exec(`UPDATE lessons SET recording=1 WHERE epoch=?`, q.Epoch)
+			rec = true
+		}
+	} else {
+		t, e = p.g.AdmitNative(q)
+	}
+	if e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	out.Encode(response{"ok": true, "ticket": t, "epoch": q.Epoch, "recording": rec, "endsAt": q.Deadline, "subject": a.Title, "period": slot.S("period_num")})
+}
+
+func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
+	c, e := r.Cookie("__Host-baci")
+	if e != nil {
+		http.Redirect(w, r, "/", 303)
+		return
+	}
+	h := sha256.Sum256([]byte(c.Value))
+	var access int
+	admin := p.db.QueryRow(`SELECT staff FROM users JOIN sessions ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&access) == nil && access == 2
+	u := p.schoolSession(c.Value)
+	if !admin && u == nil {
+		http.Redirect(w, r, "/", 303)
+		return
+	}
+	var s *school
+	name := "مدیر مدرسه"
+	if admin {
+		s = p.loadSchool()
+	} else {
+		s = u.School
+		name = u.User.Name()
+	}
+	view := r.URL.Query().Get("view")
+	data := response{"Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
+	var items []response
+	if s != nil {
+		data["Year"] = s.Year
+		for _, v := range s.Slots {
+			if v.S("academic_year") != s.Year || !admin && !u.allows(v) {
+				continue
+			}
+			items = append(items, response{"ID": v.S("id"), "Day": v.S("day_of_week"), "Period": v.S("period_num"), "Class": v.S("class_name"), "Subject": v.S("subject_name")})
+		}
+		data["Slots"] = items
+		if admin {
+			var people []string
+			switch view {
+			case "students":
+				for _, v := range s.Students {
+					if v.S("academic_year") == s.Year {
+						people = append(people, v.Name()+" · "+v.S("class_name"))
+					}
+				}
+			case "teachers":
+				for _, v := range s.Teachers {
+					people = append(people, v.Name())
+				}
+			case "classes":
+				for _, v := range s.Classes {
+					if v.S("academic_year") == s.Year {
+						people = append(people, v.S("name"))
+					}
+				}
+			case "subjects":
+				for _, v := range s.Subjects {
+					people = append(people, v.S("name")+" · "+v.S("grade_level"))
+				}
+			case "books":
+				for bucket := range s.Books {
+					people = append(people, bucket)
+				}
+			}
+			data["People"] = people
+		}
+	}
+	if admin && view == "monitor" {
+		data["Health"] = p.g.NativeHealth(r.Context())
+	}
+	if view == "reports" && (admin || u.Role == "teacher") {
+		var reports []response
+		rows, err := p.db.Query(`SELECT epoch,title,teacher,started,deadline,recording,slot FROM lessons WHERE closed=1 OR deadline<=unixepoch() ORDER BY started DESC LIMIT 100`)
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var epoch, title, teacher, slot string
+			var start, end int64
+			var rec bool
+			if rows.Scan(&epoch, &title, &teacher, &start, &end, &rec, &slot) != nil {
+				continue
+			}
+			if !admin && (teacher != u.ID || !strings.HasPrefix(slot, s.Version+":")) {
+				continue
+			}
+			times, err := p.g.NativeAttendance(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, end)
+			minutes := map[string]int64{}
+			for id, n := range times {
+				minutes[id] = n / 60
+			}
+			reports = append(reports, response{"Title": title, "Date": time.Unix(start, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04"), "Minutes": minutes, "Recorded": rec, "Pending": err != nil})
+		}
+		data["Reports"] = reports
+	}
+	pages.ExecuteTemplate(w, "dashboard.html", data)
+}

@@ -2275,7 +2275,7 @@ function recordingState(on){
 if(staff&&scheduled&&root.dataset.movies==='yes'){
     recordButton.hidden=false;recordButton.title='ضبط سروری کلاس';recordingState(false);
     recordButton.onclick=async()=>{
-        if(!ready||recordSession||!confirm('آیا رضایت حاضران و مجوز ضبط را دارید؟ میکروفون و صدای اشتراک همهٔ کاربران فعلی و بعدی، تخته و همهٔ وب‌کم‌ها و صفحه‌ها مگر موارد غیرفعال‌شده ضبط می‌شوند. فیلم پس از تأخیر به گروه کلاس ارسال می‌شود.'))return;
+        if(!ready||recordSession||!confirm('آیا رضایت حاضران و مجوز ضبط را دارید؟ میکروفون و صدای اشتراک همهٔ کاربران فعلی و بعدی، تخته و همهٔ وب‌کم‌ها و صفحه‌ها مگر موارد غیرفعال‌شده ضبط می‌شوند. فقط فایل‌های خام روی سرور ذخیره می‌شوند. ارسال خودکار غیرفعال است.'))return;
         recordButton.disabled=true;showMenu(false);
         try{
             const ticket=await request('pion-ticket',{epoch,record:true},AbortSignal.timeout(10000));

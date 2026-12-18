@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -29,7 +30,9 @@ import (
 var web embed.FS
 var pages = template.Must(template.ParseFS(web, "web/*.html"))
 
-const schema = `CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,login TEXT UNIQUE NOT NULL,hash BLOB NOT NULL,staff INTEGER NOT NULL);
+const schema = `CREATE TABLE IF NOT EXISTS attempts(name BLOB PRIMARY KEY,minute INTEGER,n INTEGER); CREATE TABLE IF NOT EXISTS school_sessions(token BLOB PRIMARY KEY,role TEXT,person TEXT,version TEXT,expires INTEGER);
+CREATE TABLE IF NOT EXISTS lessons(epoch TEXT PRIMARY KEY,slot TEXT,title TEXT,teacher TEXT,started INTEGER,deadline INTEGER,closed INTEGER DEFAULT 0,recording INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,login TEXT UNIQUE NOT NULL,hash BLOB NOT NULL,staff INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);`
 
@@ -44,6 +47,7 @@ type portal struct {
 }
 type actor struct {
 	ID, Title string
+	Slot      string
 	Staff     bool
 }
 
@@ -99,6 +103,8 @@ func main() {
 	g := livecore.NewGateway(*origin, "journal")
 	check(g.ConfigureNetwork(livecore.Network{SharedUDP: 18969, PublicIP: *ip}))
 	defer g.Stop()
+	check(os.MkdirAll("movies", 0700))
+	g.Movies = "movies"
 	p := &portal{db: db, g: g, title: *title, jobs: make(chan struct{}, 2)}
 	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
 		raw, err := os.ReadFile(dir + "/school.json")
@@ -125,6 +131,10 @@ func (p *portal) routes() http.Handler {
 	m.Handle("GET /live/ws", p.g)
 	m.Handle("GET /web/", http.FileServerFS(web))
 	m.HandleFunc("POST /login", p.login)
+	m.HandleFunc("GET /portal", p.dashboard)
+	m.HandleFunc("GET /lesson", p.lesson)
+	m.HandleFunc("POST /lesson", p.lesson)
+	m.HandleFunc("POST /logout", p.logout)
 	m.HandleFunc("GET /{$}", p.room)
 	m.HandleFunc("POST /ticket", p.room)
 	m.HandleFunc("GET /admin/settings", p.room)
@@ -155,11 +165,22 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
+	loginKey := sha256.Sum256([]byte(digits(strings.TrimSpace(r.PostForm.Get("user")))))
+	var count int
+	if p.db.QueryRow(`INSERT INTO attempts VALUES(?,unixepoch()/60,1) ON CONFLICT(name) DO UPDATE SET n=CASE WHEN minute=excluded.minute THEN n+1 ELSE 1 END,minute=excluded.minute RETURNING n`, loginKey[:]).Scan(&count) != nil || count > 15 {
+		w.WriteHeader(429)
+		return
+	}
+	if role := r.PostForm.Get("role"); role != "" {
+		p.schoolLogin(w, r, role)
+		return
+	}
 	err := p.db.QueryRow(`SELECT id,hash FROM users WHERE login=?`, r.PostForm.Get("user")).Scan(&uid, &h)
 	if err != nil || bcrypt.CompareHashAndPassword(h, []byte(r.PostForm.Get("password"))) != nil {
 		http.Error(w, "نام کاربری یا رمز اشتباه است", 401)
 		return
 	}
+	p.logoutTokens(r)
 	t := token(32)
 	hash := sha256.Sum256([]byte(t))
 	_, err = p.db.Exec(`DELETE FROM sessions WHERE expires<=unixepoch()`)
@@ -183,6 +204,10 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		h := sha256.Sum256([]byte(c.Value))
 		e = p.db.QueryRow(`SELECT id,login,staff FROM users JOIN sessions ON uid=id WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&uid, &name, &access)
 	}
+	if e != nil && c != nil && r.Method == "GET" && r.URL.Path == "/" && p.schoolSession(c.Value) != nil {
+		http.Redirect(w, r, "/portal", 303)
+		return
+	}
 	if e != nil {
 		if r.Method == "GET" {
 			pages.ExecuteTemplate(w, "login.html", nil)
@@ -192,7 +217,7 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if access == 2 && r.URL.Path == "/" {
-		http.Redirect(w, r, "/admin/settings", 303)
+		http.Redirect(w, r, "/portal", 303)
 		return
 	}
 	if r.URL.Path == "/admin/settings" {

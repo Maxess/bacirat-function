@@ -165,6 +165,13 @@ func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
 		defer p.syncing.Unlock()
 		raw, err := p.schoolBridge.fetch(r.Context(), http.DefaultTransport)
 		if err == nil {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			var busy int
+			if p.db.QueryRow(`SELECT count(*) FROM lessons WHERE closed=0 AND deadline>unixepoch()`).Scan(&busy) != nil || busy > 0 {
+				http.Error(w, "ابتدا کلاس‌های فعال را پایان دهید", 409)
+				return
+			}
 			_, err = stage(p.db, raw)
 		}
 		if err != nil {
