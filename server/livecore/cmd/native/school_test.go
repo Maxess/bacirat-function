@@ -1,7 +1,9 @@
 package main
 
 import (
+	"baci/livecore"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -52,5 +54,49 @@ func TestSchoolBridge(t *testing.T) {
 	var got string
 	if e = db.QueryRow(`SELECT payload FROM school_stage`).Scan(&got); e != nil || got != snap {
 		t.Fatal("lost good snapshot")
+	}
+}
+
+func TestSettingsAccess(t *testing.T) {
+	db, e := sql.Open("sqlite3", ":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	if _, e = db.Exec(schema); e != nil {
+		t.Fatal(e)
+	}
+	g := livecore.NewGateway("https://school.test", "")
+	defer g.Stop()
+	p := portal{db: db, g: g}
+	h := p.routes()
+	for i, role := range []int{0, 1, 2} {
+		v := token(16)
+		sum := sha256.Sum256([]byte(v))
+		_, e = db.Exec(`INSERT INTO users VALUES(?,?,?,?)`, i, v, "x", role)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = db.Exec(`INSERT INTO sessions VALUES(?,?,unixepoch()+60)`, sum[:], i)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, method := range []string{"GET", "POST"} {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(method, g.Origin+"/admin/settings", nil)
+			r.AddCookie(&http.Cookie{Name: "__Host-baci", Value: v})
+			r.Header.Set("Origin", g.Origin)
+			h.ServeHTTP(w, r)
+			want := 403
+			if role == 2 {
+				want = 200
+				if method == "POST" {
+					want = 400
+				}
+			}
+			if w.Code != want {
+				t.Fatal(role, method, w.Code)
+			}
+		}
 	}
 }

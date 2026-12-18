@@ -34,11 +34,13 @@ CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCE
 CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);`
 
 type portal struct {
-	db    *sql.DB
-	g     *livecore.Gateway
-	title string
-	mu    sync.Mutex
-	jobs  chan struct{}
+	db           *sql.DB
+	g            *livecore.Gateway
+	title        string
+	mu           sync.Mutex
+	jobs         chan struct{}
+	schoolBridge bridge
+	syncing      sync.Mutex
 }
 type actor struct {
 	ID, Title string
@@ -59,6 +61,7 @@ func main() {
 	ip := flag.String("ip", "", "public IPv4 for NAT")
 	title := flag.String("title", "کلاس ۴۵", "room name")
 	add := flag.String("add", "", "create user and print generated password")
+	admin := flag.Bool("admin", false, "create settings administrator")
 	staff := flag.Bool("teacher", false, "create teacher")
 	school := flag.String("school", "", "sync (JSON configuration via stdin) or status")
 	flag.Parse()
@@ -76,7 +79,14 @@ func main() {
 		pass := token(16)
 		h, e := bcrypt.GenerateFromPassword([]byte(pass), 11)
 		check(e)
-		_, e = db.Exec(`INSERT INTO users(login,hash,staff) VALUES(?,?,?)`, *add, h, *staff)
+		role := 0
+		if *staff {
+			role = 1
+		}
+		if *admin {
+			role = 2
+		}
+		_, e = db.Exec(`INSERT INTO users(login,hash,staff) VALUES(?,?,?)`, *add, h, role)
 		check(e)
 		fmt.Println(pass)
 		return
@@ -90,7 +100,12 @@ func main() {
 	check(g.ConfigureNetwork(livecore.Network{SharedUDP: 18969, PublicIP: *ip}))
 	defer g.Stop()
 	p := &portal{db: db, g: g, title: *title, jobs: make(chan struct{}, 2)}
-	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
+		raw, err := os.ReadFile(dir + "/school.json")
+		check(err)
+		check(json.Unmarshal(raw, &p.schoolBridge))
+	}
+	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go func() { <-ctx.Done(); srv.Close() }()
@@ -112,6 +127,8 @@ func (p *portal) routes() http.Handler {
 	m.HandleFunc("POST /login", p.login)
 	m.HandleFunc("GET /{$}", p.room)
 	m.HandleFunc("POST /ticket", p.room)
+	m.HandleFunc("GET /admin/settings", p.room)
+	m.HandleFunc("POST /admin/settings", p.room)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -160,10 +177,11 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 	c, e := r.Cookie("__Host-baci")
 	var uid int
 	var name string
+	var access int
 	a := actor{Title: p.title}
 	if e == nil {
 		h := sha256.Sum256([]byte(c.Value))
-		e = p.db.QueryRow(`SELECT id,login,staff FROM users JOIN sessions ON uid=id WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&uid, &name, &a.Staff)
+		e = p.db.QueryRow(`SELECT id,login,staff FROM users JOIN sessions ON uid=id WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&uid, &name, &access)
 	}
 	if e != nil {
 		if r.Method == "GET" {
@@ -173,6 +191,23 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if access == 2 && r.URL.Path == "/" {
+		http.Redirect(w, r, "/admin/settings", 303)
+		return
+	}
+	if r.URL.Path == "/admin/settings" {
+		if access != 2 {
+			w.WriteHeader(403)
+			return
+		}
+		p.settings(w, r)
+		return
+	}
+	if access != 0 && access != 1 {
+		w.WriteHeader(403)
+		return
+	}
+	a.Staff = access == 1
 	role := "student"
 	if a.Staff {
 		role = "teacher"

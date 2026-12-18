@@ -150,3 +150,46 @@ func schoolCommand(db *sql.DB, op string) error {
 	}
 	return json.NewEncoder(os.Stdout).Encode(s)
 }
+
+func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
+	enabled := p.schoolBridge.URL != "" && len(p.schoolBridge.Key) == 64
+	if r.Method == "POST" {
+		if !enabled || r.PostFormValue("action") != "sync" {
+			http.Error(w, "اتصال مدرسه تنظیم نشده است", 400)
+			return
+		}
+		if !p.syncing.TryLock() {
+			http.Error(w, "همگام‌سازی در حال انجام است", 409)
+			return
+		}
+		defer p.syncing.Unlock()
+		raw, err := p.schoolBridge.fetch(r.Context(), http.DefaultTransport)
+		if err == nil {
+			_, err = stage(p.db, raw)
+		}
+		if err != nil {
+			http.Error(w, "دریافت اطلاعات مدرسه ناموفق بود. اطلاعات قبلی حفظ شد. دوباره تلاش کنید.", 502)
+			return
+		}
+		http.Redirect(w, r, "/admin/settings", 303)
+		return
+	}
+	var at int64
+	var raw string
+	var s summary
+	stamp := "هنوز انجام نشده"
+	err := p.db.QueryRow(`SELECT received,payload FROM school_stage WHERE singleton=1`).Scan(&at, &raw)
+	if err == nil {
+		s, err = inspect(raw)
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		stamp = time.Unix(at, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04")
+	}
+	pages.ExecuteTemplate(w, "settings.html", struct {
+		Enabled bool
+		Stamp   string
+		Stats   summary
+	}{enabled, stamp, s})
+}
