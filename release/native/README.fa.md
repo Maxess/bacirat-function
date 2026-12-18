@@ -75,9 +75,9 @@ sudo bash install.sh --replace \
 2. backup شامل archiveٔ config/code (`legacy-files.tar.gz`)، dump دیتابیس (`database.sql`)، config و unitها ساخته می‌شود.
 3. باینری تازه با SQLite خالی و یک مدیر محلی روی `18443` health check می‌شود.
 4. بعد از stop/disable سرویس‌های قدیمی، archiveٔ state در `legacy-state.tar.gz` ساخته می‌شود و سپس مسیرها به بکاپ منتقل می‌شوند. اگر این archive ناموفق باشد، rollback اجرا می‌شود.
-5. سرویس نهایی `baci.service` روی HTTPS `443` و UDP `18969` شروع و health check می‌شود.
+5. unit نهایی قبل از restart reload می‌شود؛ سپس `baci.service` روی HTTPS `443` و UDP `18969` شروع و health check می‌شود.
 
-اگر هر مرحلهٔ cutover ناموفق باشد، installer تلاش می‌کند مسیرها و unitها را برگرداند و سرویس‌های قبلی را restart کند. فایل جدید و بکاپ برای بررسی نگه داشته می‌شوند. لاگ نهایی:
+اگر هر مرحلهٔ cutover ناموفق باشد، installer تلاش می‌کند مسیرها و unitها را برگرداند و سرویس‌های قبلی را restart کند. فایل‌های تازه‌ای که این installer ساخته است، در صورت عدم تداخل با مسیر legacy، پاک می‌شوند؛ بکاپ برای recovery نگه داشته می‌شود. لاگ نهایی:
 
 ```bash
 journalctl -u baci.service -n 100 --no-pager

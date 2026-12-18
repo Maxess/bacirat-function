@@ -408,14 +408,30 @@ archive_volatile_legacy() {
   [[ -s $backup_dir/legacy-state.tar.gz ]] || fail 'legacy state archive is empty'
 }
 
+remove_new_install() {
+  # check_new_paths guaranteed that these paths did not exist before this
+  # installer created them. Never remove a path restored from the legacy backup.
+  ((stage_created)) || return 0
+  local logical retired
+  for logical in /opt/baci /var/lib/baci; do
+    for retired in "${retired_paths[@]}"; do
+      if [[ $logical == "$retired" ]]; then
+        printf 'Native replacement: refusing to remove restored legacy path: %s\n' "$logical" >&2
+        return 1
+      fi
+    done
+  done
+  rm -f -- "$unit_path"
+  rm -rf -- "$base" "$state"
+  if ((account_created)); then userdel "$account" >/dev/null 2>&1; fi
+}
+
 cleanup_stage() {
   set +e
   if ((stage_created)); then
     systemctl stop baci.service >/dev/null 2>&1
     systemctl disable baci.service >/dev/null 2>&1
-    rm -f -- "$unit_path"
-    rm -rf -- "$base" "$state"
-    if ((account_created)); then userdel "$account" >/dev/null 2>&1; fi
+    remove_new_install
     systemctl daemon-reload >/dev/null 2>&1
   fi
 }
@@ -441,6 +457,9 @@ rollback() {
       cp -a "$saved" "$(p /etc/systemd/system/$unit)"
     fi
   done
+  # The failed native installation must not block the next preflight or leave
+  # a disabled unit/account behind after the legacy stack has been restored.
+  remove_new_install
   systemctl daemon-reload >/dev/null 2>&1
   # Restart in reverse dependency order rather than the discovery order.
   local active
@@ -455,8 +474,8 @@ rollback() {
     for unit in "${stop_order[@]}"; do [[ $active == "$unit" ]] && seen=1; done
     ((seen == 0)) && systemctl start "$active" >/dev/null 2>&1
   done
-  printf 'Native replacement failed; legacy services were asked to restart. Inspect %s and the new state in %s.\n' \
-    "$backup_dir" "$state" >&2
+  printf 'Native replacement failed; legacy services were asked to restart. Inspect %s; failed native installation artifacts were removed when safe.\n' \
+    "$backup_dir" >&2
 }
 
 on_exit() {
@@ -606,7 +625,7 @@ if [[ -n $network_config ]]; then
   install -m440 -g "$account" -- "$network_config" "$state/network.json"
   network_arg="-network-config $state/network.json"
 fi
-runuser -u "$account" -- "$base/baci" -h >/dev/null
+runuser -u "$account" -- "$base/baci" -h >/dev/null 2>&1
 admin_pass=$(runuser -u "$account" -- sh -c 'cd "$1" && exec "$2" -add "$3" -admin' sh "$state" "$base/baci" "$admin_user")
 [[ $admin_pass =~ ^[0-9a-f]{32}$ ]] || fail 'could not create the fresh local administrator'
 printf 'url=https://%s\nusername=%s\npassword=%s\n' "$host" "$admin_user" "$admin_pass" >"$backup_dir/initial-admin.txt"
@@ -627,6 +646,9 @@ done
 [[ -z $(ss -H -ltn 'sport = :443') ]] || fail 'TCP 443 did not become free'
 if ((udp_port != 0)); then [[ -z $(ss -H -lun "sport = :$udp_port") ]] || fail 'final UDP port did not become free'; fi
 write_unit ':443' "https://$host" "$udp_port" "$network_arg"
+# The unit on disk changed after the staging start. Reload before restarting;
+# otherwise systemd reuses the staging listener (18443) and port 443 stays down.
+systemctl daemon-reload
 systemctl restart baci.service
 health_check 443 || fail 'final HTTPS health check failed; rolling back legacy services'
 systemctl enable baci.service
