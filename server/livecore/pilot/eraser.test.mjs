@@ -50,3 +50,15 @@ test('laser batches preserve curves, width and phase without matching ordinary p
     }
     assert.equal(laserBatch([...path,...path]),undefined);
 });
+
+test('a steady 120-point laser stroke is batched and sleeps until fade',()=>{
+    let now=120,strokes=0,wait;
+    const g={clearRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){strokes++;}};
+    const trails=new Map([['teacher',Array.from({length:120},(_,t)=>({x:t,y:t,t,width:4}))]]);
+    const render=vm.runInNewContext(source.slice(source.indexOf('function renderTrail'),source.indexOf('function resetTrail'))+'\nrenderTrail',{
+        trails,trailLayer:{getContext:()=>g},performance:{now:()=>now},setTimeout(fn,delay){wait=delay;}
+    });
+    render();assert.equal(strokes,1);assert.equal(wait,1180);
+    now=1500;render();assert.equal(wait,40);assert.ok(strokes<=6);
+    now=2120;render();assert.equal(trails.size,0);
+});

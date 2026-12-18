@@ -80,13 +80,13 @@ patch(room/'api.php',"    if ($action === 'book-import')", """    if (!empty($co
     }
     if ($action === 'book-import')""")
 patch(room/'index.php','    <?php if ($roomPage): ?>', '''    <?php if ($roomPage && !empty($pionLab)): ?>
-    <link rel="modulepreload" href="<?= cl_html(cl_asset('pion-room.js').'&ui=class38') ?>" fetchpriority="high">
-    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class38') ?>"></script>
+    <link rel="modulepreload" href="<?= cl_html(cl_asset('pion-room.js').'&ui=class39') ?>" fetchpriority="high">
+    <script type="module" src="<?= cl_html(cl_asset('pion-room.js').'&ui=class39') ?>"></script>
     <?php elseif ($roomPage): ?>''')
 patch(room/'room-view.php','<section data-pilot=', '''<section data-movies="<?= !empty($pionLab['movies']) ? 'yes' : 'no' ?>" data-scheduled="<?= !empty($pionLab['schedule']) ? 'yes' : 'no' ?>" data-identity="<?= cl_html($actor['identity']) ?>" data-pilot=''')
 css=room/'assets/classroom.css'
 changes[css]=css.read_text()+'\n'+(src/'studio.css').read_text()
-patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class38'")
+patch(room/'index.php',"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class39'")
 changes[room/'assets/pion-room.js']=(src/'pion-client.mjs').read_text()+'\n'+(src/'portal-room.js').read_text()
 patch(room/'reports.php', '        <section class="card report-summary">', '''        <section class="card report-summary">
             <?php if (isset($r['pion_epoch'])): ?>
@@ -150,6 +150,8 @@ patch(room/'api.php',"        if (($lab['schedule'] ?? false)===true) return cl_
                 return $enter();
             });
         }""")
+patch(portal/'public/index.php', "'camera_share'=>isset($_POST['webcam'])",
+      "'grade_classes'=>isset($_POST['gradeClasses']),'general_class'=>isset($_POST['generalClass']),'camera_share'=>isset($_POST['webcam'])")
 patch(portal/'public/index.php', "'attendance_min_minutes'=>cl_attendance_minimum($_POST)",
       "'notice_present'=>isset($_POST['notice_present']),'notice_absent'=>isset($_POST['notice_absent']),\n            'attendance_min_minutes'=>cl_attendance_minimum($_POST)")
 for name in ['book-import.php','textbooks-view.php','recordings-view.php']:
@@ -162,10 +164,10 @@ patch(room/'textbooks-view.php',"style-src 'self';", "style-src 'self'; font-src
 changes[css]=changes[css].replace('ClassroomVazir','Shabnam').replace("../assets/fonts/screen/Vazirmatn-Regular.woff2",'/?route=font&weight=400&v=shabnam36',1).replace("../assets/fonts/screen/Vazirmatn-Bold.woff2",'/?route=font&weight=700&v=shabnam36',1)
 # The teaching canvas keeps its own layout; administrative pages share the portal theme.
 changes[portal/'public/portal.css']=(src.parents[1]/'portal/public/portal.css').read_text()
-style='<link rel="stylesheet" href="/portal.css?v=538">'
+style='<link rel="stylesheet" href="/portal.css?v=539">'
 for name in ['index.php','recordings-view.php','textbooks-view.php']:
     if name!='index.php':
-        patch(room/name,"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class38'")
+        patch(room/name,"cl_asset('classroom.css')", "cl_asset('classroom.css').'&ui=class39'")
     theme=style if name!='index.php' else '<?php if (!$roomPage): ?>'+style+'<?php endif ?>'
     patch(room/name,'</head>',theme+'\n</head>')
     if name=='index.php':

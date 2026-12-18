@@ -4,7 +4,7 @@ if (!empty($admin) && isset($_GET["monitor"])) {require __DIR__."/monitor.php";e
 $title=cl_school_name($db) ?: 'کلاس مجازی';
 ?>
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=538">
+<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=539">
 <main class="<?=$actor?'panel':'login'?>">
 <header><strong><b>ب</b> <?=cl_html($title)?></strong>
 <?php if ($actor): ?><form method="post"><?=$token?><button name="logout">خروج</button></form><?php endif ?></header>
@@ -68,6 +68,8 @@ if ($actor['role']==='teacher' && !cl_assigned($actor,$slot['teacher'])) continu
 <h2 id="manage">مدیریت سرور</h2>
 <?php if (!empty($_SESSION['delaySaved'])): unset($_SESSION['delaySaved']); ?><p role="status">تنظیمات ذخیره شد. تأخیر ساخت فیلم: <?=cl_rec_delay($config)?> دقیقه.</p><?php endif ?>
 <details><summary>تنظیمات کلاس</summary><form method="post"><?=$token?>
+<label class="remember"><input type="checkbox" name="gradeClasses" <?=!empty($config['grade_classes'])?'checked':''?>> امکان ایجاد و برگزاری کلاس پایه‌ای</label>
+<label class="remember"><input type="checkbox" name="generalClass" <?=!empty($config['general_class'])?'checked':''?>> امکان ایجاد و برگزاری کلاس کلی</label>
 <label class="remember"><input type="checkbox" name="webcam" <?=!empty($config['camera_share'])?'checked':''?>> امکان استفاده از وبکم با اجازهٔ دبیر</label>
 <label class="remember"><input type="checkbox" name="manualBells" <?=!empty($config['manual_bells'])?'checked':''?>> شروع دستی زنگ‌های امروز بدون محدودیت ساعت (فقط مدیر و دبیر مجاز)</label>
 <label class="remember"><input type="checkbox" name="weeklyBells" <?=!empty($config['weekly_bells'])?'checked':''?>> شروع دستی از کل برنامهٔ هفتگی، بدون محدودیت روز و ساعت (فقط درس‌های مجاز؛ ثبت حضور برای امروز)</label>

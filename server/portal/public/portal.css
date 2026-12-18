@@ -4,7 +4,7 @@
   color-scheme:dark; --page:#0b1320; --surface:#131e2e; --panel:#172436; --well:#101b2b;
   --edge:#2a3a50; --ink:#eff4fc; --muted:#a7b6cb; --accent:#b5ec63; --accent-well:#253a29;
   --danger:#ffadb7; --focus:#c6f785; background:var(--page); color:var(--ink);
-  font:15px/1.8 Shabnam,Tahoma,sans-serif;
+  font:14px/1.8 Shabnam,Tahoma,sans-serif;
 }
 *,*::before,*::after{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -129,7 +129,7 @@ main nav.portal-rail a:hover:before { background:var(--accent); }
 @media(max-width:540px){.school-main .class-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.school-main .class-grid a.class-link{min-height:90px;padding:10px}}
 /* Pearl enamel and satin aluminium, with shallow tactile edges. */
 :root {
- color-scheme:light; font-size:15px; font-synthesis:none;
+ color-scheme:light; font-size:14px; font-synthesis:none;
  --page:#f4f5f7; --surface:#fff; --panel:#fcfcfd; --well:#edf0f4;
  --ink:#222833; --muted:#576271; --edge:#d8dde4; --accent:#086964; --accent-well:#e0f2ee; --focus:#16716e; --danger:#ab3145;
  --metal:linear-gradient(178deg,#fff,#f4f5f7 55%,#e9ecf0);

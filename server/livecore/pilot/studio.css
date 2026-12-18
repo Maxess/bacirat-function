@@ -117,7 +117,7 @@
 #access-menu .access-row [role=switch][data-partial=true]::after { background:radial-gradient(circle at center,#fff 6px,transparent 7px) #ad7831; }
 #classroom #leave,#classroom #access-menu .access-actions #leave { background:#fd993d!important; color:#321907!important; border-color:#ffbf78!important; }
 /* Preserve button geometry while grouping tools by task. */
-#lesson-workspace .tool-cluster { display:inline-flex; align-items:center; gap:3px; flex:none; padding:2px; background:#0b1726; border:1px solid #2b425a; border-radius:11px; }
+#lesson-workspace .tool-cluster { display:inline-flex; align-items:center; gap:3px; flex:none; padding:2px; background:linear-gradient(155deg,#ffffffc9,#dcebf580); border:1px solid #cbdce9; color:#26394c; box-shadow:inset 0 1px white,0 1px 4px #26456910; backdrop-filter:blur(12px) saturate(135%); -webkit-backdrop-filter:blur(12px) saturate(135%); border-radius:11px; }
 #classroom #lesson-workspace #board .pen-tools { border:0; padding:0; justify-content:center; }
 #lesson-workspace #board-footer .tool-cluster:has(#board-page-number) { max-width:100%; flex-wrap:wrap; justify-content:center; }
 #classroom #lesson-workspace #board .board-toolbar { gap:4px!important; }
@@ -129,7 +129,7 @@
 #classroom .ink-tip.laser-dot { display:none!important; }
 /* Pearl enamel and satin aluminium, with shallow tactile edges. */
 :root {
- color-scheme:light; font-size:15px; font-synthesis:none;
+ color-scheme:light; font-size:14px; font-synthesis:none;
  --page:#f4f5f7; --surface:#fff; --panel:#fcfcfd; --well:#edf0f4;
  --ink:#222833; --muted:#576271; --edge:#d8dde4; --accent:#086964; --accent-well:#e0f2ee; --focus:#16716e; --danger:#ab3145;
  --metal:linear-gradient(178deg,#fff,#f4f5f7 55%,#e9ecf0);
@@ -199,3 +199,11 @@ body dialog[open],#classroom #access-menu:not([hidden]),#classroom .wake-menu:no
     #classroom .room-top .room-name .class-name { display:none; }
     #classroom .room-top .room-name .school-name { display:block; white-space:nowrap; text-overflow:ellipsis; font-weight:400; }
 }
+
+#classroom #board :is(#board-chat-toast,#board-join-toast) {
+ background:linear-gradient(150deg,#fffffffa,#edf6ffed); color:#203447; border:1px solid #d0e0ed;
+ box-shadow:0 6px 22px #1c405128; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); border-radius:14px;
+}
+#classroom #board :is(#board-chat-full,#board-chat-snippet,.tool-cluster label,.tool-cluster output,.tool-cluster form) { color:#26394c!important; font-weight:400; }
+#classroom #board .tool-cluster #pen-width { background:transparent!important; box-shadow:none; }
+#classroom #board .tool-cluster :is(button,form,input,output) { font-size:11.5px!important; }

@@ -836,7 +836,7 @@ function hideWriter(user){
     clearTimeout(tag.timer);tag.tip.remove();tag.remove();writers.delete(user);
 }
 // A transient layer shared by the live board and archive. No journal writes.
-const trails=new Map();let trailLayer,trailTimer;
+const trails=new Map();let trailLayer,trailTimer,fadeTimer;
 function breakTrail(user){
     const last=trails.get(user)?.at(-1);if(last)last.end=true;
 }
@@ -854,23 +854,40 @@ function traceLaser(user,p,width){
         trailLayer=document.createElement('canvas');trailLayer.width=1200;trailLayer.height=1124;
         trailLayer.id='laser-trail';trailLayer.style.pointerEvents='none';el('board-stage').append(trailLayer);
     }
-    if(!trailTimer)trailTimer=requestAnimationFrame(renderTrail);
+    if(!trailTimer){clearTimeout(fadeTimer);trailTimer=requestAnimationFrame(renderTrail);}
 }
 function renderTrail(){
     const now=performance.now(),g=trailLayer.getContext('2d');
     g.clearRect(0,0,1200,1124);g.lineCap='round';g.strokeStyle='#ff2349';
+    // One canvas stroke per continuous width/opacity run, not per sample.
+    // Sleep until fading starts; new input wakes the layer on the next frame.
+    let wait=Infinity;
     for(const [user,path] of trails){
-        while(path.length&&now-path[0].t>=2000)path.shift();
+        let expired=0;
+        while(expired<path.length&&now-path[expired].t>=2000)expired++;
+        if(expired)path.splice(0,expired);
         if(!path.length){trails.delete(user);continue;}
+        wait=Math.min(wait,Math.max(40,1300-now+path[0].t));
+        let alpha=0,width=0;
         for(let i=0;i<path.length;i++){
-            const p=path[i],q=i&&!path[i-1].end&&p.t-path[i-1].t<340?path[i-1]:p;
-            g.lineWidth=p.width;g.globalAlpha=Math.min(1,Math.max(0,(2000-now+p.t)/700));
-            g.beginPath();g.moveTo(q.x,q.y);g.lineTo(p.x+.01,p.y);g.stroke();
+            const p=path[i],prev=path[i-1];
+            const next=Math.min(1,Math.ceil((2000-now+p.t)/40)/18);
+            const join=prev&&!prev.end&&p.t-prev.t<340;
+            if(!join||alpha!==next||width!==p.width){
+                if(i)g.stroke();
+                g.lineWidth=width=p.width;g.globalAlpha=alpha=next;
+                const start=join?prev:p;
+                g.beginPath();g.moveTo(start.x,start.y);
+            }
+            g.lineTo(p.x+.01,p.y);
         }
+        g.stroke();
     }
-    trailTimer=trails.size?requestAnimationFrame(renderTrail):null;
+    trailTimer=null;
+    if(trails.size)fadeTimer=setTimeout(()=>{trailTimer=requestAnimationFrame(renderTrail);},wait);
 }
 function resetTrail(){
+    clearTimeout(fadeTimer);
     trails.clear();cancelAnimationFrame(trailTimer);trailTimer=null;
     trailLayer?.getContext('2d').clearRect(0,0,1200,1124);
 }
