@@ -85,10 +85,10 @@ journalctl -u baci.service -n 100 --no-pager
 
 ## ورود اولیه
 
-نصب جدید هیچ حساب مدرسه‌ای نمی‌سازد. یک مدیر محلی با رمز تصادفی ساخته می‌شود و credentialها فقط در فایل root-only چاپ‌شده در بکاپ ذخیره می‌شوند:
+نصب جدید هیچ حساب مدرسه‌ای نمی‌سازد. یک مدیر محلی با رمز تصادفی ساخته می‌شود. در پایان نصب، URL، username و password اولیه در خروجی terminal چاپ می‌شوند و همان credentialها در فایل root-only داخل بکاپ نیز ذخیره می‌شوند. خروجی terminal ممکن است در log ذخیره شود؛ پس از یادداشت کردن رمز، آن را از log پاک کنید:
 
 ```bash
-sudo cat /root/baci-native-backup-TIMESTAMP/initial-admin.txt
+cat /root/baci-native-backup-TIMESTAMP/initial-admin.txt
 ```
 
 پس از ورود، همگام‌سازی مدرسه را با JSON امضاشده و آزمون جداگانه انجام دهید. برای NAT/TURN و تمدید گواهی، چون Caddy قدیم حذف شده است، باید مسیر renewal جدیدی تنظیم شود.

@@ -666,5 +666,6 @@ systemctl is-active --quiet baci.service || fail 'native service is not active'
 cutover=0
 printf '\nReplacement complete. Only baci.service is enabled for Baci.\n'
 printf 'HTTPS: https://%s/\nShared UDP: %s\nBackup and retired legacy data: %s\n' "$host" "$udp_port" "$backup_dir"
-printf 'Fresh local administrator: %s\nInitial credentials: %s/initial-admin.txt\n' "$admin_user" "$backup_dir"
+printf 'Fresh local administrator:\nURL: https://%s/\nUsername: %s\nPassword: %s\nInitial credentials: %s/initial-admin.txt\n' \
+  "$host" "$admin_user" "$admin_pass" "$backup_dir"
 printf 'Legacy packages and unrelated system accounts were not apt-purged; their Baci services and active paths were retired.\n'
