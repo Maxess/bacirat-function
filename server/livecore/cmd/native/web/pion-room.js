@@ -1361,7 +1361,7 @@ const bookSwitch=button('کتاب درس',async()=>{
     bookSwitch.disabled=true;bookSwitch.textContent='در حال باز کردن…';
     try{await flip(1,'official');}finally{bookSwitch.disabled=false;caption(bookSwitch,isText(book)?'بستن کتاب':'کتاب درس');arrange();}
 });
-bookSwitch.disabled=true;bookSwitch.title="کتاب در نسخهٔ آزمایشی فعال نیست";
+bookSwitch.disabled=!root.dataset.api.startsWith("/lesson?");
 bar.style.cssText='display:flex;gap:6px;padding:8px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid #94a3b84d;border-radius:15px;box-shadow:0 3px 14px #12364c0c';
 label.style.cssText='font-weight:700;font-variant-numeric:tabular-nums;padding:0 6px';
 const prevPage=button('قبلی',()=>flip(page-1)),nextPage=button('بعدی',()=>flip(page+1));

@@ -26,12 +26,15 @@ func sign(key, body string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 func (b bridge) fetch(ctx context.Context, tr http.RoundTripper) (string, error) {
+	return b.exchange(ctx, tr, "snapshot", map[string]int{"groupSync": 1})
+}
+func (b bridge) exchange(ctx context.Context, tr http.RoundTripper, action string, data any) (string, error) {
 	u, e := url.Parse(b.URL)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(b.Key) != 64 {
 		return "", errors.New("invalid bridge configuration")
 	}
 	nonce := token(24)
-	body, _ := json.Marshal(map[string]any{"action": "snapshot", "at": time.Now().Unix(), "nonce": nonce, "data": map[string]int{"groupSync": 1}})
+	body, _ := json.Marshal(map[string]any{"action": action, "at": time.Now().Unix(), "nonce": nonce, "data": data})
 	req, e := http.NewRequestWithContext(ctx, "POST", b.URL, bytes.NewReader(body))
 	if e != nil {
 		return "", errors.New("invalid bridge request")
@@ -196,7 +199,8 @@ func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	pages.ExecuteTemplate(w, "settings.html", struct {
 		Enabled bool
+		Options options
 		Stamp   string
 		Stats   summary
-	}{enabled, stamp, s})
+	}{enabled, p.options(), stamp, s})
 }

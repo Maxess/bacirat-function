@@ -1,0 +1,129 @@
+package main
+
+import (
+	"baci/livecore"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var tehran = time.FixedZone("Tehran", 12600)
+
+type options struct {
+	Strict  bool
+	Minimum int
+}
+
+func (p *portal) options() options {
+	o := options{true, 5}
+	p.db.QueryRow(`SELECT strict,minimum FROM preferences WHERE id=1`).Scan(&o.Strict, &o.Minimum)
+	return o
+}
+func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
+	n, e := strconv.Atoi(r.PostFormValue("minimum"))
+	if e != nil || n < 1 || n > 90 {
+		w.WriteHeader(400)
+		return
+	}
+	if _, e = p.db.Exec(`UPDATE preferences SET strict=?,minimum=? WHERE id=1`, r.PostFormValue("strict") == "yes", n); e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	http.Redirect(w, r, "/admin/settings", 303)
+}
+func norm(s string) string {
+	return strings.NewReplacer(" ", "", "‌", "", "ي", "ی", "ك", "ک").Replace(digits(s))
+}
+func sameDay(s string, t time.Time) bool {
+	return norm(s) == []string{"یکشنبه", "دوشنبه", "سهشنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"}[t.Weekday()]
+}
+func (s *school) window(slot row, now time.Time) (string, time.Time, bool) {
+	k := strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(norm(slot.S("period_num")), "زنگ"), "ساعت"), "0")
+	for i, v := range strings.Fields("اول دوم سوم چهارم پنجم ششم هفتم هشتم نهم دهم یازدهم دوازدهم") {
+		if k == v {
+			k = strconv.Itoa(i + 1)
+		}
+	}
+	var bells map[string]row
+	json.Unmarshal(s.Bells, &bells)
+	pair := bells[k]
+	date := now.Format("2006-01-02 ")
+	start, e := time.ParseInLocation("2006-01-02 15:04", date+digits(pair.S("start")), tehran)
+	end, e2 := time.ParseInLocation("2006-01-02 15:04", date+digits(pair.S("end")), tehran)
+	if e != nil || e2 != nil || !end.After(start) || end.Sub(start) > 3*time.Hour {
+		return "", end, false
+	}
+	return start.Format("15:04") + " – " + end.Format("15:04"), end, sameDay(slot.S("day_of_week"), now) && !now.Before(start) && now.Before(end)
+}
+
+type rollCall struct {
+	ID, Class, Year, Subject, Date, Period string
+	ClassID, Minimum                       int
+	Roster                                 map[string]string
+}
+
+func makeRoll(s *school, v row, t time.Time, min int) rollCall {
+	m := rollCall{token(16), v.S("class_name"), s.Year, v.S("subject_name"), t.Format("2006-01-02"), v.S("period_num"), 0, min, map[string]string{}}
+	for _, c := range s.Classes {
+		if c.S("academic_year") == m.Year && c.S("name") == m.Class {
+			if m.ClassID != 0 {
+				m.ClassID = 0
+				break
+			}
+			m.ClassID, _ = strconv.Atoi(c.S("id"))
+		}
+	}
+	for _, u := range s.Students {
+		if u.S("academic_year") == m.Year && u.S("class_name") == m.Class && u.S("status") == "active" {
+			m.Roster["student-"+u.S("id")] = u.Name()
+		}
+	}
+	return m
+}
+func (m rollCall) ready() bool { return len(m.ID) == 32 && m.ClassID > 0 && len(m.Roster) > 0 }
+func (p *portal) sendReport(w http.ResponseWriter, r *http.Request) {
+	if r.PostFormValue("confirm") != "send" {
+		w.WriteHeader(400)
+		return
+	}
+	if !p.syncing.TryLock() {
+		w.WriteHeader(409)
+		return
+	}
+	defer p.syncing.Unlock()
+	epoch := r.PostFormValue("epoch")
+	var end int64
+	var raw string
+	var m rollCall
+	if p.db.QueryRow(`SELECT meta,deadline FROM lessons JOIN roll USING(epoch) WHERE epoch=? AND sent=0 AND (closed=1 OR deadline<=unixepoch())`, epoch).Scan(&raw, &end) != nil || json.Unmarshal([]byte(raw), &m) != nil || !m.ready() {
+		w.WriteHeader(409)
+		return
+	}
+	f, e := p.g.CompletedBell(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, end)
+	if e != nil || f.Active <= 0 || f.Recovered {
+		w.WriteHeader(409)
+		return
+	}
+	first := map[string]int64{}
+	secs := map[string]int64{}
+	for id := range m.Roster {
+		secs[id] = f.Seconds[id]
+		if at := f.First[id]; at > 0 {
+			first[id] = at
+		}
+	}
+	data := response{"id": m.ID, "phase": "finished", "class_id": m.ClassID, "class_name": m.Class, "subject": m.Subject, "year": m.Year, "date": m.Date, "period": m.Period, "started": f.Started, "ended": f.Ended, "active_seconds": f.Active, "attendance_min_minutes": m.Minimum, "first_seen": first, "seconds": secs, "roster": m.Roster}
+	ans, e := p.schoolBridge.exchange(r.Context(), http.DefaultTransport, "attendance", data)
+	var ack struct{ Accepted string }
+	if e != nil || json.Unmarshal([]byte(ans), &ack) != nil || ack.Accepted != m.ID {
+		http.Error(w, "تأیید مدرسه دریافت نشد. از گزارش‌ها دوباره تلاش کنید.", 502)
+		return
+	}
+	if _, e = p.db.Exec(`UPDATE roll SET sent=unixepoch() WHERE epoch=?`, epoch); e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	http.Redirect(w, r, "/portal?view=reports", 303)
+}

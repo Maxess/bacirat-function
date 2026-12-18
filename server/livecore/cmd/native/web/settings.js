@@ -1,4 +1,4 @@
-const form=document.querySelector('form'),button=form.querySelector('button'),statusBox=document.querySelector('output');
+const form=document.querySelector('#sync'),button=form.querySelector('button'),statusBox=document.querySelector('output');
 form.onsubmit=async event=>{
  event.preventDefault();button.disabled=true;statusBox.textContent='در حال دریافت اطلاعات از مدرسه…';
  try{

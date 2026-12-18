@@ -24,3 +24,7 @@ func (g *Gateway) NativeRecord(r Request) (string, error) {
 	r.Timeline = true
 	return g.issueWithCapture(r, c)
 }
+
+func (g *Gateway) CompletedBell(k Key, deadline int64) (finalReport, error) {
+	return g.readReport(k, deadline)
+}

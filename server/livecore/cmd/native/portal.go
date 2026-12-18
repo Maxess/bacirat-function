@@ -27,6 +27,7 @@ func (r row) Name() string {
 }
 
 type school struct {
+	Bells                                           json.RawMessage
 	Years                                           []row `json:"academic_years"`
 	Settings, Classes, Students, Teachers, Subjects []row
 	Slots                                           []row `json:"class_schedules"`
@@ -45,6 +46,21 @@ func (p *portal) loadSchool() *school {
 	if dec.Decode(&s) != nil {
 		return nil
 	}
+	normalizeYear := func(v string) string {
+		return strings.NewReplacer("-", "/", "–", "/", "—", "/", "−", "/", " ", "").Replace(digits(v))
+	}
+	for _, list := range [][]row{s.Slots, s.Classes, s.Students} {
+		for _, r := range list {
+			if r != nil {
+				r["academic_year"] = normalizeYear(r.S("academic_year"))
+			}
+		}
+	}
+	for _, y := range s.Years {
+		if y != nil {
+			y["year_name"] = normalizeYear(y.S("year_name"))
+		}
+	}
 	s.Version = fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
 	for _, y := range s.Years {
 		if y.S("is_default") == "1" {
@@ -53,7 +69,7 @@ func (p *portal) loadSchool() *school {
 	}
 	for _, v := range s.Settings {
 		if v.S("key_name") == "current_academic_year" && v.S("key_value") != "" {
-			s.Year = v.S("key_value")
+			s.Year = normalizeYear(v.S("key_value"))
 		}
 	}
 	for _, y := range s.Years {
@@ -207,12 +223,13 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		pages.ExecuteTemplate(w, u.Role+".html", a)
 		return
 	}
-	var b struct {
-		Action, Epoch string
-		Record        bool
-	}
+	var b lessonInput
 	if json.NewDecoder(r.Body).Decode(&b) != nil {
 		w.WriteHeader(400)
+		return
+	}
+	if b.Action == "pion-document" || a.Staff && (b.Action == "pion-books" || b.Action == "pion-select") {
+		p.book(w, b, u, slot)
 		return
 	}
 	if b.Action != "pion-ticket" && b.Action != "pion-open" && b.Action != "pion-close" || !a.Staff && (b.Action != "pion-ticket" || b.Record) {
@@ -237,8 +254,33 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q.Epoch = token(12)
-		q.Deadline = time.Now().Add(90 * time.Minute).Unix()
-		_, e = p.db.Exec(`INSERT INTO lessons(epoch,slot,title,teacher,started,deadline) VALUES(?,?,?,?,unixepoch(),?)`, q.Epoch, key, a.Title, u.ID, q.Deadline)
+		now := time.Now().In(tehran)
+		q.Deadline = now.Add(90 * time.Minute).Unix()
+		opt := p.options()
+		if opt.Strict {
+			_, end, valid := u.School.window(slot, now)
+			if !valid {
+				w.WriteHeader(409)
+				out.Encode(response{"message": "زمان این زنگ نیست یا ساعت زنگ تنظیم نشده است."})
+				return
+			}
+			q.Deadline = end.Unix()
+		}
+		meta := makeRoll(u.School, slot, now, opt.Minimum)
+		payload, _ := json.Marshal(meta)
+		tx, err := p.db.Begin()
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		defer tx.Rollback()
+		_, e = tx.Exec(`INSERT INTO lessons(epoch,slot,title,teacher,started,deadline) VALUES(?,?,?,?,unixepoch(),?)`, q.Epoch, key, a.Title, u.ID, q.Deadline)
+		if e == nil {
+			_, e = tx.Exec(`INSERT INTO roll(epoch,meta) VALUES(?,?)`, q.Epoch, string(payload))
+		}
+		if e == nil {
+			e = tx.Commit()
+		}
 	}
 	if e != nil {
 		w.WriteHeader(503)
@@ -307,15 +349,55 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	view := r.URL.Query().Get("view")
 	data := response{"Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
 	var items []response
+	active := map[string]string{}
+	titles := map[string]string{}
+	rs, err := p.db.Query(`SELECT slot,epoch,title FROM lessons WHERE closed=0 AND deadline>unixepoch()`)
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	for rs.Next() {
+		var slot, epoch, title string
+		if rs.Scan(&slot, &epoch, &title) == nil {
+			active[slot] = epoch
+			titles[epoch] = title
+		}
+	}
+	rs.Close()
+	data["Titles"] = titles
+	data["Options"] = p.options()
+	now := time.Now().In(tehran)
+	data["Head"] = map[string]string{"students": "دانش‌آموزان", "teachers": "دبیران", "classes": "کلاس‌ها", "subjects": "درس‌ها", "books": "فهرست‌های کتاب"}[view]
 	if s != nil {
 		data["Year"] = s.Year
 		for _, v := range s.Slots {
 			if v.S("academic_year") != s.Year || !admin && !u.allows(v) {
 				continue
 			}
-			items = append(items, response{"ID": v.S("id"), "Day": v.S("day_of_week"), "Period": v.S("period_num"), "Class": v.S("class_name"), "Subject": v.S("subject_name")})
+			label, _, available := s.window(v, now)
+			group := 2
+			if sameDay(v.S("day_of_week"), now) {
+				group = 1
+			}
+			if active[s.Version+":"+v.S("id")] != "" {
+				group = 0
+			}
+			items = append(items, response{"Group": group, "Label": label, "Available": available, "ID": v.S("id"), "Day": v.S("day_of_week"), "Period": v.S("period_num"), "Class": v.S("class_name"), "Subject": v.S("subject_name")})
 		}
 		data["Slots"] = items
+		var groups []response
+		for i, title := range []string{"در حال برگزاری", "برنامهٔ امروز", "سایر زنگ‌های هفته"} {
+			var list []response
+			for _, item := range items {
+				if item["Group"] == i {
+					list = append(list, item)
+				}
+			}
+			if len(list) > 0 {
+				groups = append(groups, response{"Name": title, "List": list, "Live": i == 0})
+			}
+		}
+		data["Groups"] = groups
 		if admin {
 			var people []string
 			switch view {
@@ -340,8 +422,10 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 					people = append(people, v.S("name")+" · "+v.S("grade_level"))
 				}
 			case "books":
-				for bucket := range s.Books {
-					people = append(people, bucket)
+				for _, v := range p.books {
+					if v.Year == s.Year {
+						people = append(people, v.Label+" · "+v.Name+" · "+v.Code)
+					}
 				}
 			}
 			data["People"] = people
@@ -352,7 +436,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if view == "reports" && (admin || u.Role == "teacher") {
 		var reports []response
-		rows, err := p.db.Query(`SELECT epoch,title,teacher,started,deadline,recording,slot FROM lessons WHERE closed=1 OR deadline<=unixepoch() ORDER BY started DESC LIMIT 100`)
+		rows, err := p.db.Query(`SELECT epoch,title,teacher,started,deadline,recording,slot,coalesce(meta,'{}'),coalesce(sent,0) FROM lessons LEFT JOIN roll USING(epoch) WHERE closed=1 OR deadline<=unixepoch() ORDER BY started DESC LIMIT 100`)
 		if err != nil {
 			w.WriteHeader(503)
 			return
@@ -362,18 +446,23 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			var epoch, title, teacher, slot string
 			var start, end int64
 			var rec bool
-			if rows.Scan(&epoch, &title, &teacher, &start, &end, &rec, &slot) != nil {
+			var meta string
+			var sent int64
+			if rows.Scan(&epoch, &title, &teacher, &start, &end, &rec, &slot, &meta, &sent) != nil {
 				continue
 			}
 			if !admin && (teacher != u.ID || !strings.HasPrefix(slot, s.Version+":")) {
 				continue
 			}
-			times, err := p.g.NativeAttendance(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, end)
-			minutes := map[string]int64{}
-			for id, n := range times {
-				minutes[id] = n / 60
+			var roll rollCall
+			json.Unmarshal([]byte(meta), &roll)
+			final, err := p.g.CompletedBell(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, end)
+			var people []response
+			for id, name := range roll.Roster {
+				n := final.Seconds[id]
+				people = append(people, response{"Name": name, "Min": n / 60, "Present": n >= int64(roll.Minimum*60)})
 			}
-			reports = append(reports, response{"Title": title, "Date": time.Unix(start, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04"), "Minutes": minutes, "Recorded": rec, "Pending": err != nil})
+			reports = append(reports, response{"Title": title, "Date": time.Unix(start, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04"), "People": people, "Min": roll.Minimum, "Sent": sent > 0, "Epoch": epoch, "Ready": roll.ready() && final.Active > 0 && !final.Recovered, "Recorded": rec, "Pending": err != nil})
 		}
 		data["Reports"] = reports
 	}

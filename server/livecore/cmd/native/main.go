@@ -30,13 +30,18 @@ import (
 var web embed.FS
 var pages = template.Must(template.ParseFS(web, "web/*.html"))
 
-const schema = `CREATE TABLE IF NOT EXISTS attempts(name BLOB PRIMARY KEY,minute INTEGER,n INTEGER); CREATE TABLE IF NOT EXISTS school_sessions(token BLOB PRIMARY KEY,role TEXT,person TEXT,version TEXT,expires INTEGER);
+const schema = `CREATE TABLE IF NOT EXISTS selected(epoch TEXT,book TEXT,PRIMARY KEY(epoch,book));
+CREATE TABLE IF NOT EXISTS roll(epoch TEXT PRIMARY KEY,meta TEXT NOT NULL,sent INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,strict INTEGER,minimum INTEGER);
+INSERT OR IGNORE INTO preferences VALUES(1,0,5);
+CREATE TABLE IF NOT EXISTS attempts(name BLOB PRIMARY KEY,minute INTEGER,n INTEGER); CREATE TABLE IF NOT EXISTS school_sessions(token BLOB PRIMARY KEY,role TEXT,person TEXT,version TEXT,expires INTEGER);
 CREATE TABLE IF NOT EXISTS lessons(epoch TEXT PRIMARY KEY,slot TEXT,title TEXT,teacher TEXT,started INTEGER,deadline INTEGER,closed INTEGER DEFAULT 0,recording INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,login TEXT UNIQUE NOT NULL,hash BLOB NOT NULL,staff INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);`
 
 type portal struct {
+	books        shelf
 	db           *sql.DB
 	g            *livecore.Gateway
 	title        string
@@ -105,7 +110,7 @@ func main() {
 	defer g.Stop()
 	check(os.MkdirAll("movies", 0700))
 	g.Movies = "movies"
-	p := &portal{db: db, g: g, title: *title, jobs: make(chan struct{}, 2)}
+	p := &portal{books: readBooks(), db: db, g: g, title: *title, jobs: make(chan struct{}, 2)}
 	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
 		raw, err := os.ReadFile(dir + "/school.json")
 		check(err)
@@ -128,6 +133,7 @@ func main() {
 }
 func (p *portal) routes() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /pdf", pdfResources)
 	m.Handle("GET /live/ws", p.g)
 	m.Handle("GET /web/", http.FileServerFS(web))
 	m.HandleFunc("POST /login", p.login)
@@ -135,6 +141,8 @@ func (p *portal) routes() http.Handler {
 	m.HandleFunc("GET /lesson", p.lesson)
 	m.HandleFunc("POST /lesson", p.lesson)
 	m.HandleFunc("POST /logout", p.logout)
+	m.HandleFunc("POST /admin/send", p.room)
+	m.HandleFunc("POST /admin/options", p.room)
 	m.HandleFunc("GET /{$}", p.room)
 	m.HandleFunc("POST /ticket", p.room)
 	m.HandleFunc("GET /admin/settings", p.room)
@@ -142,7 +150,7 @@ func (p *portal) routes() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss://"+r.Host+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss://"+r.Host+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		if "https://"+r.Host != p.g.Origin || r.Method == "POST" && r.Header.Get("Origin") != p.g.Origin {
 			w.WriteHeader(403)
 			return
@@ -220,9 +228,17 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/portal", 303)
 		return
 	}
-	if r.URL.Path == "/admin/settings" {
+	if strings.HasPrefix(r.URL.Path, "/admin/") {
 		if access != 2 {
 			w.WriteHeader(403)
+			return
+		}
+		if r.URL.Path == "/admin/send" {
+			p.sendReport(w, r)
+			return
+		}
+		if r.URL.Path == "/admin/options" {
+			p.saveOptions(w, r)
 			return
 		}
 		p.settings(w, r)
