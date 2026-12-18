@@ -129,13 +129,18 @@ func schoolCommand(db *sql.DB, op string) error {
 	var e error
 	var raw string
 	switch op {
-	case "sync":
+	case "sync", "bootstrap":
 		var cfg bridge
 		if json.NewDecoder(io.LimitReader(os.Stdin, 8192)).Decode(&cfg) != nil {
 			return errors.New("expected bridge configuration on stdin")
 		}
 		raw, e = cfg.fetch(context.Background(), &http.Transport{})
 		if e == nil {
+			if op == "bootstrap" {
+				if e = validateSchool(raw); e != nil {
+					return e
+				}
+			}
 			s, e = stage(db, raw)
 		}
 	case "status":
@@ -212,6 +217,9 @@ func (p *portal) refresh(ctx context.Context) error {
 	if p.db.QueryRow(`SELECT count(*) FROM lessons WHERE closed=0 AND deadline>unixepoch()`).Scan(&busy) != nil || busy > 0 {
 		return errActive
 	}
+	if err = validateSchool(raw); err != nil {
+		return err
+	}
 	_, err = stage(p.db, raw)
 	return err
 }
@@ -246,4 +254,18 @@ func (p *portal) syncLoop(ctx context.Context) {
 			p.db.Exec(`UPDATE automation SET status=? WHERE id=1`, msg)
 		}
 	}
+}
+
+// Refuse a cutover or refresh that would leave the school without a manager.
+func validateSchool(raw string) error {
+	s := parseSchool(raw)
+	if s == nil {
+		return errors.New("school: no unambiguous active academic year")
+	}
+	for _, admin := range s.Admins {
+		if s.account("admin", "id", admin.S("id")).super() {
+			return nil
+		}
+	}
+	return errors.New("school: no active super administrator")
 }

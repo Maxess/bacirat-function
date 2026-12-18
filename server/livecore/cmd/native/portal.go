@@ -7,7 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"golang.org/x/crypto/bcrypt"
+	"html"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,24 +23,33 @@ func (r row) S(k string) string {
 	return strings.TrimSpace(fmt.Sprint(r[k]))
 }
 func (r row) Name() string {
-	return strings.TrimSpace(r.S("full_name") + " " + r.S("first_name") + " " + r.S("last_name"))
+	if r.S("name") != "" {
+		return r.S("name")
+	}
+	if r.S("full_name") != "" {
+		return r.S("full_name")
+	}
+	return strings.TrimSpace(r.S("first_name") + " " + r.S("last_name"))
 }
 
 type school struct {
-	Bells                                           json.RawMessage
-	Years                                           []row `json:"academic_years"`
-	Settings, Classes, Students, Teachers, Subjects []row
-	Slots                                           []row `json:"class_schedules"`
-	Books                                           map[string]json.RawMessage
-	Year, Version                                   string `json:"-"`
+	Bells                                                   json.RawMessage
+	Years                                                   []row `json:"academic_years"`
+	Settings, Classes, Students, Teachers, Subjects, Admins []row
+	Slots                                                   []row `json:"class_schedules"`
+	Books                                                   map[string]json.RawMessage
+	Year, Version                                           string `json:"-"`
 }
 
 func (p *portal) loadSchool() *school {
 	var raw string
-	var s school
 	if p.db.QueryRow(`SELECT payload FROM school_stage WHERE singleton=1`).Scan(&raw) != nil {
 		return nil
 	}
+	return parseSchool(raw)
+}
+func parseSchool(raw string) *school {
+	var s school
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
 	if dec.Decode(&s) != nil {
@@ -63,20 +72,27 @@ func (p *portal) loadSchool() *school {
 	}
 	stable, _ := json.Marshal(s)
 	s.Version = fmt.Sprintf("%x", sha256.Sum256(stable))
+	years := map[string][]string{}
+	var fallback string
+	defaults := 0
 	for _, y := range s.Years {
+		year := y.S("year_name")
+		years[year] = append(years[year], y.S("status"))
 		if y.S("is_default") == "1" {
-			s.Year = y.S("year_name")
+			fallback = year
+			defaults++
 		}
 	}
 	for _, v := range s.Settings {
-		if v.S("key_name") == "current_academic_year" && v.S("key_value") != "" {
+		if v.S("key_name") == "current_academic_year" {
 			s.Year = normalizeYear(v.S("key_value"))
 		}
 	}
-	for _, y := range s.Years {
-		if s.Year != "" && s.Year == y.S("year_name") && y.S("status") == "1" {
-			return &s
-		}
+	if len(years[s.Year]) == 0 {
+		s.Year = fallback
+	}
+	if defaults <= 1 && s.Year != "" && len(years[s.Year]) == 1 && years[s.Year][0] == "1" {
+		return &s
 	}
 	return nil
 }
@@ -94,12 +110,21 @@ func (s *school) account(role, field, value string) *person {
 	list := s.Students
 	if role == "teacher" {
 		list = s.Teachers
+	} else if role == "admin" {
+		list = s.Admins
 	} else if role != "student" {
 		return nil
 	}
 	for _, u := range list {
-		if u.S(field) != value {
+		login := u.S(field)
+		if field == "login_name" && role != "admin" {
+			login = digits(login)
+		}
+		if login != value {
 			continue
+		}
+		if role == "admin" && (u.S("status") != "1" || !canManageClasses(u)) {
+			return nil
 		}
 		if role == "teacher" && u.S("status") != "1" || role == "student" && (u.S("status") != "active" || u.S("academic_year") != s.Year) {
 			return nil
@@ -115,6 +140,9 @@ func (s *school) account(role, field, value string) *person {
 func (u *person) allows(v row) bool {
 	if v.S("academic_year") != u.School.Year || v.S("class_name") == "" || v.S("id") == "" {
 		return false
+	}
+	if u.Role == "admin" {
+		return canManageClasses(u.User)
 	}
 	if u.Role == "teacher" {
 		return v.S("teacher_id") == u.ID
@@ -133,14 +161,27 @@ func digits(s string) string {
 	}, s)
 }
 func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string) {
-	u := p.loadSchool().account(role, "login_name", strings.TrimSpace(digits(r.PostForm.Get("user"))))
+	s := p.loadSchool()
+	if s == nil {
+		p.loginPage(w, r, 503, "اطلاعات مدرسه یا سال تحصیلی فعال در دسترس نیست. با مدیر مدرسه تماس بگیرید.")
+		return
+	}
+	login := strings.TrimSpace(r.PostForm.Get("user"))
+	if role != "admin" {
+		login = digits(login)
+	}
+	u := s.account(role, "login_name", login)
+	if u == nil && role == "admin" {
+		escaped := strings.ReplaceAll(html.EscapeString(login), "&#34;", "&quot;")
+		u = s.account(role, "login_name", escaped)
+	}
 	pass := r.PostForm.Get("password")
 	ok := false
 	if u != nil {
 		if role == "student" {
 			pass = digits(pass)
 		}
-		ok = bcrypt.CompareHashAndPassword([]byte(u.User.S("login_hash")), []byte(pass)) == nil
+		ok = verifyPassword(u.User.S("login_hash"), pass)
 		if !ok && role == "student" && len(p.schoolBridge.Key) == 64 {
 			n := strings.TrimLeft(strings.Map(func(c rune) rune {
 				if c >= '0' && c <= '9' {
@@ -158,7 +199,7 @@ func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string
 		}
 	}
 	if !ok {
-		http.Error(w, "حساب فعال یافت نشد یا رمز نادرست است", 401)
+		p.loginPage(w, r, 401, "ورود انجام نشد. نقش، نام کاربری یا کد ملی و رمز را بررسی کنید. حساب باید فعال و دارای دسترسی باشد.")
 		return
 	}
 	p.logoutTokens(r)
@@ -166,7 +207,7 @@ func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string
 	h := sha256.Sum256([]byte(t))
 	_, e := p.db.Exec(`INSERT INTO school_sessions VALUES(?,?,?,?,unixepoch()+28800)`, h[:], role, u.ID, u.School.Version)
 	if e != nil {
-		w.WriteHeader(503)
+		p.loginPage(w, r, 503, "ایجاد نشست انجام نشد. دوباره تلاش کنید.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Value: t, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteStrictMode})
@@ -219,9 +260,13 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	a := actor{ID: u.Role + "-" + u.ID, Staff: u.Role == "teacher", Title: slot.S("class_name") + " · " + slot.S("subject_name"), Slot: id}
+	a := actor{ID: u.Role + "-" + u.ID, Staff: u.Role == "teacher" || u.Role == "admin", Title: slot.S("class_name") + " · " + slot.S("subject_name"), Slot: id}
 	if r.Method == "GET" {
-		pages.ExecuteTemplate(w, u.Role+".html", a)
+		tmpl := "student.html"
+		if a.Staff {
+			tmpl = "teacher.html"
+		}
+		pages.ExecuteTemplate(w, tmpl, a)
 		return
 	}
 	var b lessonInput
@@ -243,7 +288,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.schoolSession(c.Value) == nil {
+	if current := p.schoolSession(c.Value); current == nil || current.School.Version != u.School.Version {
 		w.WriteHeader(401)
 		return
 	}
@@ -279,7 +324,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer tx.Rollback()
-		_, e = tx.Exec(`INSERT INTO lessons(epoch,slot,title,teacher,started,deadline) VALUES(?,?,?,?,unixepoch(),?)`, q.Epoch, key, a.Title, u.ID, q.Deadline)
+		_, e = tx.Exec(`INSERT INTO lessons(epoch,slot,title,teacher,started,deadline) VALUES(?,?,?,?,unixepoch(),?)`, q.Epoch, key, a.Title, slot.S("teacher_id"), q.Deadline)
 		if e == nil {
 			_, e = tx.Exec(`INSERT INTO roll(epoch,meta) VALUES(?,?)`, q.Epoch, string(payload))
 		}
@@ -339,20 +384,21 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	var access int
 	admin := p.db.QueryRow(`SELECT staff FROM users JOIN sessions ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&access) == nil && access == 2
 	u := p.schoolSession(c.Value)
+	admin = admin || u.super()
 	if !admin && u == nil {
 		http.Redirect(w, r, "/", 303)
 		return
 	}
 	var s *school
 	name := "مدیر مدرسه"
-	if admin {
+	if u == nil {
 		s = p.loadSchool()
 	} else {
 		s = u.School
 		name = u.User.Name()
 	}
 	view := r.URL.Query().Get("view")
-	data := response{"Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
+	data := response{"CanJoin": u != nil, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
 	var items []response
 	active := map[string]string{}
 	titles := map[string]string{}

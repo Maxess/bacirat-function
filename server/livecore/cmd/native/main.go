@@ -186,28 +186,32 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 	case p.jobs <- struct{}{}:
 		defer func() { <-p.jobs }()
 	default:
-		w.WriteHeader(429)
+		p.loginPage(w, r, 429, "تعداد درخواست‌ها زیاد است. یک دقیقه دیگر امتحان کنید.")
 		return
 	}
 	var uid int
 	var h []byte
 	if r.ParseForm() != nil {
-		w.WriteHeader(400)
+		p.loginPage(w, r, 400, "اطلاعات فرم کامل نیست.")
 		return
 	}
 	loginKey := sha256.Sum256([]byte(digits(strings.TrimSpace(r.PostForm.Get("user")))))
 	var count int
 	if p.db.QueryRow(`INSERT INTO attempts VALUES(?,unixepoch()/60,1) ON CONFLICT(name) DO UPDATE SET n=CASE WHEN minute=excluded.minute THEN n+1 ELSE 1 END,minute=excluded.minute RETURNING n`, loginKey[:]).Scan(&count) != nil || count > 15 {
-		w.WriteHeader(429)
+		p.loginPage(w, r, 429, "تعداد درخواست‌ها زیاد است. یک دقیقه دیگر امتحان کنید.")
 		return
 	}
 	if role := r.PostForm.Get("role"); role != "" {
 		p.schoolLogin(w, r, role)
 		return
 	}
+	if p.loadSchool() != nil {
+		p.loginPage(w, r, 400, "نقش مدرسه را انتخاب کنید.")
+		return
+	}
 	err := p.db.QueryRow(`SELECT id,hash FROM users WHERE login=?`, r.PostForm.Get("user")).Scan(&uid, &h)
 	if err != nil || bcrypt.CompareHashAndPassword(h, []byte(r.PostForm.Get("password"))) != nil {
-		http.Error(w, "نام کاربری یا رمز اشتباه است", 401)
+		p.loginPage(w, r, 401, "نام کاربری یا رمز درست نیست.")
 		return
 	}
 	p.logoutTokens(r)
@@ -218,7 +222,7 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 		_, err = p.db.Exec(`INSERT INTO sessions VALUES(?,?,unixepoch()+28800)`, hash[:], uid)
 	}
 	if err != nil {
-		w.WriteHeader(503)
+		p.loginPage(w, r, 503, "ایجاد نشست انجام نشد.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Value: t, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteStrictMode})
@@ -234,13 +238,23 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		h := sha256.Sum256([]byte(c.Value))
 		e = p.db.QueryRow(`SELECT id,login,staff FROM users JOIN sessions ON uid=id WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&uid, &name, &access)
 	}
+	if e != nil && c != nil && strings.HasPrefix(r.URL.Path, "/admin/") {
+		u := p.schoolSession(c.Value)
+		if u.super() {
+			access = 2
+			e = nil
+		} else if u != nil {
+			w.WriteHeader(403)
+			return
+		}
+	}
 	if e != nil && c != nil && r.Method == "GET" && r.URL.Path == "/" && p.schoolSession(c.Value) != nil {
 		http.Redirect(w, r, "/portal", 303)
 		return
 	}
 	if e != nil {
 		if r.Method == "GET" {
-			pages.ExecuteTemplate(w, "login.html", nil)
+			p.loginPage(w, r, 200, "")
 		} else {
 			w.WriteHeader(401)
 		}

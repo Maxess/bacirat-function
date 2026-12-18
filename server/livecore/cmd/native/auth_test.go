@@ -1,0 +1,89 @@
+package main
+
+import (
+	"baci/livecore"
+	"database/sql"
+	"encoding/base64"
+	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/bcrypt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func TestSchoolRoles(t *testing.T) {
+	db, e := sql.Open("sqlite3", ":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, e = db.Exec(schema); e != nil {
+		t.Fatal(e)
+	}
+	hash, _ := bcrypt.GenerateFromPassword([]byte("SchoolPass"), 4)
+	php := "$2y$" + string(hash[4:])
+	key := strings.Repeat("a", 64)
+	snap := strings.ReplaceAll(`{"academic_years":[{"year_name":"۱۴۰۵-۱۴۰۶","status":"1","is_default":"1"}],"settings":[{"key_name":"current_academic_year","key_value":"stale"}],"admins":[{"id":1,"name":"Principal","role":"super_admin","login_name":"director","status":1,"login_hash":"HASH"},{"id":2,"role":"admin","permissions":"[\"manage_classes\"]","login_name":"manager","status":1,"login_hash":"HASH"},{"id":3,"role":"admin","login_name":"blocked","status":1,"login_hash":"HASH"}],"teachers":[{"id":"7","login_name":"123","login_hash":"HASH","status":"1"}],"students":[{"id":4,"login_name":"321","login_hash":"disabled","academic_year":"1405/1406","status":"active","class_name":"A","serial_proofs":["`+sign(key, "portal-serial-v1:4:12345")+`"]}],"subjects":[],"classes":[{}],"class_schedules":[{"id":"28","teacher_id":7,"academic_year":"1405/1406","class_name":"A","subject_name":"Math"}],"books":{},"bells":[]}`, "HASH", php)
+	if e = validateSchool(snap); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = stage(db, snap); e != nil {
+		t.Fatal(e)
+	}
+	g := livecore.NewGateway("https://school.test", "")
+	defer g.Stop()
+	p := portal{db: db, g: g, schoolBridge: bridge{Key: key}, jobs: make(chan struct{}, 2)}
+	handler := p.routes()
+	var cookie *http.Cookie
+	call := func(method, path, body string, code int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, g.Origin+path, strings.NewReader(body))
+		r.Header.Set("Origin", g.Origin)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("%s got %d expected %d", path, w.Code, code)
+		}
+		if path == "/login" && code == 303 {
+			cookie = w.Result().Cookies()[0]
+		}
+		return w.Body.String()
+	}
+	for _, tc := range []struct {
+		role, user, pass  string
+		code, admin, open int
+	}{{"admin", "director", "badpass", 401, 0, 0}, {"admin", "blocked", "SchoolPass", 401, 0, 0}, {"admin", "director", "SchoolPass", 303, 200, 200}, {"admin", "manager", "SchoolPass", 303, 403, 200}, {"teacher", "۱۲۳", "SchoolPass", 303, 403, 200}, {"student", "۳۲۱", "۰۱۲۳۴۵", 303, 403, 403}} {
+		cookie = nil
+		body := call("POST", "/login", url.Values{"role": {tc.role}, "user": {tc.user}, "password": {tc.pass}}.Encode(), tc.code)
+		if tc.code == 401 {
+			if !strings.Contains(body, `role="alert"`) || !strings.Contains(body, `value="admin" checked`) || strings.Contains(body, tc.pass) {
+				t.Fatal("inline login error")
+			}
+			continue
+		}
+		call("GET", "/admin/settings", "", tc.admin)
+		if !strings.Contains(call("GET", "/portal", "", 200), "slot=28") {
+			t.Fatal("missing lesson")
+		}
+		room := call("GET", "/lesson?slot=28", "", 200)
+		if tc.open == 200 && !strings.Contains(room, `value="28" selected`) {
+			t.Fatal("no scheduled start")
+		}
+		call("POST", "/lesson?slot=28", `{"action":"pion-open"}`, tc.open)
+	}
+}
+func TestArgonPHP(t *testing.T) {
+	salt := []byte("1234567890123456")
+	encode := base64.RawStdEncoding.EncodeToString
+	h := "$argon2id$v=19$m=1024,t=2,p=1$" + encode(salt) + "$" + encode(argon2.IDKey([]byte("secret"), salt, 2, 1024, 1, 32))
+	if !verifyPassword(h, "secret") || verifyPassword(h, "wrong") {
+		t.Fatal("argon verification")
+	}
+}

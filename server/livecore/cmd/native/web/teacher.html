@@ -83,9 +83,9 @@
     </dialog>
                 <div class="staff-actions actions" id="staff-start">
         <label for="slot" class="sr-only">انتخاب زنگ</label>
-        <select id="slot"><option value="">انتخاب زنگ امروز</option>
-            <option value="11">{{.Title}}</option>        </select>
-        <button type="button" id="open" disabled>شروع زنگ</button>
+        <select id="slot" {{if .Slot}}hidden{{end}}><option value="">انتخاب زنگ امروز</option>
+            <option value="{{if .Slot}}{{.Slot}}{{else}}11{{end}}" {{if .Slot}}selected{{end}}>{{.Title}}</option>        </select>
+        <button type="button" id="open" {{if not .Slot}}disabled{{end}}>شروع زنگ</button>
     </div>
         <p id="notice" role="status" class="room-toast" hidden></p>
     <section class="waiting" id="waiting" data-wait="yes" aria-label="وضعیت ورود به کلاس">
