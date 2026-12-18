@@ -31,7 +31,10 @@ source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]] || fail 'Ubuntu 24.04 amd64 required'
 if [[ -e $d/active ]]; then
   systemctl list-timers --all baci45-return.timer --no-pager
-  fail 'Active trial: wait for automatic return or use bash /run/baci45-window/restore.sh restore after closing classes.'
+  read -rp 'Active trial. End classes and finish downloads first. Type RESTORE42 to stop the current trial and restore Class42: ' old </dev/tty
+  [[ $old == RESTORE42 ]] || fail 'Kept current trial'
+  restore
+  for i in {1..30};do [[ -S /run/baci-live/control.sock ]] && break; sleep .3;done
 fi
 [[ -f $route && ! -L $route ]] || fail 'Expected regular /etc/baci/portal.caddy'
 [[ -S /run/baci-live/control.sock ]] || fail 'Class42 socket missing: check systemctl status baci-live.service'
@@ -50,10 +53,15 @@ foreach(cl_rec_pending($s) as $j) if(($j["flight"]["until"]??0)>time())exit(1);'
 [[ -z $(ss -Htn state established sport = :7896) ]] || fail 'Live connections'
 }
 idle
+command -v ffmpeg >/dev/null || fail 'FFmpeg required for MP4. Class42 unchanged.'
+ffmpeg -hide_banner -encoders 2>/dev/null | grep -w libx264 >/dev/null || fail 'FFmpeg libx264 encoder missing'
 install -d -m700 "$d"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/c19202d2b89a15aff8315388ec1795c721bc0872/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
-echo "2d02b6cbe01bcdd03ded209dbe79f7952a26db163cd0304ddbffb8ac0fca4edd  $d/server.gz" |sha256sum -c -
-echo "https://$host/ will replace the entire portal for 30 minutes. School teacher and student logins enabled after manual sync. Manual bells. No historical migration. Close admissions and snapshot first."
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/9a6d72e9e51f303a861757bef4a58cc38ccefa2f/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
+echo "a618bf7f7136dd5c05296e20da065772462a83c068668d8043ff7b2739cedfd2  $d/server.gz" |sha256sum -c -
+read -rp 'Maintenance duration in minutes (30 or 120; default 30): ' minutes </dev/tty
+minutes=${minutes:-30}
+[[ $minutes == 30 || $minutes == 120 ]] || fail 'Choose 30 or 120'
+echo "https://$host/ will replace the entire portal for $minutes minutes. School teacher and student logins enabled after manual sync. Manual bells. Read-only historical attendance copy. Close admissions and snapshot first."
 read -rp 'Type TRIAL45 to proceed: ' confirm </dev/tty
 [[ $confirm == TRIAL45 ]] || fail 'Cancelled'
 # /run is commonly mounted noexec. Stage beside the existing Class42 engine.
@@ -63,7 +71,7 @@ stage=$(mktemp "$bin/.baci.XXXXXXXX")
 trap 'rm -f "$stage"' EXIT
 gzip -dc "$d/server.gz" >"$stage"
 chmod 755 "$stage"
-if ! runuser -u nobody -- "$stage" -help >/dev/null; then
+if ! runuser -u nobody -- "$stage" -help >/dev/null 2>&1; then
   findmnt -T "$stage" -no TARGET,OPTIONS >&2
   fail 'Cannot execute native binary; Class42 not switched'
 fi
@@ -109,6 +117,15 @@ for name in names:
 print('Local textbook PDFs:',len(names)-1)
 PY
 fi
+runuser -u www-data -- php -r '
+ require "/opt/baci-portal/server/portal/bootstrap.php";
+ $count=0;
+ foreach($s->scan("lesson") as $key=>$v){
+  if(($v["phase"]??null)!=="finished"||empty($v["started"]))continue;
+  $item=["id"=>(string)$key,"subject"=>(string)($v["subject"]??""),"class_name"=>(string)($v["class_name"]??""),"started"=>(int)$v["started"],"attendance_min_minutes"=>(int)($v["attendance_min_minutes"]??5),"roster"=>(object)($v["roster"]??[]),"seconds"=>(object)array_map("intval",$v["seconds"]??[])];
+  echo json_encode($item,JSON_THROW_ON_ERROR),PHP_EOL;$count++;
+ }
+ echo json_encode(["id"=>"#end","started"=>$count]),PHP_EOL;' | "$bin/baci" -import-history
 for name in admin teacher student;do
  args=(-add "$name"); if [[ $name == admin ]];then args+=(-admin);fi; if [[ $name == teacher ]];then args+=(-teacher);fi
  pass=$("$bin/baci" "${args[@]}");printf '%s password: %s\n' "$name" "$pass" >/dev/tty
@@ -117,7 +134,7 @@ if ! id baci45trial &>/dev/null;then useradd -r -U -M -s /usr/sbin/nologin baci4
 [[ $(id -u baci45trial) != 0 ]] || exit 1
 chown -R baci45trial:baci45trial "$work"
 idle
-systemd-run --collect --unit=baci45-return --on-active=30m --timer-property=AccuracySec=1s /bin/bash "$d/restore.sh" restore
+systemd-run --collect --unit=baci45-return --on-active="${minutes}m" --timer-property=AccuracySec=1s /bin/bash "$d/restore.sh" restore
 touch "$d/active"
 trap 'restore' EXIT
 trap 'exit 1' HUP INT TERM
