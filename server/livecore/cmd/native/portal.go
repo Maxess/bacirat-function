@@ -263,8 +263,8 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	a := actor{ID: u.Role + "-" + u.ID, Staff: u.Role == "teacher" || u.Role == "admin", Title: slot.S("class_name") + " · " + slot.S("subject_name"), Slot: id}
 	opt := p.options()
+	a := actor{ID: u.Role + "-" + u.ID, Staff: u.Role == "teacher" || u.Role == "admin", CameraAllowed: opt.CameraShare, Title: slot.S("class_name") + " · " + slot.S("subject_name"), Slot: id}
 	friday := time.Now().In(tehran).Weekday() == time.Friday && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
 	if r.Method == "POST" && r.URL.Query().Get("slot") != "" {
 		if friday && ((u.Role == "student" && !opt.FridayStudents) || (u.Role != "student" && !opt.FridayClasses)) {
@@ -319,16 +319,24 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 	var q livecore.Request
 	var rec bool
 	key := u.School.Version + ":" + id
+	now := time.Now().In(tehran)
 	e = p.db.QueryRow(`SELECT epoch,deadline,recording FROM lessons WHERE slot=? AND closed=0 AND deadline>unixepoch()`, key).Scan(&q.Epoch, &q.Deadline, &rec)
 	if e == sql.ErrNoRows {
+		if b.Action == "pion-open" && !opt.RepeatBells {
+			midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, tehran).Unix()
+			var prior int
+			if p.db.QueryRow(`SELECT count(*) FROM lessons WHERE slot=? AND started>=?`, key, midnight).Scan(&prior) != nil || prior > 0 {
+				http.Error(w, "برگزاری مجدد این زنگ در تنظیمات مدیر غیرفعال است.", 409)
+				return
+			}
+		}
 		if b.Action != "pion-open" {
 			out.Encode(response{"ok": true, "waiting": true})
 			return
 		}
 		q.Epoch = token(12)
-		now := time.Now().In(tehran)
 		q.Deadline = now.Add(90 * time.Minute).Unix()
-		opt := p.options()
+		opt = p.options()
 		if opt.Strict {
 			_, end, valid := u.School.window(slot, now)
 			if !valid && !(opt.ManualBells && sameDay(slot.S("day_of_week"), now)) && !(opt.WeeklyBells && u.Role != "student") {

@@ -64,10 +64,11 @@ type portal struct {
 	syncing      sync.Mutex
 }
 type actor struct {
-	Guest     bool
-	ID, Title string
-	Slot      string
-	Staff     bool
+	Guest         bool
+	CameraAllowed bool
+	ID, Title     string
+	Slot          string
+	Staff         bool
 }
 
 func token(n int) string { b := make([]byte, n); rand.Read(b); return hex.EncodeToString(b) }

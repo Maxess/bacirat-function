@@ -2228,6 +2228,7 @@ if(staff){
     el('access-features').prepend('دسترسی دانش‌آموزان حاضر و تازه‌وارد');
     for(const [key,bit] of [['mic',1],['camera',2],['board',8]]){
         el(`all-${key}-cut`).remove();
+        if(key==='camera'&&root.dataset.cameraAllowed!=='yes'){el('access-camera').hidden=true;continue;}
         const toggle=el(`all-${key}-give`);
         toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked','false');
         toggle.setAttribute('aria-label','اجازه به همه: '+el('access-'+key).querySelector('.access-name').textContent.trim());
