@@ -12,6 +12,7 @@ route=/etc/baci/portal.caddy
 edge=/etc/school-classroom/Caddyfile
 https=school-classroom-https.service
 restore(){
+  rm -f "$d/school.json"
   systemctl stop baci45-window.service || true
   if [[ $route -ef $d/route ]]; then
     umount "$route" || fail 'Cannot restore route'
@@ -45,8 +46,8 @@ foreach(cl_rec_pending($s) as $j) if(($j["flight"]["until"]??0)>time())exit(1);'
 }
 idle
 install -d -m700 "$d"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/class45-window.1/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
-echo "22131dec029e33fda707b0681b4d1c3a826ae69e43ffaec1d02134957f0c8916  $d/server.gz" |sha256sum -c -
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/6841313b860a761307f9b46003c57d89b3b1646c/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
+echo "644794847d0112ce84ef101969f3edd29afa54defb1ad0357c09ed708f9114c3  $d/server.gz" |sha256sum -c -
 echo "https://$host/ will replace the entire portal for 30 minutes. All existing logins unavailable. No data import. Close admissions and snapshot first."
 read -rp 'Type TRIAL45 to proceed: ' confirm </dev/tty
 [[ $confirm == TRIAL45 ]] || fail 'Cancelled'
@@ -75,8 +76,8 @@ chmod 644 "$d/route"
 cp "$0" "$d/restore.sh"
 echo "Separate trial data retained at $work"
 cd "$work"
-for name in teacher student;do
- args=(-add "$name"); if [[ $name == teacher ]];then args+=(-teacher);fi
+for name in admin teacher student;do
+ args=(-add "$name"); if [[ $name == admin ]];then args+=(-admin);fi; if [[ $name == teacher ]];then args+=(-teacher);fi
  pass=$("$bin/baci" "${args[@]}");printf '%s password: %s\n' "$name" "$pass" >/dev/tty
 done
 if ! id baci45trial &>/dev/null;then useradd -r -U -M -s /usr/sbin/nologin baci45trial;fi
@@ -92,7 +93,8 @@ idle
 systemctl stop baci-live.service
 mount --bind "$d/route" "$route"
 [[ $route -ef $d/route ]]
-systemd-run --collect --unit=baci45-window --uid=baci45trial --working-directory="$work" -p NoNewPrivileges=yes -p ProtectSystem=strict -p "ReadWritePaths=$work" -p ProtectHome=yes "$bin/baci" -local-proxy -origin "https://$host"
+runuser -u www-data -- php -r '$c=require "/etc/baci/portal.php";echo json_encode(["url"=>$c["url"],"key"=>$c["key"]],JSON_THROW_ON_ERROR);' >"$d/school.json"
+systemd-run --collect -p "LoadCredential=school.json:$d/school.json" --unit=baci45-window --uid=baci45trial --working-directory="$work" -p NoNewPrivileges=yes -p ProtectSystem=strict -p "ReadWritePaths=$work" -p ProtectHome=yes "$bin/baci" -local-proxy -origin "https://$host"
 systemctl start "$https"
 curl --noproxy '*' --retry-all-errors --retry 4 --max-time 6 --resolve "$host:443:127.0.0.1" -fsS "https://$host/" |grep -F '/web/portal.css'
 trap - EXIT HUP INT TERM
