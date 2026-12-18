@@ -56,12 +56,12 @@ idle
 command -v ffmpeg >/dev/null || fail 'FFmpeg required for MP4. Class42 unchanged.'
 ffmpeg -hide_banner -encoders 2>/dev/null | grep -w libx264 >/dev/null || fail 'FFmpeg libx264 encoder missing'
 install -d -m700 "$d"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/9a6d72e9e51f303a861757bef4a58cc38ccefa2f/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
-echo "a618bf7f7136dd5c05296e20da065772462a83c068668d8043ff7b2739cedfd2  $d/server.gz" |sha256sum -c -
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/12e4344536c2d04f2922725249b59f20c4f286d6/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
+echo "186dd05c9bf676b42527a84f8e073035c6ff3303080a877d48b8224df6d9c52f  $d/server.gz" |sha256sum -c -
 read -rp 'Maintenance duration in minutes (30 or 120; default 30): ' minutes </dev/tty
 minutes=${minutes:-30}
 [[ $minutes == 30 || $minutes == 120 ]] || fail 'Choose 30 or 120'
-echo "https://$host/ will replace the entire portal for $minutes minutes. School teacher and student logins enabled after manual sync. Manual bells. Read-only historical attendance copy. Close admissions and snapshot first."
+echo "https://$host/ will replace the entire portal for $minutes minutes. School roles only. Signed school sync before cutover. Manual bells. Read-only historical attendance copy. Close admissions and snapshot first."
 read -rp 'Type TRIAL45 to proceed: ' confirm </dev/tty
 [[ $confirm == TRIAL45 ]] || fail 'Cancelled'
 # /run is commonly mounted noexec. Stage beside the existing Class42 engine.
@@ -126,10 +126,8 @@ runuser -u www-data -- php -r '
   echo json_encode($item,JSON_THROW_ON_ERROR),PHP_EOL;$count++;
  }
  echo json_encode(["id"=>"#end","started"=>$count]),PHP_EOL;' | "$bin/baci" -import-history
-for name in admin teacher student;do
- args=(-add "$name"); if [[ $name == admin ]];then args+=(-admin);fi; if [[ $name == teacher ]];then args+=(-teacher);fi
- pass=$("$bin/baci" "${args[@]}");printf '%s password: %s\n' "$name" "$pass" >/dev/tty
-done
+echo 'Verifying signed school snapshot before switching Class42...'
+runuser -u www-data -- php -r '$c=require "/etc/baci/portal.php";echo json_encode(["url"=>$c["url"],"key"=>$c["key"]],JSON_THROW_ON_ERROR);' | "$bin/baci" -school bootstrap
 if ! id baci45trial &>/dev/null;then useradd -r -U -M -s /usr/sbin/nologin baci45trial;fi
 [[ $(id -u baci45trial) != 0 ]] || exit 1
 chown -R baci45trial:baci45trial "$work"
