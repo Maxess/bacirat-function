@@ -55,6 +55,7 @@ func main() {
 	syscall.Umask(0077)
 	origin := flag.String("origin", "", "HTTPS origin")
 	listen := flag.String("listen", ":8443", "TLS address")
+	proxy := flag.Bool("local-proxy", false, "HTTP only behind local HTTPS proxy on 127.0.0.1:7896")
 	ip := flag.String("ip", "", "public IPv4 for NAT")
 	title := flag.String("title", "کلاس ۴۵", "room name")
 	add := flag.String("add", "", "create user and print generated password")
@@ -88,6 +89,13 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go func() { <-ctx.Done(); srv.Close() }()
+	if *proxy {
+		srv.Addr = "127.0.0.1:7896"
+		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+		return
+	}
 	if e := srv.ListenAndServeTLS("cert.pem", "key.pem"); e != http.ErrServerClosed {
 		log.Fatal(e)
 	}
