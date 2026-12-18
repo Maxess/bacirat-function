@@ -4,7 +4,7 @@ if (!empty($admin) && isset($_GET["monitor"])) {require __DIR__."/monitor.php";e
 $title=cl_school_name($db) ?: 'کلاس مجازی';
 ?>
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=539">
+<title><?=cl_html($title)?></title><link rel="stylesheet" href="/portal.css?v=540">
 <main class="<?=$actor?'panel':'login'?>">
 <header><strong><b>ب</b> <?=cl_html($title)?></strong>
 <?php if ($actor): ?><form method="post"><?=$token?><button name="logout">خروج</button></form><?php endif ?></header>
@@ -68,6 +68,10 @@ if ($actor['role']==='teacher' && !cl_assigned($actor,$slot['teacher'])) continu
 <h2 id="manage">مدیریت سرور</h2>
 <?php if (!empty($_SESSION['delaySaved'])): unset($_SESSION['delaySaved']); ?><p role="status">تنظیمات ذخیره شد. تأخیر ساخت فیلم: <?=cl_rec_delay($config)?> دقیقه.</p><?php endif ?>
 <details><summary>تنظیمات کلاس</summary><form method="post"><?=$token?>
+<fieldset><legend>کلاس‌های جمعه (به وقت تهران)</legend>
+<label class="remember"><input type="checkbox" name="fridayClasses" <?=!empty($config['friday_classes'])?'checked':''?>> امکان برگزاری کلاس در جمعه از برنامهٔ هفتگی</label>
+<label class="remember"><input type="checkbox" name="fridayStudents" <?=!empty($config['friday_students'])?'checked':''?>> اجازهٔ ورود دانش‌آموزان همان کلاس در جمعه</label>
+<small>اگر فقط گزینهٔ اول روشن باشد، کلاس جمعه برای کادر مجاز مدرسه باز است.</small></fieldset>
 <label class="remember"><input type="checkbox" name="gradeClasses" <?=!empty($config['grade_classes'])?'checked':''?>> امکان ایجاد و برگزاری کلاس پایه‌ای</label>
 <label class="remember"><input type="checkbox" name="generalClass" <?=!empty($config['general_class'])?'checked':''?>> امکان ایجاد و برگزاری کلاس کلی</label>
 <label class="remember"><input type="checkbox" name="webcam" <?=!empty($config['camera_share'])?'checked':''?>> امکان استفاده از وبکم با اجازهٔ دبیر</label>

@@ -180,10 +180,13 @@ func (a *Attendance) Observe(e Event) {
 	}
 }
 
-// Pion rooms require a connected transport, not a chat session. Multiple
-// concurrent paths count once. Replaying the journal uses the same reducer.
+// New scheduled rooms count membership, not microphone or board activity.
+// The event marker preserves media-based accounting for old journal replay.
 func (st *state) observe(e Event) {
-	if strings.HasPrefix(st.r.key.Lesson, "pion:") {
+	if e.Kind == Joined && e.SessionClock {
+		st.sessionClock = true
+	}
+	if !st.sessionClock && strings.HasPrefix(st.r.key.Lesson, "pion:") {
 		switch e.Kind {
 		case Joined:
 			return

@@ -114,6 +114,14 @@ function pionNoticeBatch(array $row,array $bell): ?array
     return $batch['roster'] ? $batch : null;
 }
 
+// Only widen the schedule on Friday; assignment and roster checks still apply.
+function pionDayConfig(array $cfg,int $now,bool $student=false): ?array
+{
+    if (cl_day($now)->format('N')!=='5') return $cfg;
+    if (empty($cfg['friday_classes']) || ($student && empty($cfg['friday_students']))) return null;
+    return ['weekly_bells'=>true,'manual_bells'=>true,'bell_hours'=>[]]+$cfg;
+}
+
 function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,array $body,int $now,callable $control): array
 {
     $id=(string)$class['id'];
@@ -122,6 +130,10 @@ function pionScheduled(ClassroomStore $s,array $cfg,array $class,array $actor,ar
     if (!in_array($action,['pion-open','pion-ticket','pion-close','pion-invite','pion-books','pion-select'],true)
         || !cl_access_class($s->db,$class,$actor) || cl_active($s,$class['id'])) {
         throw new ClassroomError(403,'امکان ورود به این اتاق وجود ندارد.');
+    }
+    if ($action==='pion-open'||$action==='pion-ticket') {
+        $cfg=pionDayConfig($cfg,$now,!$staff);
+        if ($cfg===null) throw new ClassroomError(403,'دسترسی به کلاس در روز جمعه برای شما فعال نیست.');
     }
     $current=$s->get('pion_active',$id);
     if ($current && $current['end']<=$now) {pionQueue($s,$current);$current=null;}

@@ -358,8 +358,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if send(ws, welcome) != nil {
 		return
 	}
-	ws.SetReadDeadline(time.Now().Add(45 * time.Second))
-	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(45 * time.Second)) })
+	ws.SetReadDeadline(time.Now().Add(18 * time.Second))
+	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(18 * time.Second)) })
 	done := make(chan struct{})
 	stop := make(chan struct{})
 	defer close(stop)
@@ -408,15 +408,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(err, ErrClosed) {
 					return
 				}
+				msg := err.Error()
+				if c.Op == "record-view" {
+					msg = "record-view denied"
+				}
 				select {
-				case reject <- err.Error():
+				case reject <- msg:
 				default:
 					return
 				}
 			}
 		}
 	}()
-	ping := time.NewTicker(15 * time.Second)
+	ping := time.NewTicker(6 * time.Second)
 	defer ping.Stop()
 	for {
 		select {

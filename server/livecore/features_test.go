@@ -181,3 +181,57 @@ func TestLiveSupervisedMinutes(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestSessionClockRejoins(t *testing.T) {
+	st := state{r: &Room{key: Key{"pion:bell-2-abc", "abc"}}}
+	start := time.Unix(100, 0)
+	user := "student-2"
+	at := func(ms int, kind Kind, staff bool) {
+		id := user
+		if staff {
+			id = "teacher-1"
+		}
+		st.observe(Event{Kind: kind, Member: Member{User: id, Staff: staff}, At: start.Add(time.Duration(ms) * time.Millisecond), SessionClock: kind == Joined})
+	}
+	at(0, Joined, true)
+	at(100, Joined, false)
+	at(300, MediaUp, false)
+	at(500, MediaDown, false)
+	at(1750, Left, false)
+	if p := st.attendance.presence(user, start.Add(10*time.Second)); p.Online || p.Millis != 1650 {
+		t.Fatal(p)
+	}
+	at(11000, Joined, false)
+	at(17500, Left, false)
+	at(22000, Joined, false)
+	if p := st.attendance.presence(user, start.Add(24*time.Second)); !p.Online || p.Millis != 10150 {
+		t.Fatal(p)
+	}
+	at(24000, Ended, false)
+	if st.attendance.summary(st.r.key, start.Add(24*time.Second)).Seconds[user] != 10 {
+		t.Fatal(st.attendance.Elapsed)
+	}
+}
+
+func TestScheduledJoinPublishesClockWithoutMedia(t *testing.T) {
+	r, err := New(Key{"pion:bell-7-clock", "clock"}, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Stop()
+	teacher, _ := join(t, r, "teacher-1", "staff", true)
+	for _, sid := range []string{"p1", "p2", "p3"} {
+		p, snap := join(t, r, "student-1", sid, false)
+		e := <-teacher.Events()
+		if e.Kind != Joined || e.Presence == nil || !e.Presence.Online || !snap.Supervised || !snap.Presence["student-1"].Online {
+			t.Fatal(e, snap)
+		}
+		if err := p.Leave(); err != nil {
+			t.Fatal(err)
+		}
+		e = <-teacher.Events()
+		if e.Kind != Left || e.Presence == nil || e.Presence.Online {
+			t.Fatal(e)
+		}
+	}
+}

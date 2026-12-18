@@ -99,11 +99,12 @@ function advanceClock(){
 function showMinutes(){
     advanceClock();
     for(const n of el('people').querySelectorAll('[data-minutes]')){
-        const value=Math.floor((attendance.get(n.dataset.minutes)?.Millis||0)/60000).toLocaleString('fa-IR')+' دقیقه';
+        const seconds=Math.floor((attendance.get(n.dataset.minutes)?.Millis||0)/1000);
+        const value=Math.floor(seconds/60).toLocaleString('fa-IR')+' دقیقه و '+(seconds%60).toLocaleString('fa-IR')+' ثانیه';
         if(n.textContent!==value)n.textContent=value;
     }
 }
-const speakerTimer=setInterval(detectSpeech,140),minutesTimer=setInterval(showMinutes,5000);
+const speakerTimer=setInterval(detectSpeech,140),minutesTimer=setInterval(showMinutes,1000);
 function display(m,name,track) {
     if(name==='mic')level(m.User,track);
     const key=JSON.stringify([m.User,name]);
@@ -200,7 +201,8 @@ function roster(){
     }
     el('people-count').textContent=room.people.size.toLocaleString('fa-IR');
     el('people').replaceChildren();
-    for(const m of room.people.values()){
+    const rank=m=>m.Staff?0:m.User===identity?1:2;
+    for(const m of [...room.people.values()].sort((a,b)=>rank(a)-rank(b))){
         const item=document.createElement('li');if(m.Name)names.set(m.User,m.Name);
         item.textContent=displayName(m.User);
         if(m.User.startsWith('student-')){
@@ -245,7 +247,7 @@ function renderView(){
     thickness.disabled=moving||(!laser&&ink>=4);
     penButton.setAttribute('aria-pressed',String(!laser&&!moving&&ink!==5));pan.setAttribute('aria-pressed',String(moving));canvas.style.cursor=moving?'grab':'crosshair';
 }
-function publishView(v){send({Op:'view',Page:currentPage(),View:v});}
+function publishView(v){if(!staff||!owner){view=v;renderView();return;}send({Op:'view',Page:currentPage(),View:v});}
 function shiftView(e){
     const r=el('board-bed').getBoundingClientRect(),k=view.Zoom/100-1;
     if(!k)return;
@@ -1216,12 +1218,12 @@ function event({Snapshot:s,Event:e,error,Preview}){
     if(e?.Kind===5||e?.Kind===2)dropPreview(e.Member.User);
     if(e?.Kind===2||e?.Kind===3&&!mayWrite(e.Member.User)){hideWriter(e.Member.User);dropPreview(e.Member.User);}
     if(e?.Kind===5&&e.Member.User!==identity)writer(e.Member.User,e.Points.at(-1),e.Ink||0);
-    if(error){points=[];paint();info('فرمان اجرا نشد؛ مجوز و ظرفیت را بررسی کنید. حداقل یک تصویر در ضبط لازم است.');return;}
+    if(error){points=[];paint();info(error==='record-view denied'?'تغییر نمای ضبط مجاز نیست؛ حداقل یک تصویر باید در ضبط بماند.':'فرمان اجرا نشد؛ مجوز و ظرفیت را بررسی کنید.');return;}
     if(s){
         groupRights=s.GroupRights||0;resetTrail();attendance.clear();for(const [id,p] of Object.entries(s.Presence||{}))attendance.set(id,p);
         supervised=!!s.Supervised;clockAt=performance.now();recordingState(s.Recording||recordSession);archiveBoard();
         lastWatch=undefined;ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
-        info(scheduled?'کلاس آزمایشی • گزارش محلی بر اساس اتصال رسانه یا مشاهدهٔ تخته در زمان تدریس':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
+        info(scheduled?'کلاس آزمایشی • زمان حضور بر اساس اتصال به کلاس در حضور کادر آموزشی محاسبه می‌شود':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
         boardFrames.clear();pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
         fingers.clear();pinch=null;activePointer=penId=null;drag=null;view=s.View?.Zoom?s.View:{Zoom:100,X:500,Y:500};renderView();boardState(s.Teaching);book=s.Page.Book;page=s.Page.Number;pages.set(pageKey(book,page),s.Board||[]);points=[];paint();background();watch();refreshViews();
         if(offerBook){offerBook=false;chooseTextbook();}
@@ -1231,7 +1233,7 @@ function event({Snapshot:s,Event:e,error,Preview}){
         room.ws.addEventListener('close',()=>{ready=false;if(!closed)info('در حال بازیابی ارتباط…');},{once:true});
         return;
     }
-    if([2,9,10].includes(e.Kind)){
+    if([1,2,9,10].includes(e.Kind)){
         advanceClock();if(e.Member.Staff)supervised=e.Supervised??(e.Kind===9);
         else if(e.Presence)attendance.set(e.Member.User,e.Presence);
         showMinutes();
@@ -1496,7 +1498,8 @@ if(staff){
     }
     const settings=document.createElement('details'),heading=document.createElement('summary'),attendance=document.createElement('label');
     heading.textContent='تنظیمات کلاس';heading.style.cssText='cursor:pointer;font-weight:bold;padding:10px 0';
-    attendance.append(teach,' ثبت حضور بینندگان تخته هنگام تدریس بدون رسانه');
+    if(scheduled)attendance.textContent='حضور دانش‌آموزان متصل به کلاس به‌صورت خودکار ثبت می‌شود.';
+    else attendance.append(teach,' ثبت حضور بینندگان تخته هنگام تدریس بدون رسانه');
     attendance.style.display='block';settings.append(heading,el('audio-only-label'),attendance);
     el('access-features').after(settings);
     recordButton.hidden=!scheduled;recordButton.disabled=true;recordButton.title='ضبط سروری در نصب پرتال فعال نیست';recordButton.removeAttribute('aria-haspopup');recordButton.removeAttribute('aria-controls');

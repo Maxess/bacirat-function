@@ -107,20 +107,21 @@ const (
 )
 
 type Event struct {
-	boardFrame []byte
-	wire       []byte    // immutable standard JSON, shared across WebSocket writers
-	Supervised *bool     `json:",omitempty"`
-	Presence   *Presence `json:",omitempty"`
-	View       *View     `json:",omitempty"`
-	Enabled    bool      `json:",omitempty"`
-	Ink        uint8     `json:",omitempty"`
-	Page       *Page     `json:",omitempty"`
-	Seq        uint64
-	Kind       Kind
-	Member     Member
-	Text       string
-	Points     []Point
-	At         time.Time
+	SessionClock bool `json:",omitempty"`
+	boardFrame   []byte
+	wire         []byte    // immutable standard JSON, shared across WebSocket writers
+	Supervised   *bool     `json:",omitempty"`
+	Presence     *Presence `json:",omitempty"`
+	View         *View     `json:",omitempty"`
+	Enabled      bool      `json:",omitempty"`
+	Ink          uint8     `json:",omitempty"`
+	Page         *Page     `json:",omitempty"`
+	Seq          uint64
+	Kind         Kind
+	Member       Member
+	Text         string
+	Points       []Point
+	At           time.Time
 }
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
@@ -157,28 +158,29 @@ type Room struct {
 	done     chan struct{}
 }
 type state struct {
-	groupRights Rights
-	movie       *Capture
-	exclusions  map[string]Rights
-	lanes       [voiceSlots]audioLane
-	view        View
-	teaching    bool
-	dirty       map[*Session]struct{}
-	next        time.Time
-	page        Page
-	pages       map[Page][]Stroke
-	strokes     int
-	attendance  Attendance
-	log         *journal
-	r           *Room
-	people      map[string]*Session
-	seq         uint64
-	lastPost    map[string]time.Time
-	chat        []Message
-	board       []Stroke
-	now         time.Time
-	ended       bool
-	writeFailed bool
+	sessionClock bool
+	groupRights  Rights
+	movie        *Capture
+	exclusions   map[string]Rights
+	lanes        [voiceSlots]audioLane
+	view         View
+	teaching     bool
+	dirty        map[*Session]struct{}
+	next         time.Time
+	page         Page
+	pages        map[Page][]Stroke
+	strokes      int
+	attendance   Attendance
+	log          *journal
+	r            *Room
+	people       map[string]*Session
+	seq          uint64
+	lastPost     map[string]time.Time
+	chat         []Message
+	board        []Stroke
+	now          time.Time
+	ended        bool
+	writeFailed  bool
 }
 
 func New(key Key, deadline time.Time) (*Room, error) {
@@ -372,7 +374,7 @@ func (st *state) emit(e Event) {
 		e.Seq = st.seq
 		e.At = st.now
 		st.observe(e)
-		if e.Kind == MediaUp || e.Kind == MediaDown || e.Kind == Left {
+		if e.Kind == Joined || e.Kind == MediaUp || e.Kind == MediaDown || e.Kind == Left {
 			v := st.attendance.presence(e.Member.User, st.now)
 			e.Presence = &v
 			if e.Member.Staff {
@@ -484,7 +486,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		} else {
 			s.member.Rights = st.groupRights
 		}
-		st.emit(Event{Kind: Joined, Member: s.member})
+		st.emit(Event{Kind: Joined, Member: s.member, SessionClock: strings.HasPrefix(r.key.Lesson, "pion:bell-")})
 		if st.ended {
 			return ErrClosed
 		}

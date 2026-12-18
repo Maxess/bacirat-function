@@ -90,7 +90,7 @@ func (g *Gateway) readReport(k Key, deadline int64) (finalReport, error) {
 			return finalReport{}, err
 		}
 		var e Event
-		if json.Unmarshal(line, &e) != nil || e.Seq != st.seq+1 || e.Kind < Joined || e.Kind > RecordingStarted || e.At.IsZero() || e.At.Before(last) {
+		if json.Unmarshal(line, &e) != nil || e.Seq != st.seq+1 || e.Kind < Joined || e.Kind > GroupGranted || e.At.IsZero() || e.At.Before(last) {
 			return finalReport{}, ErrInvalid
 		}
 		last = e.At
