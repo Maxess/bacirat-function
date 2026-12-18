@@ -355,6 +355,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		out.Encode(response{"ok": true})
 		return
 	}
+	q.Limit = p.seats()
 	q.Name = u.User.Name()
 	q.Staff = a.Staff
 	q.User = a.ID
@@ -400,7 +401,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 		name = u.User.Name()
 	}
 	view := r.URL.Query().Get("view")
-	data := response{"CanJoin": u != nil, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
+	data := response{"Manager": u != nil && u.Role == "admin", "CanJoin": u != nil, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
 	var items []response
 	active := map[string]string{}
 	titles := map[string]string{}
@@ -423,6 +424,11 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	data["Head"] = map[string]string{"students": "دانش‌آموزان", "teachers": "دبیران", "classes": "کلاس‌ها", "subjects": "درس‌ها", "books": "فهرست‌های کتاب"}[view]
 	if s != nil {
 		data["Year"] = s.Year
+		for _, v := range s.Settings {
+			if v.S("key_name") == "school_name" {
+				data["School"] = v.S("key_value")
+			}
+		}
 		for _, v := range s.Slots {
 			if v.S("academic_year") != s.Year || !admin && !u.allows(v) {
 				continue
@@ -447,7 +453,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if len(list) > 0 {
-				groups = append(groups, response{"Name": title, "List": list, "Live": i == 0})
+				groups = append(groups, response{"Index": i, "Name": title, "List": list, "Live": i == 0})
 			}
 		}
 		data["Groups"] = groups
@@ -486,7 +492,11 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if admin && view == "monitor" {
 		data["Health"] = p.g.NativeHealth(r.Context())
-		data["Host"] = p.host.summary()
+		counts := map[string]int{"بله": 0, "روبیکا": 0, "تلگرام": 0}
+		for _, g := range p.groups() {
+			counts[map[string]string{"bale": "بله", "telegram": "تلگرام", "rubika": "روبیکا"}[g.provider]]++
+		}
+		data["Bots"] = counts
 	}
 	if view == "reports" && (admin || u.Role == "teacher") {
 		var reports []response

@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
@@ -61,5 +62,24 @@ func TestBotInventory(t *testing.T) {
 	b[0]++
 	if len(decodeGroups(key, base64.StdEncoding.EncodeToString(b))) != 0 {
 		t.Fatal("invalid tag accepted")
+	}
+}
+
+func TestFilmControl(t *testing.T) {
+	db, e := sql.Open("sqlite3", ":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	if _, e = db.Exec(schema + `INSERT INTO lessons(epoch,recording) VALUES('abc',1)`); e != nil {
+		t.Fatal(e)
+	}
+	p := portal{db: db}
+	if p.changeFilm("abc", "stop", false) || !p.changeFilm("abc", "stop", true) || !p.changeFilm("abc", "retry", false) {
+		t.Fatal("stop/retry")
+	}
+	db.Exec(`INSERT INTO films VALUES('abc','ready','accepted')`)
+	if p.changeFilm("abc", "stop", true) || p.changeFilm("abc", "unlock", true) {
+		t.Fatal("accepted film should remain immutable")
 	}
 }

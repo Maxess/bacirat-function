@@ -68,7 +68,16 @@ func TestSchoolRoles(t *testing.T) {
 			}
 			continue
 		}
-		call("GET", "/admin/settings", "", tc.admin)
+		if html := call("GET", "/admin/settings", "", tc.admin); tc.admin == 200 && !strings.Contains(html, `name="seats"`) {
+			t.Fatal("incomplete settings")
+		}
+		pulse := call("GET", "/admin/pulse", "", tc.admin)
+		if tc.admin == 200 && (!strings.Contains(pulse, `"seatLimit":220`) || strings.Contains(pulse, "login_hash")) {
+			t.Fatal("unexpected pulse")
+		}
+		if tc.admin != 200 {
+			call("POST", "/admin/close", "", 403)
+		}
 		if !strings.Contains(call("GET", "/portal", "", 200), "slot=28") {
 			t.Fatal("missing lesson")
 		}

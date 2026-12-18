@@ -6,3 +6,4 @@ if(search){
  search.oninput=()=>{let n=0;for(const line of document.querySelectorAll('.line')){line.hidden=!norm(line.textContent).includes(norm(search.value));if(!line.hidden)n++}document.querySelector('output').textContent=n.toLocaleString('fa')+' مورد'};
  search.oninput();
 }
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){const toggle=document.getElementById('rail-switch');if(toggle)toggle.checked=false;}});

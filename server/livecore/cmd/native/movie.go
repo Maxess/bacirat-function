@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -145,13 +146,20 @@ func (p *portal) encodeNext(ctx context.Context) {
 		return
 	}
 	dir := filepath.Dir(filmPath(id))
+	p.encoderMu.Lock()
 	if _, e := p.db.Exec(`INSERT INTO films(epoch,state) VALUES(?,'working')`, id); e != nil {
+		p.encoderMu.Unlock()
 		return
 	}
+	timeout, cancel := context.WithTimeout(ctx, 3*time.Hour)
+	defer cancel()
+	p.encoding = id
+	p.stopEncoder = cancel
+	p.encoderMu.Unlock()
+	defer func() { p.encoderMu.Lock(); p.encoding = ""; p.stopEncoder = nil; p.encoderMu.Unlock() }()
 	state := "ready"
 	if _, e := os.Stat(filmPath(id)); e != nil {
-		timeout, cancel := context.WithTimeout(ctx, 3*time.Hour)
-		defer cancel()
+
 		if render(timeout, dir) != nil {
 			if ctx.Err() != nil {
 				return
@@ -159,7 +167,7 @@ func (p *portal) encodeNext(ctx context.Context) {
 			state = "failed"
 		}
 	}
-	p.db.Exec(`UPDATE films SET state=? WHERE epoch=?`, state, id)
+	p.db.Exec(`UPDATE films SET state=? WHERE epoch=? AND state='working'`, state, id)
 }
 func (p *portal) filmLoop(ctx context.Context) {
 	p.db.Exec(`DELETE FROM films WHERE state='working'`)
@@ -196,10 +204,13 @@ func (p *portal) films(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if r.PostFormValue("action") == "retry" {
-			p.db.Exec(`DELETE FROM films WHERE epoch=? AND state='failed'`, id)
-		} else {
+		action := r.PostFormValue("action")
+		if action == "send" {
 			p.deliver(w, r, id)
+			return
+		}
+		if !p.changeFilm(id, action, r.PostFormValue("confirm") == "yes") {
+			http.Error(w, "وضعیت فیلم تغییر کرده است. صفحهٔ فیلم‌ها را تازه کنید.", 409)
 			return
 		}
 		http.Redirect(w, r, "/admin/films", 303)
@@ -219,7 +230,38 @@ func (p *portal) films(w http.ResponseWriter, r *http.Request) {
 		if rows.Scan(&epoch, &title, &at, &state, &delivery) != nil {
 			continue
 		}
-		items = append(items, response{"ID": epoch, "Title": title, "Date": time.Unix(at, 0).In(tehran).Format("2006/01/02 15:04"), "State": state, "Delivery": delivery})
+		items = append(items, response{"ID": epoch, "Title": title, "Date": time.Unix(at, 0).In(tehran).Format("2006/01/02 15:04"), "State": state, "Delivery": delivery, "Review": strings.HasPrefix(delivery, "نیازمند بررسی")})
 	}
-	pages.ExecuteTemplate(w, "films.html", response{"Items": items, "Groups": groups})
+	pages.ExecuteTemplate(w, "films.html", response{"EnabledAdmin": true, "Items": items, "Groups": groups})
+}
+
+// Changes are conditional on the current job state. Unlocking a missing receipt
+// requires a second, separate action to actually send anything.
+func (p *portal) changeFilm(id, action string, confirmed bool) bool {
+	p.encoderMu.Lock()
+	defer p.encoderMu.Unlock()
+	var result sql.Result
+	var err error
+	switch {
+	case action == "retry" && p.encoding != id:
+		result, err = p.db.Exec(`DELETE FROM films WHERE epoch=? AND state IN ('failed','stopped')`, id)
+	case action == "stop" && confirmed:
+		result, err = p.db.Exec(`INSERT INTO films(epoch,state) SELECT epoch,'stopped' FROM lessons WHERE epoch=? AND recording=1 ON CONFLICT(epoch) DO UPDATE SET state='stopped' WHERE state='working'`, id)
+	case action == "unlock" && confirmed && p.shipping.TryLock():
+		defer p.shipping.Unlock()
+		result, err = p.db.Exec(`UPDATE films SET delivery='' WHERE epoch=? AND state='ready' AND delivery LIKE 'نیازمند بررسی%'`, id)
+	default:
+		return false
+	}
+	if err != nil {
+		return false
+	}
+	n, _ := result.RowsAffected()
+	if n != 1 {
+		return false
+	}
+	if action == "stop" && p.encoding == id && p.stopEncoder != nil {
+		p.stopEncoder()
+	}
+	return true
 }

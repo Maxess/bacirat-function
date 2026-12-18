@@ -67,6 +67,7 @@ func (p *portal) guest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.SID = token(16)
+	q.Limit = p.seats()
 	q.Name = "مهمان"
 	q.Lesson = "pion:bell-1-" + q.Epoch
 	t, e := p.g.AdmitNative(q)

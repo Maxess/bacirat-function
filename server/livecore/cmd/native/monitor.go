@@ -1,85 +1,71 @@
 package main
 
 import (
+	"baci/livecore"
 	"context"
-	"fmt"
-	"os"
-	"strconv"
-	"strings"
-	"sync"
-	"syscall"
+	"encoding/json"
+	"net/http"
 	"time"
 )
 
-// Linux host totals, not per-class estimates. Keep five minutes only in RAM.
-type measurements struct {
-	mu          sync.Mutex
-	total, idle uint64
-	points      []int
-}
-
-func (m *measurements) sample() {
-	raw, e := os.ReadFile("/proc/stat")
+func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	rows, e := p.db.QueryContext(ctx, `SELECT epoch,title FROM lessons WHERE closed=0 AND deadline>unixepoch()`)
 	if e != nil {
+		w.WriteHeader(503)
 		return
 	}
-	fields := strings.Fields(strings.SplitN(string(raw), "\n", 2)[0])
-	if len(fields) < 9 {
+	names := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if rows.Scan(&id, &name) == nil {
+			names[id] = name
+		}
+	}
+	rows.Close()
+	d := p.g.NativePulse(ctx, names)
+	var movies, notices, failed, review int
+	if p.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE recording=1 AND (state IS NULL OR state='working')),count(*) FILTER(WHERE state='failed'),count(*) FILTER(WHERE delivery LIKE 'نیازمند بررسی%') FROM lessons LEFT JOIN films USING(epoch)`).Scan(&movies, &failed, &review) != nil || p.db.QueryRowContext(ctx, `SELECT count(*) FROM roll JOIN lessons USING(epoch) WHERE sent=0 AND (closed=1 OR deadline<=unixepoch())`).Scan(&notices) != nil {
+		w.WriteHeader(503)
 		return
 	}
-	var total, idle uint64
-	for i, s := range fields[1:9] {
-		n, e := strconv.ParseUint(s, 10, 64)
-		if e != nil {
-			return
-		}
-		total += n
-		if i == 3 || i == 4 {
-			idle += n
-		}
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.total != 0 && total > m.total && idle >= m.idle && idle-m.idle <= total-m.total {
-		m.points = append(m.points, 100-int(100*(idle-m.idle)/(total-m.total)))
-		if len(m.points) > 60 {
-			m.points = m.points[1:]
-		}
-	}
-	m.total, m.idle = total, idle
+	d["movies"] = movies
+	d["notices"] = notices
+	d["failed"] = failed
+	d["review"] = review
+	d["seatLimit"] = p.seats()
+	d["active"] = names
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(d)
 }
-func (m *measurements) run(ctx context.Context) {
-	m.sample()
-	tick := time.NewTicker(5 * time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			m.sample()
-		}
+func (p *portal) seats() int {
+	var n int
+	if p.db.QueryRow(`SELECT seats FROM limits WHERE id=1`).Scan(&n) != nil {
+		return livecore.MaxPeople
 	}
+	return n
 }
-func (m *measurements) summary() response {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d := response{"Points": append([]int(nil), m.points...), "CPU": "—", "RAM": "—", "Disk": "—"}
-	if n := len(m.points); n > 0 {
-		d["CPU"] = fmt.Sprintf("%d%%", m.points[n-1])
+func (p *portal) closeLesson(w http.ResponseWriter, r *http.Request) {
+	id := r.PostFormValue("epoch")
+	if !epochPattern.MatchString(id) || r.PostFormValue("confirm") != "yes" {
+		w.WriteHeader(400)
+		return
 	}
-	var fs syscall.Statfs_t
-	if syscall.Statfs(".", &fs) == nil {
-		d["Disk"] = fmt.Sprintf("%.1f GiB", float64(fs.Bavail)*float64(fs.Bsize)/(1<<30))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var n int
+	if p.db.QueryRow(`SELECT 1 FROM lessons WHERE epoch=? AND closed=0 AND deadline>unixepoch()`, id).Scan(&n) != nil {
+		http.Error(w, "این جلسه دیگر فعال نیست.", 409)
+		return
 	}
-	raw, _ := os.ReadFile("/proc/meminfo")
-	var total, available uint64
-	for _, line := range strings.Split(string(raw), "\n") {
-		fmt.Sscanf(line, "MemTotal: %d", &total)
-		fmt.Sscanf(line, "MemAvailable: %d", &available)
+	if p.g.EndNative(livecore.Key{Lesson: "pion:bell-1-" + id, Epoch: id}) != nil {
+		w.WriteHeader(503)
+		return
 	}
-	if available > 0 && available <= total {
-		d["RAM"] = fmt.Sprintf("%d / %d MiB", (total-available)/1024, total/1024)
+	if _, e := p.db.Exec(`UPDATE lessons SET closed=1 WHERE epoch=?`, id); e != nil {
+		w.WriteHeader(503)
+		return
 	}
-	return d
+	http.Redirect(w, r, "/portal?view=monitor", 303)
 }

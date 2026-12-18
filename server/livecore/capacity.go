@@ -84,7 +84,7 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 	}
 }
 func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
-	const root = "/sys/fs/cgroup/system.slice/baci-live.service/"
+	root := serviceRoot(read)
 	p := loadPoint{At: float64(time.Now().UnixMilli()) / 1000, CPU: -1, UDP: -1, TX: -1}
 	valid := true
 	num := func(s string) int64 {

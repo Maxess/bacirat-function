@@ -30,7 +30,8 @@ import (
 var web embed.FS
 var pages = template.Must(template.ParseFS(web, "web/*.html"))
 
-const schema = `CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,started INTEGER,payload TEXT);
+const schema = `CREATE TABLE IF NOT EXISTS limits(id INTEGER PRIMARY KEY,seats INTEGER CHECK(seats BETWEEN 4 AND 220)); INSERT OR IGNORE INTO limits VALUES(1,220);
+CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,started INTEGER,payload TEXT);
 CREATE TABLE IF NOT EXISTS guests(code BLOB PRIMARY KEY,epoch TEXT,expires INTEGER,session BLOB UNIQUE,identity TEXT);
 CREATE TABLE IF NOT EXISTS films(epoch TEXT PRIMARY KEY,state TEXT NOT NULL,delivery TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS automation(id INTEGER PRIMARY KEY,enabled INTEGER,status TEXT DEFAULT '');
@@ -46,7 +47,9 @@ CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCE
 CREATE TABLE IF NOT EXISTS bells(epoch TEXT PRIMARY KEY,deadline INTEGER NOT NULL,closed INTEGER DEFAULT 0);`
 
 type portal struct {
-	host         measurements
+	encoderMu    sync.Mutex
+	encoding     string
+	stopEncoder  context.CancelFunc
 	shipping     sync.Mutex
 	books        shelf
 	db           *sql.DB
@@ -133,7 +136,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go p.filmLoop(ctx)
-	go p.host.run(ctx)
+	sampled := make(chan struct{})
+	go func() { defer close(sampled); g.SampleCapacity(ctx.Done()) }()
+	defer func() { cancel(); <-sampled }()
 	go p.syncLoop(ctx)
 	go func() { <-ctx.Done(); srv.Close() }()
 	if *proxy {
@@ -161,6 +166,8 @@ func (p *portal) routes() http.Handler {
 	m.HandleFunc("POST /lesson", p.lesson)
 	m.HandleFunc("POST /logout", p.logout)
 	m.HandleFunc("POST /admin/send", p.room)
+	m.HandleFunc("GET /admin/pulse", p.room)
+	m.HandleFunc("POST /admin/close", p.room)
 	m.HandleFunc("GET /admin/history", p.room)
 	m.HandleFunc("GET /admin/films", p.room)
 	m.HandleFunc("POST /admin/films", p.room)
@@ -253,6 +260,10 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e != nil {
+		if r.URL.Path == "/admin/pulse" {
+			w.WriteHeader(401)
+			return
+		}
 		if r.Method == "GET" {
 			p.loginPage(w, r, 200, "")
 		} else {
@@ -267,6 +278,14 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/admin/") {
 		if access != 2 {
 			w.WriteHeader(403)
+			return
+		}
+		if r.URL.Path == "/admin/pulse" {
+			p.pulse(w, r)
+			return
+		}
+		if r.URL.Path == "/admin/close" {
+			p.closeLesson(w, r)
 			return
 		}
 		if r.URL.Path == "/admin/history" {

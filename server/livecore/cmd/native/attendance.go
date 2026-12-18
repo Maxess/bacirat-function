@@ -12,6 +12,7 @@ import (
 var tehran = time.FixedZone("Tehran", 12600)
 
 type options struct {
+	Seats     int
 	Auto      bool
 	SyncState string
 	Strict    bool
@@ -19,7 +20,7 @@ type options struct {
 }
 
 func (p *portal) options() options {
-	o := options{Strict: true, Minimum: 5}
+	o := options{Seats: p.seats(), Strict: true, Minimum: 5}
 	p.db.QueryRow(`SELECT enabled,status FROM automation WHERE id=1`).Scan(&o.Auto, &o.SyncState)
 	p.db.QueryRow(`SELECT strict,minimum FROM preferences WHERE id=1`).Scan(&o.Strict, &o.Minimum)
 	return o
@@ -30,11 +31,30 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	if _, e = p.db.Exec(`UPDATE preferences SET strict=?,minimum=? WHERE id=1`, r.PostFormValue("strict") == "yes", n); e != nil {
+	seats, e := strconv.Atoi(r.PostFormValue("seats"))
+	if e != nil || seats < 4 || seats > 220 {
+		w.WriteHeader(400)
+		return
+	}
+	tx, e := p.db.Begin()
+	if e != nil {
 		w.WriteHeader(503)
 		return
 	}
-	if _, err := p.db.Exec(`UPDATE automation SET enabled=? WHERE id=1`, r.PostFormValue("auto") == "yes"); err != nil {
+	defer tx.Rollback()
+	if _, e = tx.Exec(`UPDATE limits SET seats=? WHERE id=1`, seats); e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if _, e = tx.Exec(`UPDATE preferences SET strict=?,minimum=? WHERE id=1`, r.PostFormValue("strict") == "yes", n); e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if _, err := tx.Exec(`UPDATE automation SET enabled=? WHERE id=1`, r.PostFormValue("auto") == "yes"); err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if tx.Commit() != nil {
 		w.WriteHeader(503)
 		return
 	}
