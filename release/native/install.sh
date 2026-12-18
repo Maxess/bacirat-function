@@ -344,18 +344,25 @@ prepare_backup_dir() {
   done
 }
 
+is_volatile_path() {
+  case $1 in
+    /var/lib/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 backup_legacy() {
   local path dest unit actual bytes size=0 avail
   local -a archive_paths=()
   mkdir -p "$backup_dir/systemd" "$backup_dir/config"
-  # Archive every legacy file before stopping a service. The later move is
-  # only a removal from active paths; the archive remains an independent copy.
+  # Archive stable config/code before stopping services. Live state under
+  # /var/lib is archived separately after the old processes are quiesced.
   for path in "${legacy_paths[@]}" "${legacy_files[@]}"; do
     actual=$(p "$path")
     [[ -e $actual || -L $actual ]] || continue
     bytes=$(du -sb "$actual" | awk '{print $1}') || fail "cannot measure legacy path: $actual"
     size=$((size + bytes))
-    archive_paths+=("${path#/}")
+    if ! is_volatile_path "$path"; then archive_paths+=("${path#/}"); fi
   done
   avail=$(df -P -B1 "$backup_dir" | awk 'NR==2 {print $4}')
   (( avail >= size + 1073741824 )) || \
@@ -384,6 +391,21 @@ backup_legacy() {
   fi
   [[ -s $backup_dir/database.sql ]] || fail 'database backup is empty'
   printf 'host=%s\ncreated=%s\nfresh_sqlite=true\n' "$host" "$(date -Is)" >"$backup_dir/manifest"
+}
+
+archive_volatile_legacy() {
+  local path actual
+  local -a archive_paths=()
+  for path in "${legacy_paths[@]}"; do
+    is_volatile_path "$path" || continue
+    actual=$(p "$path")
+    [[ -e $actual || -L $actual ]] || continue
+    archive_paths+=("${path#/}")
+  done
+  ((${#archive_paths[@]})) || return 0
+  (cd "${root:-/}" && tar -czf "$backup_dir/legacy-state.tar.gz" -- "${archive_paths[@]}") || \
+    fail 'legacy state archive failed; rolling back legacy services'
+  [[ -s $backup_dir/legacy-state.tar.gz ]] || fail 'legacy state archive is empty'
 }
 
 cleanup_stage() {
@@ -469,6 +491,9 @@ retire_units() {
     if skip_mysql_alias "$unit"; then continue; fi
     if systemctl cat "$unit" >/dev/null 2>&1; then systemctl disable --now "$unit" || fail "cannot stop $unit"; fi
   done
+  # State is archived only after the writers have been stopped. A failure here
+  # enters the normal rollback path and asks the legacy services to restart.
+  archive_volatile_legacy
   for unit in "${legacy_units[@]}"; do
     actual=$(p /etc/systemd/system/$unit)
     drop=$actual.d

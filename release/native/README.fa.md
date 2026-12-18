@@ -72,9 +72,9 @@ sudo bash install.sh --replace \
 ## ترتیب اجرا و rollback
 
 1. checksum بسته و TLS و idle بودن صف‌های قدیمی بررسی می‌شود.
-2. backup شامل archive کامل مسیرهای legacy، dump دیتابیس، config و unitها ساخته می‌شود (`legacy-files.tar.gz` و `database.sql`).
+2. backup شامل archiveٔ config/code (`legacy-files.tar.gz`)، dump دیتابیس (`database.sql`)، config و unitها ساخته می‌شود.
 3. باینری تازه با SQLite خالی و یک مدیر محلی روی `18443` health check می‌شود.
-4. فقط سپس سرویس‌های قدیمی stop/disable شده و مسیرهایشان به بکاپ منتقل می‌شوند.
+4. بعد از stop/disable سرویس‌های قدیمی، archiveٔ state در `legacy-state.tar.gz` ساخته می‌شود و سپس مسیرها به بکاپ منتقل می‌شوند. اگر این archive ناموفق باشد، rollback اجرا می‌شود.
 5. سرویس نهایی `baci.service` روی HTTPS `443` و UDP `18969` شروع و health check می‌شود.
 
 اگر هر مرحلهٔ cutover ناموفق باشد، installer تلاش می‌کند مسیرها و unitها را برگرداند و سرویس‌های قبلی را restart کند. فایل جدید و بکاپ برای بررسی نگه داشته می‌شوند. لاگ نهایی:
