@@ -50,10 +50,20 @@ echo "22131dec029e33fda707b0681b4d1c3a826ae69e43ffaec1d02134957f0c8916  $d/serve
 echo "https://$host/ will replace the entire portal for 30 minutes. All existing logins unavailable. No data import. Close admissions and snapshot first."
 read -rp 'Type TRIAL45 to proceed: ' confirm </dev/tty
 [[ $confirm == TRIAL45 ]] || fail 'Cancelled'
+# /run is commonly mounted noexec. Stage beside the existing Class42 engine.
+bin=/usr/local/libexec/baci45-window
+install -d -o root -g root -m755 "$bin"
+stage=$(mktemp "$bin/.baci.XXXXXXXX")
+trap 'rm -f "$stage"' EXIT
+gzip -dc "$d/server.gz" >"$stage"
+chmod 755 "$stage"
+if ! runuser -u nobody -- "$stage" -help >/dev/null; then
+  findmnt -T "$stage" -no TARGET,OPTIONS >&2
+  fail 'Cannot execute native binary; Class42 not switched'
+fi
+mv -fT "$stage" "$bin/baci"
+trap - EXIT
 work=$(mktemp -d /var/lib/baci45-window.XXXXXXXX)
-install -d -m755 /run/baci45-bin
-gzip -dc "$d/server.gz" >/run/baci45-bin/baci
-chmod 755 /run/baci45-bin/baci
 cat >"$d/route" <<SITE
 $host {
     bind 0.0.0.0
@@ -67,7 +77,7 @@ echo "Separate trial data retained at $work"
 cd "$work"
 for name in teacher student;do
  args=(-add "$name"); if [[ $name == teacher ]];then args+=(-teacher);fi
- pass=$(/run/baci45-bin/baci "${args[@]}");printf '%s password: %s\n' "$name" "$pass" >/dev/tty
+ pass=$("$bin/baci" "${args[@]}");printf '%s password: %s\n' "$name" "$pass" >/dev/tty
 done
 if ! id baci45trial &>/dev/null;then useradd -r -U -M -s /usr/sbin/nologin baci45trial;fi
 [[ $(id -u baci45trial) != 0 ]] || exit 1
@@ -82,7 +92,7 @@ idle
 systemctl stop baci-live.service
 mount --bind "$d/route" "$route"
 [[ $route -ef $d/route ]]
-systemd-run --collect --unit=baci45-window --uid=baci45trial --working-directory="$work" -p NoNewPrivileges=yes -p ProtectSystem=strict -p "ReadWritePaths=$work" -p ProtectHome=yes /run/baci45-bin/baci -local-proxy -origin "https://$host"
+systemd-run --collect --unit=baci45-window --uid=baci45trial --working-directory="$work" -p NoNewPrivileges=yes -p ProtectSystem=strict -p "ReadWritePaths=$work" -p ProtectHome=yes "$bin/baci" -local-proxy -origin "https://$host"
 systemctl start "$https"
 curl --noproxy '*' --retry-all-errors --retry 4 --max-time 6 --resolve "$host:443:127.0.0.1" -fsS "https://$host/" |grep -F '/web/portal.css'
 trap - EXIT HUP INT TERM
