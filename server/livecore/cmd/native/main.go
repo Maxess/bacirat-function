@@ -294,19 +294,23 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 		p.schoolLogin(w, r, role)
 		return
 	}
-	if p.loadSchool() != nil {
+	// A fresh local administrator must remain able to manage the school bridge
+	// after the first signed snapshot is staged. School-role login still requires
+	// an explicit role; only a valid local credential bypasses that choice.
+	localErr := p.db.QueryRow(`SELECT id,hash FROM users WHERE login=?`, r.PostForm.Get("user")).Scan(&uid, &h)
+	localOK := localErr == nil && bcrypt.CompareHashAndPassword(h, []byte(r.PostForm.Get("password"))) == nil
+	if !localOK && p.loadSchool() != nil {
 		p.loginPage(w, r, 400, "نقش مدرسه را انتخاب کنید.")
 		return
 	}
-	err := p.db.QueryRow(`SELECT id,hash FROM users WHERE login=?`, r.PostForm.Get("user")).Scan(&uid, &h)
-	if err != nil || bcrypt.CompareHashAndPassword(h, []byte(r.PostForm.Get("password"))) != nil {
+	if !localOK {
 		p.loginPage(w, r, 401, "نام کاربری یا رمز درست نیست.")
 		return
 	}
 	p.logoutTokens(r)
 	t := token(32)
 	hash := sha256.Sum256([]byte(t))
-	_, err = p.db.Exec(`DELETE FROM sessions WHERE expires<=unixepoch()`)
+	_, err := p.db.Exec(`DELETE FROM sessions WHERE expires<=unixepoch()`)
 	if err == nil {
 		_, err = p.db.Exec(`INSERT INTO sessions VALUES(?,?,unixepoch()+28800)`, hash[:], uid)
 	}

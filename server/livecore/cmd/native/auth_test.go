@@ -100,6 +100,20 @@ func TestSchoolRoles(t *testing.T) {
 	call("POST", "/login", url.Values{"role": {"student"}, "user": {"۳۲۱"}, "password": {"۰۱۲۳۴۵"}}.Encode(), 303)
 	call("GET", "/portal", "", 200)
 
+	// The fresh local administrator must remain usable after a school snapshot
+	// is staged, so the bridge can be configured without importing old accounts.
+	localHash, err := bcrypt.GenerateFromPassword([]byte("LocalPass"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO users(login,hash,staff) VALUES(?,?,?)`, "localadmin", localHash, 2); err != nil {
+		t.Fatal(err)
+	}
+	cookie = nil
+	call("POST", "/login", url.Values{"user": {"localadmin"}, "password": {"LocalPass"}}.Encode(), 303)
+	call("GET", "/admin/settings", "", 200)
+	cookie = nil
+	call("POST", "/login", url.Values{"user": {"localadmin"}, "password": {"wrong"}}.Encode(), 400)
 }
 func TestArgonPHP(t *testing.T) {
 	salt := []byte("1234567890123456")

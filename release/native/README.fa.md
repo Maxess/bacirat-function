@@ -1,5 +1,7 @@
 # Baci native replacement — preview 0.2
 
+> این بسته فعلاً pilot است و معادل کامل Class42 نیست. برای scope کامل UI و امکانات، [PARITY.fa.md](PARITY.fa.md) و phaseهای آن را ببینید؛ تا pass شدن acceptanceها نباید از این installer برای production استفاده شود.
+
 این بسته برای **جایگزینی کامل معماری قبلی** ساخته شده است، نه sidecar. پس از اجرا، `baci.service` تنها سرویس Baci است و پرتال، Pion و SQLite در همان یک باینری اجرا می‌شوند. نصب جدید با SQLite خالی شروع می‌شود و هیچ حساب، گزارش، کتاب یا ضبط قدیمی به آن وارد نمی‌شود.
 
 > هشدار: `--replace` عملیاتی تخریبی و maintenance-window است. فقط روی VPS اختصاصی کلاس با چیدمان شناخته‌شدهٔ Class42 اجرا شود. قبل از آن snapshot خارجی ماشین و دیتابیس نیز بگیرید. این نسخه هنوز acceptance مرورگر واقعی، TURN/WAN و ظرفیت VPS را اثبات نکرده است.
