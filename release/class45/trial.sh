@@ -29,7 +29,12 @@ if [[ ${1:-} == restore ]];then
 fi
 source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]] || fail 'Ubuntu 24.04 amd64 required'
-[[ ! -e $d/active && -f $route && ! -L $route && -S /run/baci-live/control.sock ]] || fail 'Check existing Class42 or active trial'
+if [[ -e $d/active ]]; then
+  systemctl list-timers --all baci45-return.timer --no-pager
+  fail 'Active trial: wait for automatic return or use bash /run/baci45-window/restore.sh restore after closing classes.'
+fi
+[[ -f $route && ! -L $route ]] || fail 'Expected regular /etc/baci/portal.caddy'
+[[ -S /run/baci-live/control.sock ]] || fail 'Class42 socket missing: check systemctl status baci-live.service'
 if findmnt -rn -M "$route" >/dev/null; then fail 'Already mounted';fi
 grep -Fxq 'import /etc/baci/portal.caddy' "$edge" || fail 'Unrecognized edge'
 grep -Fq 'reverse_proxy 127.0.0.1:7896' "$route" || fail 'Unexpected WS route'
@@ -46,8 +51,8 @@ foreach(cl_rec_pending($s) as $j) if(($j["flight"]["until"]??0)>time())exit(1);'
 }
 idle
 install -d -m700 "$d"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/00a1c59814b7747ffaf138d16953cd94127ac751/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
-echo "c7228b0ba7d3fe83c6eb885d51180180ab6fa8e931962026aa8e9b1fd4a6f15a  $d/server.gz" |sha256sum -c -
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://raw.githubusercontent.com/Maxess/bacirat-function/c19202d2b89a15aff8315388ec1795c721bc0872/release/class45/baci-linux-amd64.gz -o "$d/server.gz"
+echo "2d02b6cbe01bcdd03ded209dbe79f7952a26db163cd0304ddbffb8ac0fca4edd  $d/server.gz" |sha256sum -c -
 echo "https://$host/ will replace the entire portal for 30 minutes. School teacher and student logins enabled after manual sync. Manual bells. No historical migration. Close admissions and snapshot first."
 read -rp 'Type TRIAL45 to proceed: ' confirm </dev/tty
 [[ $confirm == TRIAL45 ]] || fail 'Cancelled'
@@ -76,6 +81,34 @@ chmod 644 "$d/route"
 cp "$0" "$d/restore.sh"
 echo "Separate trial data retained at $work"
 cd "$work"
+# Read only the existing portal's cached editions. Do not expose its private directory.
+mkdir -m700 "$work/books"
+if [[ -f /var/lib/baci-portal/pdf-resources.zip ]]; then
+ runuser -u www-data -- php -r '
+ require "/opt/baci-portal/server/portal/bootstrap.php";
+ $year=cl_current_year($db);$items=[];
+ foreach(array_replace(cl_book_seed($year),iterator_to_array($s->scan("textbook:".$year))) as $key=>$v){
+  $grade=(int)explode(":",(string)$key)[0];
+  if(!isset(CL_BOOK_GRADES[$grade])||empty($v["pdf"])||($v["year"]??null)!==$year)continue;
+  $path=cl_portal_book_path($v);
+  if(is_link($path)||!is_file($path)||filesize($path)>67108864)continue;
+  $items[]=["File"=>basename($path),"Name"=>(string)$v["name"],"Year"=>$year,"Code"=>(string)$v["code"],"Grade"=>$grade,"Label"=>CL_BOOK_GRADES[$grade]];
+ }echo json_encode($items,JSON_THROW_ON_ERROR);' > books/index.json
+ python3 -I - <<'PY'
+import json,os,re,shutil,stat
+names={'pdf-resources.zip'}
+for item in json.load(open('books/index.json')):
+    name=item['File']
+    if not re.fullmatch(r'edition-[0-9a-f]{64}\.pdf',name): raise SystemExit('Invalid book filename')
+    names.add(name)
+for name in names:
+    with os.fdopen(os.open('/var/lib/baci-portal/'+name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as src:
+        st=os.fstat(src.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size>67108864 or shutil.disk_usage('.').free<st.st_size+1073741824: raise SystemExit('Unsafe cache or insufficient disk space')
+        with open('books/'+name,'xb') as out: shutil.copyfileobj(src,out)
+print('Local textbook PDFs:',len(names)-1)
+PY
+fi
 for name in admin teacher student;do
  args=(-add "$name"); if [[ $name == admin ]];then args+=(-admin);fi; if [[ $name == teacher ]];then args+=(-teacher);fi
  pass=$("$bin/baci" "${args[@]}");printf '%s password: %s\n' "$name" "$pass" >/dev/tty
