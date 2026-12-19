@@ -1479,6 +1479,7 @@ const goPage=button('برو',()=>{});goPage.type='submit';goPage.title='رفتن
 jump.style.cssText='align-items:center;gap:5px;padding:3px 5px;border-radius:11px;background:#148e8512';
 jump.append(pageInput,totalPages,goPage);if(staff)prevPage.after(jump);
 function updatePageControl(){
+    if(resSave)resSave.hidden=!(staff&&isDoc(book));
     prevPage.hidden=nextPage.hidden=isDeck()&&!deck?.pdf;
     prevPage.disabled=page<=(isText(book)||isDeck()||isDoc(book)?1:0);
     label.hidden=staff||isDeck();
@@ -2411,6 +2412,74 @@ if(boardDoc){
         const id=boardDoc.value;
         if(!id)return flip(0,'');
         send({Op:'page',Page:{Book:id,Number:1}});
+    };
+}
+// Class42 class-files: shelve this bell's upload for later lessons and
+// bring saved class resources back onto the board.
+const toggleFiles=document.getElementById('toggle-files'),boardFiles=document.getElementById('board-files');
+const resSave=document.getElementById('board-resource-save'),resBox=document.getElementById('board-resources');
+const resSelect=document.getElementById('board-resource'),resUse=document.getElementById('board-resource-use'),resRemove=document.getElementById('board-resource-remove');
+if(toggleFiles){
+    toggleFiles.hidden=false;
+    toggleFiles.onclick=()=>{
+        const open=boardFiles.hidden;
+        boardFiles.hidden=!open;
+        toggleFiles.setAttribute('aria-expanded',String(open));
+        if(open)refreshResources();
+    };
+}
+function syncResourceButtons(){
+    if(!resSelect)return;
+    const id=resSelect.value;
+    if(resUse)resUse.disabled=!id;
+    if(resRemove)resRemove.hidden=!(id&&resSelect.selectedOptions[0]?.dataset.remove==='true');
+}
+async function refreshResources(){
+    if(!resSelect||!staff||!epoch)return;
+    try{
+        const data=await request('pion-resources',{epoch},AbortSignal.timeout(8000));
+        const items=data.resources||[];
+        resSelect.replaceChildren(new Option('فایلی انتخاب نشده',''));
+        for(const item of items){
+            const option=new Option(item.name,'doc-'+item.doc);
+            option.dataset.remove=String(item.remove===true);
+            resSelect.add(option);
+        }
+        if(resBox)resBox.hidden=!items.length;
+        syncResourceButtons();
+    }catch{}
+}
+if(resSelect)resSelect.onchange=syncResourceButtons;
+if(resSave){
+    resSave.onclick=async()=>{
+        if(!isDoc(book))return;
+        try{
+            await request('pion-resource-save',{epoch,book},AbortSignal.timeout(20000));
+            info('فایل در منابع کلاس ذخیره شد.');
+            await refreshResources();
+        }catch(error){info(error.message||'ذخیرهٔ فایل در منابع کلاس ممکن نشد.');}
+    };
+}
+if(resUse){
+    resUse.onclick=async()=>{
+        if(!resSelect?.value)return;
+        try{
+            const data=await request('pion-resource-use',{epoch,book:resSelect.value},AbortSignal.timeout(20000));
+            if(data.doc){
+                docCache.delete('doc-'+data.doc);
+                await refreshDocs();
+                send({Op:'page',Page:{Book:'doc-'+data.doc,Number:1}});
+            }
+        }catch(error){info(error.message||'نمایش منبع کلاس ممکن نشد.');}
+    };
+}
+if(resRemove){
+    resRemove.onclick=async()=>{
+        if(!resSelect?.value||!confirm('این فایل از منابع کلاس حذف شود؟'))return;
+        try{
+            await request('pion-resource-remove',{epoch,book:resSelect.value},AbortSignal.timeout(20000));
+            await refreshResources();
+        }catch(error){info(error.message||'حذف منبع کلاس ممکن نشد.');}
     };
 }
 window.addEventListener('pagehide',()=>finish('خروج از کلاس'));

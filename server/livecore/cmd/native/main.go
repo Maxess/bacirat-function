@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS films(epoch TEXT PRIMARY KEY,state TEXT NOT NULL,deli
 CREATE TABLE IF NOT EXISTS automation(id INTEGER PRIMARY KEY,enabled INTEGER,status TEXT DEFAULT '');
 INSERT OR IGNORE INTO automation(id,enabled) VALUES(1,0);
 CREATE TABLE IF NOT EXISTS selected(epoch TEXT,book TEXT,PRIMARY KEY(epoch,book));
-CREATE TABLE IF NOT EXISTS docs(doc TEXT PRIMARY KEY,epoch TEXT NOT NULL,name TEXT NOT NULL,mime TEXT NOT NULL,pages INTEGER NOT NULL,bytes INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS docs_epoch ON docs(epoch);
+CREATE TABLE IF NOT EXISTS docs(doc TEXT PRIMARY KEY,epoch TEXT NOT NULL,name TEXT NOT NULL,mime TEXT NOT NULL,pages INTEGER NOT NULL,bytes INTEGER NOT NULL,resource TEXT); CREATE INDEX IF NOT EXISTS docs_epoch ON docs(epoch);
+CREATE TABLE IF NOT EXISTS classdocs(class TEXT,doc TEXT,name TEXT,mime TEXT,pages INTEGER,bytes INTEGER,owner TEXT,created INTEGER,PRIMARY KEY(class,doc));
 CREATE TABLE IF NOT EXISTS roll(epoch TEXT PRIMARY KEY,meta TEXT NOT NULL,sent INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,strict INTEGER,minimum INTEGER,features TEXT DEFAULT '{}');
 INSERT OR IGNORE INTO preferences(id,strict,minimum,features) VALUES(1,0,5,'{}');
@@ -73,6 +74,7 @@ type portal struct {
 	schoolCache         *school
 	schoolCacheValid    bool
 	lessonDir           string
+	resourceDir         string
 }
 type actor struct {
 	Guest         bool
@@ -193,7 +195,8 @@ func main() {
 	check(os.MkdirAll("movies", 0700))
 	g.Movies = "movies"
 	check(os.MkdirAll("lessons", 0700))
-	p := &portal{books: readBooks(), db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons"}
+	check(os.MkdirAll("resources", 0700))
+	p := &portal{books: readBooks(), db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources"}
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

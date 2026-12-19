@@ -25,10 +25,10 @@
 | ۲. کلاس زنده (api.php و دوستان) | 13 | 7 | 3 | 0 | 23 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 1 | 1 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 1 | 2 | 6 |
-| ۵. کتاب‌ها و منابع | 4 | 1 | 3 | 0 | 8 |
+| ۵. کتاب‌ها و منابع | 5 | 1 | 2 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **48** | **14** | **10** | **4** | **76** |
+| **جمع** | **49** | **14** | **9** | **4** | **76** |
 
 ---
 
@@ -127,7 +127,7 @@
 | انتخاب/بازکردن/بستن فایل در کلاس | حاضران | `pion-books`, `pion-select`, `pion-document` در `book()` | ✅ | `TestBookSelection` |
 | سرویس PDF.js و منابع (`route=pdf`) | همه | `GET /pdf` | ✅ | — |
 | `book-hold/book-retry/book-reject` (ورود نسخهٔ اسکن‌شده) | مدیر | — | ❌ | — |
-| `class-files`: `resources/resource-save/resource-remove` فایل‌های کلاس | دبیر/مدیر | — | ❌ | — |
+| `class-files`: `resources/resource-save/resource-remove` فایل‌های کلاس | دبیر/مدیر | جدول `classdocs` + `resources/<classKey>/`؛ `pion-resources`/`pion-resource-save` (فقط آپلودهای همان زنگ، ایدمپوتنت، سقف ۱۲)، `pion-resource-use` (کپی به زنگ جاری با dedupe)، `pion-resource-remove` (مالک یا admin)؛ UI پنل «فایل‌های کلاس» سیم‌کشی‌شده | ✅ | `TestClassResources` |
 | `upload` سند جدید به اتاق | حاضران | `POST /upload` + `pion-docinfo`/`pion-docs` و نمایش همگانی با `Op:page` | ✅ | `TestBoardUpload` |
 | صفحهٔ مدیریت کتاب در اتاق (`room-view` لینک books) | bookAdmin | — | ❌ | — |
 

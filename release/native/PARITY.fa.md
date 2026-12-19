@@ -46,7 +46,8 @@ native موجود authentication محلی/school، school snapshot، dashboard �
 - ✅ `set-wake`: WS `Op:wake` + کلاینت `attention` (بسته شد).
 - port dashboard، classes، users، subjects، books و settings به Go templates/SQLite.
 - ✅ `upload` تخته: `POST /upload` با بودجه و دروازهٔ صندلی اتاق (بسته شد).
-- باقی‌مانده‌های ❌ پورتالی: `resource-save/remove`، `book-import`، `create-xclass`.
+- ✅ `class-files` (ذخیره/استفاده/حذف منابع کلاس): `classdocs` + پنل فایل‌های کلاس (بسته شد).
+- باقی‌مانده‌های ❌ پورتالی: `book-import`، `create-xclass`.
 - school sync signed و invalidation session طبق Class42.
 - tests role matrix و pagination.
 
