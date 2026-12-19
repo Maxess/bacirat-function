@@ -2,8 +2,10 @@ package main
 
 import (
 	"baci/livecore"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"fmt"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSchoolRoles(t *testing.T) {
@@ -142,5 +145,119 @@ func TestAdminNameResolution(t *testing.T) {
 	s.Admins[3]["role"] = "limited"
 	if u, why := s.adminLogin("office"); u != nil || why != "class-permission-missing" {
 		t.Fatal(why)
+	}
+}
+
+func TestLoginRateLimitAndRemember(t *testing.T) {
+	db, e := sql.Open("sqlite3", ":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, e = db.Exec(schema); e != nil {
+		t.Fatal(e)
+	}
+	hash, _ := bcrypt.GenerateFromPassword([]byte("LocalPass"), 4)
+	if _, e = db.Exec(`INSERT INTO users(login,hash,staff) VALUES('localadmin',?,2)`, hash); e != nil {
+		t.Fatal(e)
+	}
+	g := livecore.NewGateway("https://school.test", "")
+	defer g.Stop()
+	p := portal{db: db, g: g, jobs: make(chan struct{}, 2)}
+	handler := p.routes()
+	var cookie *http.Cookie
+	login := func(form url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, g.Origin+"/login", strings.NewReader(form.Encode()))
+		r.Header.Set("Origin", g.Origin)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		cookie = nil
+		for _, c := range w.Result().Cookies() {
+			if c.Name == "__Host-baci" {
+				cookie = c
+			}
+		}
+		return w
+	}
+	// httptest peers are 192.0.2.1. Class42 allows twenty attempts per address
+	// per minute; distinct usernames keep the per-user counter out of the way.
+	ipKey := sha256.Sum256([]byte("login-ip:192.0.2.1"))
+	align := func() {
+		t.Helper()
+		if _, e := db.Exec(`UPDATE attempts SET minute=unixepoch()/60 WHERE name=?`, ipKey[:]); e != nil {
+			t.Fatal(e)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		align()
+		if w := login(url.Values{"user": {fmt.Sprintf("ghost%d", i)}, "password": {"wrong"}}); w.Code != 401 {
+			t.Fatalf("attempt %d: got %d, want 401", i+1, w.Code)
+		}
+	}
+	align()
+	if w := login(url.Values{"user": {"ghost20"}, "password": {"wrong"}}); w.Code != 429 {
+		t.Fatalf("address window: got %d, want 429", w.Code)
+	}
+	// A successful Class42 login clears the window and honours remember-me.
+	if _, e = db.Exec(`DELETE FROM attempts`); e != nil {
+		t.Fatal(e)
+	}
+	w := login(url.Values{"user": {"localadmin"}, "password": {"LocalPass"}, "remember": {"1"}})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("remembered login: got %d, want 303", w.Code)
+	}
+	var remembered *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "__Host-baci" {
+			remembered = c
+		}
+	}
+	if remembered == nil {
+		t.Fatal("missing session cookie")
+	}
+	if !remembered.Expires.After(time.Now().Add(13*24*time.Hour)) || !remembered.Expires.Before(time.Now().Add(14*24*time.Hour+2*time.Minute)) {
+		t.Fatalf("remember cookie expires at %v", remembered.Expires)
+	}
+	if remembered.MaxAge != 14*86400 {
+		t.Fatalf("remember cookie max-age %d", remembered.MaxAge)
+	}
+	var ttl int64
+	if e = db.QueryRow(`SELECT expires-unixepoch() FROM sessions`).Scan(&ttl); e != nil {
+		t.Fatal(e)
+	}
+	if ttl < 13*86400 || ttl > 14*86400+120 {
+		t.Fatalf("remembered server ttl %d", ttl)
+	}
+	var attempts int
+	if e = db.QueryRow(`SELECT count(*) FROM attempts`).Scan(&attempts); e != nil {
+		t.Fatal(e)
+	}
+	if attempts != 0 {
+		t.Fatalf("successful login left %d attempt rows", attempts)
+	}
+	w = login(url.Values{"user": {"localadmin"}, "password": {"LocalPass"}})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("plain login: got %d, want 303", w.Code)
+	}
+	var short *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "__Host-baci" {
+			short = c
+		}
+	}
+	if short == nil || !short.Expires.IsZero() || short.MaxAge != 0 {
+		t.Fatalf("default login must set a session cookie: %+v", short)
+	}
+	if e = db.QueryRow(`SELECT expires-unixepoch() FROM sessions`).Scan(&ttl); e != nil {
+		t.Fatal(e)
+	}
+	if ttl < 11*3600 || ttl > 12*3600+120 {
+		t.Fatalf("default server ttl %d", ttl)
 	}
 }

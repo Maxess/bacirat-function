@@ -252,11 +252,11 @@ func digits(s string) string {
 		return c
 	}, s)
 }
-func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string) {
+func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string) bool {
 	s := p.loadSchool()
 	if s == nil {
 		p.loginPage(w, r, 503, "اطلاعات مدرسه یا سال تحصیلی فعال در دسترس نیست. با مدیر مدرسه تماس بگیرید.")
-		return
+		return false
 	}
 	login := strings.TrimSpace(r.PostForm.Get("user"))
 	var u *person
@@ -294,18 +294,20 @@ func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string
 			log.Printf("school-admin-login: %s", reason)
 		}
 		p.loginPage(w, r, 401, "ورود انجام نشد. نقش، نام کاربری یا کد ملی و رمز را بررسی کنید. حساب باید فعال و دارای دسترسی باشد.")
-		return
+		return false
 	}
 	p.logoutTokens(r)
 	t := token(32)
 	h := sha256.Sum256([]byte(t))
-	_, e := p.db.Exec(`INSERT INTO school_sessions VALUES(?,?,?,?,unixepoch()+28800)`, h[:], role, u.ID, u.School.Version)
+	ttl := loginTTL(r)
+	_, e := p.db.Exec(`INSERT INTO school_sessions VALUES(?,?,?,?,unixepoch()+?)`, h[:], role, u.ID, u.School.Version, ttl)
 	if e != nil {
 		p.loginPage(w, r, 503, "ایجاد نشست انجام نشد. دوباره تلاش کنید.")
-		return
+		return false
 	}
-	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Value: t, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, sessionCookie(t, ttl))
 	http.Redirect(w, r, "/portal", 303)
+	return true
 }
 func (p *portal) schoolSession(t string) *person {
 	h := sha256.Sum256([]byte(t))
@@ -698,24 +700,45 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		data["Bots"] = counts
 	}
-	if view == "reports" && (admin || u.Role == "teacher") {
-		var reports []response
-		rows, err := p.db.Query(`SELECT epoch,title,teacher,started,deadline,recording,slot,coalesce(meta,'{}'),coalesce(sent,0) FROM lessons LEFT JOIN roll USING(epoch) WHERE closed=1 OR deadline<=unixepoch() ORDER BY started DESC LIMIT 100`)
+	if view == "reports" {
+		// Class42 rejects every non-staff account with 403 before rendering.
+		if !admin && (u == nil || u.Role != "teacher" && u.Role != "admin") {
+			http.Error(w, "گزارش حضور فقط برای مسئولان مجاز مدرسه است.", http.StatusForbidden)
+			return
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 0 || page > 100000 {
+			page = 0
+		}
+		// Teachers receive their own bucket and managers the whole office
+		// bucket, matching the Class42 report scoping.
+		query := `SELECT epoch,title,teacher,started,deadline,recording,slot,coalesce(meta,'{}'),coalesce(sent,0) FROM lessons LEFT JOIN roll USING(epoch) WHERE (closed=1 OR deadline<=unixepoch())`
+		var args []any
+		if !admin && u.Role != "admin" {
+			query += ` AND teacher=? AND substr(slot,1,?)=?`
+			args = append(args, u.ID, len(u.School.Version)+1, u.School.Version+":")
+		}
+		query += ` ORDER BY started DESC LIMIT ? OFFSET ?`
+		args = append(args, 21, page*20)
+		rows, err := p.db.Query(query, args...)
 		if err != nil {
 			w.WriteHeader(503)
 			return
 		}
 		defer rows.Close()
+		var reports []response
+		more := false
 		for rows.Next() {
+			if len(reports) == 20 {
+				more = true
+				break
+			}
 			var epoch, title, teacher, slot string
 			var start, end int64
 			var rec bool
 			var meta string
 			var sent int64
 			if rows.Scan(&epoch, &title, &teacher, &start, &end, &rec, &slot, &meta, &sent) != nil {
-				continue
-			}
-			if !admin && (teacher != u.ID || !strings.HasPrefix(slot, s.Version+":")) {
 				continue
 			}
 			var roll rollCall
@@ -729,6 +752,10 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			reports = append(reports, response{"Title": title, "Date": time.Unix(start, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04"), "People": people, "Min": roll.Minimum, "Sent": sent > 0, "Epoch": epoch, "Ready": roll.ready() && final.Active > 0 && !final.Recovered, "Recorded": rec, "Pending": err != nil})
 		}
 		data["Reports"] = reports
+		data["Prev"] = max(0, page-1)
+		data["Next"] = page + 1
+		data["Back"] = page > 0
+		data["More"] = more
 	}
 	pages.ExecuteTemplate(w, "dashboard.html", data)
 }

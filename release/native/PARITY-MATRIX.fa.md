@@ -9,7 +9,7 @@
 - ❌ — در native نیست؛ باید در phaseهای بعد port یا معادل‌سازی شود.
 - ➖ — در معماری Go/Pion منسوخ است؛ معادل native دلیل دیگری دارد و قرارداد Class42 حفظ نمی‌شود.
 
-آخرین بازبینی: بر پایهٔ commit ادغام شاخهٔ Class42 (`38f0c54`).
+آخرین بازبینی: پس از ادغام شاخهٔ Class42 (`38f0c54`) و incremental فاز ۲ (ورود/نشست، گزارش‌ها و صفحه‌بندی).
 
 ## ۰. ورود، نشست و نقش‌ها
 
@@ -19,8 +19,8 @@
 | ورود محلی مدیرِ تازه بدون snapshot مدرسه | — (نیاز bridge) | ✅ | `main.go` — `TestDashboardLocalAdminWithoutSchoolSnapshot` |
 | ترتیب دقیق resolution نام مدیر مدرسه با fallback امن | `admins` سپس `{role}s` | ✅ | `auth.go` (`adminLogin`) — `TestAdminNameResolution` |
 | ورود دانش‌آموز با رمز یا سریال شناسنامه | `baciSerialProof` | ✅ | `schoolLogin` با `portal-serial-v1` و `serial_proofs` |
-| محدودیت نرخ ورود (شمارش ۲۰ تلاش در دقیقه برای هر IP) | `login-limit` | 🟡 | فقط قفل تک‌درخواستیِ `p.jobs` با پاسخ 429؛ پنجرهٔ شمارش per-IP ندارد |
-| «مرا به خاطر بسپار» ۱۴ روزه و نشست ۱۲ ساعته | cookie با `until` | 🟡 | نشست‌ها ۸ ساعت ثابت (`unixepoch()+28800`)؛ remember ندارد |
+| محدودیت نرخ ورود (شمارش ۲۰ تلاش در دقیقه برای هر IP) | `login-limit` | ✅ | پنجرهٔ per-IP (۲۰) و per-user (۱۵) در جدول `attempts` با ریست پس از ورود موفق؛ پشت reverse-proxy فقط شمارندهٔ کاربر فعال می‌شود — `TestLoginRateLimitAndRemember` |
+| «مرا به خاطر بسپار» ۱۴ روزه و نشست ۱۲ ساعته | cookie با `until` | ✅ | `loginTTL`/`sessionCookie` (۱۲ ساعت پیش‌فرض، ۱۴ روز با remember) و چک‌باکس در `login.html` — `TestLoginRateLimitAndRemember` |
 | مسدودسازی حساب (`blocked`) و اعمال بلافاصله در هر درخواست | `$s->get('blocked',…)` | ✅ | `routes()` و `users()` — پوشش در `TestSchoolRoles` |
 | باطل‌سازی نشست با تغییر version snapshot مدرسه | `$_SESSION['version']` | ✅ | `schoolSession` (عدم تطابق version → nil) — `TestSchoolSnapshotCacheUsesRevision` |
 | خروج و پاک‌سازی هر دو جدول نشست | `session_destroy` | ✅ | `logoutTokens` / `logout` |
@@ -78,7 +78,7 @@
 
 | قابلیت | مرجع Class42 | وضعیت | شاهد native |
 |---|---|---|---|
-| گزارش جلسات برگزارشده + مدت حضور با صفحه‌بندی | `view=reports` | 🟡 | `history()` با صفحه‌بندی ۲۰تایی، اما فقط برای مدیر (`/admin/history`)؛ دبیر گزارش خودش را نمی‌بیند |
+| گزارش جلسات برگزارشده + مدت حضور با صفحه‌بندی | `view=reports` | ✅ | دبیر bucket خودش، مدیر مدرسه و مدیر کل کل bucket را با صفحه‌بندی ۲۰تایی می‌بینند؛ غیرمسئول 403 می‌گیرد — `TestReportsScopeAndPaging`؛ آرشیو `/admin/history` جدا است |
 | حداقل حضور معتبر (دقیقه) | `attendance_min_minutes` | ✅ | `options.Minimum` + `makeRoll` — `TestWindowAndRoll` |
 | نخستین حضور تأییدشده بدون حدس برای گزارش قدیمی | `cl_first_presence_clock` | ✅ جزئی | `first_seen` از journal موتور (`CompletedBell`) |
 | ارسال خودکار گزارش به مدرسه با retry و backoff | `portal-outbox` | ✅ | `attendanceLoop` + جدول `report_retry` |
@@ -106,7 +106,7 @@
 
 | قابلیت | مرجع Class42 | وضعیت | شاهد native |
 |---|---|---|---|
-| فهرست کاربران مدرسه با صفحه‌بندی ۵۰تایی | `?users=…&offset=` | 🟡 | `view=students/teachers` فهرست کامل را یکجا می‌دهد؛ offset ندارد |
+| فهرست کاربران مدرسه با صفحه‌بندی ۵۰تایی | `?users=…&offset=` | ✅ | بلوک `Accounts` با `page` و پیوند Prev/Next در `dashboard.html` — `TestAccountsPagination` |
 | مسدود/رفع مسدود از داشبورد | `toggle` | ✅ | `users()` |
 | تنظیمات کامل کلاس (تأخیر فیلم، زنگ‌ها، وبکم، ظفیت، اعلان‌ها، حد حضور) | فرم «تنظیمات کلاس» | ✅ | `settings.html` + `saveOptions` — `TestSettingsAccess`، `TestNativeClass42OptionsRoundTrip` |
 | پیش‌فرض کیفیت چهارگانه (نقش × نوع منبع) | `quality.php` | 🟡 | پیش‌فرض‌های موتور هست؛ UI و قرارداد `quality.php` نیست |
@@ -131,7 +131,7 @@
 
 ## شکاف‌های اولویت‌دار برای phaseهای بعد
 
-۱. **فاز ۲ (پرتال و مدل مدرسه):** ساخت کلاس دستی، صفحه‌بندی فهرست کاربران، نمای دبیر از گزارش‌ها، نمای مدیریت کتاب‌ها، ورود/بررسی کتاب، فایل‌ها و منابع کلاس.
+۱. **فاز ۲ (پرتال و مدل مدرسه):** ساخت کلاس دستی، نمای مدیریت کتاب‌ها، ورود/بررسی کتاب، فایل‌ها و منابع کلاس.
 ۲. **فاز ۳ (کلاس زنده):** پورت قرارداد سیمی `api.php` (دست‌کم `status/open/ticket/leave/close/chat/board-*/screen-access/set-*`) و برابری `content.php`، سپس پذیرش browser و Pion/TURN/WAN.
 ۳. **فاز ۴ (گزارش و ضبط):** صفحهٔ detail گزارش، دامنهٔ دبیر، `record-source`، state machine کامل recording با resume، تخصیص per-class گروه‌ها، نمای فیلم غیرمدیر.
 ۴. **فاز ۵ (cutover):** inventory واقعی VPS، backup/rollback، browser role tests و TURN/WAN.

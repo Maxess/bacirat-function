@@ -17,6 +17,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -288,8 +289,20 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 		p.loginPage(w, r, 429, "تعداد درخواست‌ها زیاد است. یک دقیقه دیگر امتحان کنید.")
 		return
 	}
+	// Class42 counts the attempts of one address per minute window and clears
+	// them after a successful login. Behind a reverse proxy the peer address is
+	// the proxy itself, so only the per-user counter applies there and a shared
+	// loopback address cannot lock out the whole school.
+	if ipKey := loginPeerKey(r); ipKey != nil {
+		if p.db.QueryRow(`INSERT INTO attempts VALUES(?,unixepoch()/60,1) ON CONFLICT(name) DO UPDATE SET n=CASE WHEN minute=excluded.minute THEN n+1 ELSE 1 END,minute=excluded.minute RETURNING n`, ipKey).Scan(&count) != nil || count > 20 {
+			p.loginPage(w, r, 429, "تعداد درخواست‌ها زیاد است. یک دقیقه دیگر امتحان کنید.")
+			return
+		}
+	}
 	if role := r.PostForm.Get("role"); role != "" {
-		p.schoolLogin(w, r, role)
+		if p.schoolLogin(w, r, role) {
+			p.clearLoginAttempts(r, loginKey[:])
+		}
 		return
 	}
 	// A fresh local administrator must remain able to manage the school bridge
@@ -308,16 +321,62 @@ func (p *portal) login(w http.ResponseWriter, r *http.Request) {
 	p.logoutTokens(r)
 	t := token(32)
 	hash := sha256.Sum256([]byte(t))
+	ttl := loginTTL(r)
 	_, err := p.db.Exec(`DELETE FROM sessions WHERE expires<=unixepoch()`)
 	if err == nil {
-		_, err = p.db.Exec(`INSERT INTO sessions VALUES(?,?,unixepoch()+28800)`, hash[:], uid)
+		_, err = p.db.Exec(`INSERT INTO sessions VALUES(?,?,unixepoch()+?)`, hash[:], uid, ttl)
 	}
 	if err != nil {
 		p.loginPage(w, r, 503, "ایجاد نشست انجام نشد.")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Value: t, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteStrictMode})
+	p.clearLoginAttempts(r, loginKey[:])
+	http.SetCookie(w, sessionCookie(t, ttl))
 	http.Redirect(w, r, "/", 303)
+}
+
+// loginTTL follows Class42: twelve hours by default and fourteen days when the
+// person asked to stay signed in on this device.
+func loginTTL(r *http.Request) int64 {
+	if r.PostForm.Get("remember") != "" {
+		return 14 * 86400
+	}
+	return 12 * 3600
+}
+
+func sessionCookie(t string, ttl int64) *http.Cookie {
+	c := &http.Cookie{Name: "__Host-baci", Value: t, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteStrictMode}
+	if ttl > 12*3600 {
+		c.Expires = time.Unix(time.Now().Unix()+ttl, 0)
+		c.MaxAge = int(ttl)
+	}
+	return c
+}
+
+// loginPeerKey keys the per-address attempt window. A loopback peer means a
+// reverse proxy owns the connection, so that address is not the client.
+func loginPeerKey(r *http.Request) []byte {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || host == "" {
+		host = r.RemoteAddr
+	}
+	if host == "" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	sum := sha256.Sum256([]byte("login-ip:" + host))
+	return sum[:]
+}
+
+func (p *portal) clearLoginAttempts(r *http.Request, userKey []byte) {
+	if key := loginPeerKey(r); key != nil {
+		p.db.Exec(`DELETE FROM attempts WHERE name=?`, key)
+	}
+	if len(userKey) > 0 {
+		p.db.Exec(`DELETE FROM attempts WHERE name=?`, userKey)
+	}
 }
 func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 	c, e := r.Cookie("__Host-baci")

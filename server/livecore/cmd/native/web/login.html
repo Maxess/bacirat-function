@@ -28,4 +28,5 @@
 <label><input type="radio" name="role" value="admin" {{if eq .Role "admin"}}checked{{end}}><span>مدیر</span></label></div></fieldset>{{end}}
 {{if .Error}}<p role="alert" style="color:#952e21;background:#fff0eb;padding:10px 14px;border-radius:12px;font-size:14px">{{.Error}}</p>{{end}}
 <label><span id="user-label">نام کاربری یا کد ملی</span><input required name="user" value="{{.User}}" autocomplete="username" dir="auto"></label>
-<label><span id="pass-label">رمز عبور</span><input required type="password" name="password" autocomplete="current-password" dir="ltr"></label><button>ورود به پرتال</button></form></section></div></main><script src="/web/login.js"></script></html>
+<label><span id="pass-label">رمز عبور</span><input required type="password" name="password" autocomplete="current-password" dir="ltr"></label>
+<label class="remember"><input type="checkbox" name="remember" value="1">مرا ۱۴ روز در این دستگاه به خاطر بسپار</label><button>ورود به پرتال</button></form></section></div></main><script src="/web/login.js"></script></html>
