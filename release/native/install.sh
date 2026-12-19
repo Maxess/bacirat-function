@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
-# Replace the legacy Class42/LiveKit/PHP stack with one fresh native baci.service.
-# This is a destructive maintenance operation; never run it as a sidecar install.
+# Install a fresh native stack or update an existing native baci.service.
+# --replace is destructive; --update preserves the existing native state.
 set -Eeuo pipefail
 export PATH=${BACI_NATIVE_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
 umask 077
 
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ ${1:-} == --update ]]; then
+  shift
+  exec bash "$script_dir/update.sh" "$@"
+fi
+
 usage() {
   cat <<'EOF'
 Usage:
+  bash install.sh --update --check
+  bash install.sh --update --apply --confirm UPDATE_NATIVE [--backup-dir PATH]
   bash install.sh --check [TLS options]
   bash install.sh --replace --host HOST --cert FULLCHAIN.pem --key PRIVATE.pem \
     [--udp-port 18969] [--network-config PATH] [--backup-dir PATH] \
     [--admin-user admin] --confirm REPLACE_NATIVE
 
 Options:
+  --update                Update an existing native installation (use with --check or --apply)
   --check                 Read-only preflight; makes no changes
   --replace               Back up, replace and retire the legacy Baci stack
   --auto                  Auto-detect portal host and TLS files from this VPS
@@ -29,7 +38,8 @@ Options:
 
 The package directory must contain baci-linux-amd64.gz and SHA256SUMS.
 Set BACI_NATIVE_PACKAGE_DIR to use a different extracted package directory.
-This installer requires the recognized Class42 layout on Ubuntu 24.04 amd64.
+--update uses the adjacent update.sh and preserves the existing native service/state.
+--replace requires the recognized Class42 layout on Ubuntu 24.04 amd64.
 It starts with fresh SQLite; legacy data is archived, never imported.
 It does not apt-purge operating-system packages or remove unrelated accounts.
 EOF
@@ -46,7 +56,6 @@ udp_port=${BACI_NATIVE_UDP_PORT:-18969}
 backup_dir=${BACI_NATIVE_BACKUP_DIR:-}
 admin_user=${BACI_NATIVE_ADMIN_USER:-admin}
 confirm=
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 package_dir=${BACI_NATIVE_PACKAGE_DIR:-$script_dir}
 while [[ $# -gt 0 ]]; do
   case $1 in

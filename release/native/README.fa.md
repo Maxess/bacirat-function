@@ -1,10 +1,12 @@
-# Baci native replacement — preview 0.2
+# Baci native install/update — preview 0.2.2
 
 > این بسته فعلاً pilot است و معادل کامل Class42 نیست. برای scope کامل UI و امکانات، [PARITY.fa.md](PARITY.fa.md) و phaseهای آن را ببینید؛ تا pass شدن acceptanceها نباید از این installer برای production استفاده شود.
 
-این بسته برای **جایگزینی کامل معماری قبلی** ساخته شده است، نه sidecar. پس از اجرا، `baci.service` تنها سرویس Baci است و پرتال، Pion و SQLite در همان یک باینری اجرا می‌شوند. نصب جدید با SQLite خالی شروع می‌شود و هیچ حساب، گزارش، کتاب یا ضبط قدیمی به آن وارد نمی‌شود.
+این بسته برای **جایگزینی کامل معماری قبلی** ساخته شده است، نه sidecar. پس از نصب جدید، `baci.service` تنها سرویس Baci است و پرتال، Pion و SQLite در همان یک باینری اجرا می‌شوند. نصب جدید با SQLite خالی شروع می‌شود و هیچ حساب، گزارش، کتاب یا ضبط قدیمی به آن وارد نمی‌شود.
 
-> هشدار: `--replace` عملیاتی تخریبی و maintenance-window است. فقط روی VPS اختصاصی کلاس با چیدمان شناخته‌شدهٔ Class42 اجرا شود. قبل از آن snapshot خارجی ماشین و دیتابیس نیز بگیرید. این نسخه هنوز acceptance مرورگر واقعی، TURN/WAN و ظرفیت VPS را اثبات نکرده است.
+این نسخه همچنین مسیر جداگانهٔ **update برای نصب native موجود** دارد. `--update` فقط binaryِ `/opt/baci/baci` را به‌روزرسانی می‌کند و unit، SQLite، حساب‌ها، TLS، network، کتاب‌ها، ضبط‌ها و سایر state را جایگزین یا بازنویسی نمی‌کند. `--replace` هرگز به‌عنوان update نصب native موجود استفاده نشود.
+
+> هشدار: `--replace` عملیاتی تخریبی و maintenance-window است. فقط روی VPS اختصاصی کلاس با چیدمان شناخته‌شدهٔ Class42 اجرا شود. قبل از آن snapshot خارجی ماشین و دیتابیس نیز بگیرید. حتی مسیر `--update` هم به maintenance-window و backup نیاز دارد. این نسخه هنوز acceptance مرورگر واقعی، TURN/WAN و ظرفیت VPS را اثبات نکرده است.
 
 ## چه چیزی حذف می‌شود
 
@@ -24,13 +26,15 @@
 
 ## نصب مستقیم از ریپو
 
-`install.sh`، `baci-linux-amd64.gz` و `SHA256SUMS` در همین مسیر نسخه‌بندی شده‌اند. بعد از انتشار، این سه فایل را از یک commit مشخص دانلود و کنار هم بگذارید؛ installer checksum binary را بررسی می‌کند. برای ساخت مجدد بسته نیز:
+`install.sh`، `update.sh`، `easy-install.sh`، `baci-linux-amd64.gz` و `SHA256SUMS` در همین مسیر نسخه‌بندی شده‌اند. بعد از انتشار، فایل‌های package را از یک commit مشخص دانلود و کنار هم بگذارید؛ installer checksum binary را بررسی می‌کند. برای ساخت مجدد بسته نیز:
 
 ```bash
 bash release/native/package.sh /tmp/baci-native-replacement
+# یا نام مخصوص package update:
+bash release/native/package.sh /tmp/baci-native-update
 ```
 
-این دستور binary static، `install.sh`، README، licenses، `SHA256SUMS`، آرشیو tar و checksum را می‌سازد و بستهٔ موجود را بازنویسی نمی‌کند. برای ساخت فقط binary: `bash release/native/build.sh OUTPUT_DIRECTORY`.
+این دستور binary static، هر دو installer، README و PARITY، licenses، `SHA256SUMS`، آرشیو tar و checksum را می‌سازد و بستهٔ موجود را بازنویسی نمی‌کند. برای ساخت فقط binary: `bash release/native/build.sh OUTPUT_DIRECTORY`.
 
 ## حالت ساده با `--auto`
 
@@ -49,6 +53,37 @@ sudo bash install.sh --check --auto
 ```
 
 خروجی `Preflight OK` به معنی تست رسانه یا acceptance production نیست. اگر hostname با portal فعلی متفاوت باشد یا مسیر legacy mount باشد، installer توقف می‌کند.
+
+## به‌روزرسانی نصب native موجود (غیرمخرب)
+
+اگر قبلاً با همین معماری native نصب شده‌اید، **نه** از `--replace` استفاده کنید. پیش‌شرط read-only را اجرا کنید:
+
+```bash
+sudo bash install.sh --update --check
+```
+
+سپس در maintenance-window و پس از backup خارجی ماشین، update را اجرا کنید:
+
+```bash
+sudo bash install.sh --update --apply --confirm UPDATE_NATIVE
+```
+
+می‌توان `update.sh` را مستقیم نیز فراخواند؛ همان گزینه‌ها را دارد. مسیر backup پیش‌فرض `/root/baci-native-update-TIMESTAMP` است و با `--backup-dir PATH` می‌توان مسیر تازهٔ دیگری انتخاب کرد.
+
+### چه چیزی حفظ می‌شود
+
+- `baci.service` و drop-inهای آن، از جمله `ExecStart`، کاربر، گروه، قابلیت‌ها و تنظیمات hardening؛ unit بازنویسی نمی‌شود.
+- `/var/lib/baci` شامل `baci.db`، حساب‌ها و نشست‌ها، school snapshot، books، movies، journal و سایر داده‌ها.
+- `cert.pem`، `key.pem` و `network.json` و تنظیمات NAT/TURN موجود؛ نیازی به وارد کردن دوبارهٔ HOST، cert یا key نیست.
+- وضعیت enabled service تغییر نمی‌کند. اگر سرویس قبل از update inactive بوده باشد، فقط برای health check شروع می‌شود و بعد دوباره stop می‌شود.
+
+فقط `/opt/baci/baci` با binary تازه جایگزین می‌شود. قبل از stop شدن سرویس، package checksum و gzip بررسی می‌شوند؛ بعد از stop، کپی کامل base، state و unit با `diff` تأیید می‌شود. binary تازه داخل همان filesystem staging می‌شود و با rename atomic جایگزین می‌گردد. سپس service start و HTTPS health check انجام می‌شود.
+
+### safety و rollback
+
+Preflight نصب موجود، مسیرهای mount یا symlink، unit غیرمنتظره، بستهٔ خراب و connectionهای فعال native را رد می‌کند. اگر start یا health check ناموفق باشد، installer تلاش می‌کند binary قبلی و state را از backup برگرداند و سرویس قبلی را به وضعیت active یا inactive اولیه برگرداند. backup و treeٔ state ناموفق برای بررسی نگه داشته می‌شوند. اگر rollback خودکار ممکن نباشد، سرویس را stop کرده و از مسیر backup گزارش‌شده recovery دستی انجام دهید؛ داده را حذف نکنید.
+
+این update migration از Class42/PHP/MariaDB نیست و acceptance production را اثبات نمی‌کند. پیش از استفادهٔ عملیاتی، backup/restore واقعی، ورود با حساب موجود، browser، recording، TURN/WAN و reboot persistence را جداگانه آزمون کنید.
 
 ## یک دستور جایگزینی کامل
 
@@ -97,4 +132,4 @@ cat /root/baci-native-backup-TIMESTAMP/initial-admin.txt
 
 ## محدودیت‌ها
 
-این نسخه fresh install است و migration داده را انجام نمی‌دهد. بکاپ old data برای recovery است، نه import خودکار. آزمون real-browser، TURN/WAN، backup/restore، ارسال ربات، ضبط طولانی و ظرفیت واقعی VPS هنوز باید قبل از استفادهٔ عملیاتی تأیید شوند.
+`--replace` fresh install است و migration داده را انجام نمی‌دهد؛ بکاپ old data برای recovery است، نه import خودکار. `--update` فقط binaryِ نصب native موجود را عوض می‌کند و migration legacy انجام نمی‌دهد. آزمون real-browser، TURN/WAN، backup/restore، ارسال ربات، ضبط طولانی و ظرفیت واقعی VPS هنوز باید قبل از استفادهٔ عملیاتی تأیید شوند.
