@@ -72,6 +72,7 @@ func pdfResources(w http.ResponseWriter, r *http.Request) {
 type lessonInput struct {
 	Action, Epoch, Book, Edition string
 	Record                       bool
+	Enabled                      *bool
 	Offset, Length               int64
 }
 

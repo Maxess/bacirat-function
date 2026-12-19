@@ -22,13 +22,13 @@
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
 | ۱. پورتال و authentication | 16 | 2 | 0 | 2 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 14 | 7 | 1 | 1 | 23 |
+| ۲. کلاس زنده (api.php و دوستان) | 16 | 6 | 0 | 1 | 23 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 2 | 0 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 0 | 3 | 6 |
 | ۵. کتاب‌ها و منابع | 5 | 2 | 1 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **51** | **16** | **2** | **7** | **76** |
+| **جمع** | **53** | **15** | **1** | **7** | **76** |
 
 ---
 
@@ -81,8 +81,8 @@
 | `set-quality` کیفیت هر منبع | دبیر/مدیر | WS `Op:quality` + پیش‌فرض‌های `POST /admin/options` | 🟡 | `TestDiagnosticQuality` (جدول وضوح هر منبع Phase 3) |
 | `set-wake` قفل بیداری دستگاه | دبیر | WS `Op:wake` با حالت‌های `live/idle/system` → وضعیت اتاق در `Snapshot.Wake` + پخش `{"Wake":...}` برای همه؛ کلاینت `attention` در `pion-room.js` (پورت `room-attention.js` با idle پنج‌دقیقه‌ای) | ✅ | `TestWakeMode` |
 | `start-recording` شروع ضبط | دبیر/مدیر | `POST /lesson` با `Record:true` → `NativeRecord` | ✅ | `TestFilmControl` |
-| `record-source` انتخاب منبع ضبط | دبیر | — (منبع ضبط یکپارچه) | ❌ | — |
-| `guest-access` فعال‌سازی دعوت مهمان | دبیر/مدیر | `pion-invite` → کد `/guest` | 🟡 | `TestGuestScope` |
+| `record-source` انتخاب منبع ضبط | دبیر | WS `Op:record-view` → انحصار هر منبع (Camera/Screen/ArchiveBoard) در ترکیب فیلم؛ UI «تغییر نمای ضبط» در اتاق | ✅ | `TestTimelineAccess` |
+| `guest-access` فعال‌سازی دعوت مهمان | دبیر/مدیر | `pion-invite` با `enabled`: پیوند درس‌محورِ قابل استفادهٔ چندباره تا پایان زنگ (`guest_links`/`guest_sessions`)، لغو آنی، مهمانِ واردشده تا بستن زنگ می‌ماند؛ دکمهٔ اتاق «دعوت/لغو دعوت مهمان» | ✅ | `TestGuestScope` |
 | `upload` فایل به اتاق | حاضران | `POST /upload` (multipart) — فقط با صندلی در اتاق (`Admitted`)، بودجهٔ Class42 (۱۶/۴۸ مگابایت، ۱۲ فایل)، PDF/PNG/JPEG/WebP؛ ذخیرهٔ خصوصی در `lessons/<epoch>/` + سرو range از همان مسیر کتاب‌ها (`doc-`)؛ UI در پنل «فایل‌های کلاس» | ✅ | `TestBoardUpload` |
 | `book-import` ورود کتاب به اتاق | دبیر/مدیر | جابه‌جایی معماری: کتاب‌ها از قبل محلی‌اند (shelf `books/index.json` + سرو range) و `pion-select` همان «ورود کتاب به اتاق» را بی‌درنگ انجام می‌دهد؛ لولهٔ fetch/queue انتقال اضافی است | ⚙️ | `TestBookSelection` |
 | `content.php` عکس/سند/PDF با مجوز کلاس | کلاس | `GET /pdf` + WS `Op:page` با `Book` | 🟡 | `TestBookSelection` |

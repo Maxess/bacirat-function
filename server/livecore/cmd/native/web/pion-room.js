@@ -2545,7 +2545,19 @@ async function enter(slot){
     if(!closed&&!ready&&!staff&&!document.hidden)waitRetry=setTimeout(()=>{if(!document.hidden&&!ready&&!closed&&!epoch)enter();},Math.min(6000,1800+waitCount++*500)+Math.random()*750);
 }
 if(scheduled){
-    if(staff&&root.dataset.api.startsWith("/lesson?"))recordButton.before(inviteButton=button("دعوت مهمان",async()=>{try{const d=await request("pion-invite",{epoch});prompt("دعوت یک‌بارمصرف · اعتبار پنج دقیقه",new URL(d.invite,location.href).href);}catch{info("دعوت ساخته نشد.");}}));
+    if(staff&&root.dataset.api.startsWith("/lesson?")){let inviteState=null;recordButton.before(inviteButton=button("دعوت مهمان",async()=>{try{
+        if(inviteState){
+            // Class42 guest-access: the lesson link stays valid until the bell
+            // ends — show it again, or revoke it explicitly.
+            if(confirm("پیوند دعوت مهمان فعال است.\n«تأیید» برای نمایش پیوند، «انصراف» برای لغو دعوت.")){
+                prompt("پیوند مهمان · تا پایان این زنگ معتبر",new URL(inviteState,location.href).href);
+            }else{
+                await request("pion-invite",{epoch,enabled:false});inviteState=null;caption(inviteButton,"دعوت مهمان");info("دعوت مهمان لغو شد.");
+            }
+        }else{
+            const d=await request("pion-invite",{epoch});inviteState=d.invite;caption(inviteButton,"پیوند/لغو دعوت مهمان");prompt("پیوند مهمان · تا پایان این زنگ معتبر",new URL(d.invite,location.href).href);
+        }
+    }catch{info("دعوت ساخته نشد.");}}));}
     el('join').remove();
     document.addEventListener('visibilitychange',()=>{if(!staff&&!document.hidden&&!epoch&&!closed)enter();});
     if(staff){

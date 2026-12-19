@@ -525,7 +525,9 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.Staff && b.Action == "pion-invite" {
-		p.invite(w, b.Epoch, u.School.Version+":"+id)
+		// nil Enabled creates-or-returns the lesson link; false revokes it
+		// (Class42 guest-access toggle).
+		p.invite(w, b.Epoch, u.School.Version+":"+id, b.Enabled == nil || *b.Enabled)
 		return
 	}
 	if b.Action == "pion-document" || b.Action == "pion-docinfo" || a.Staff && (b.Action == "pion-books" || b.Action == "pion-select" || b.Action == "pion-docs" || b.Action == "pion-resources" || b.Action == "pion-resource-save" || b.Action == "pion-resource-use" || b.Action == "pion-resource-remove") {
