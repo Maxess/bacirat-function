@@ -52,6 +52,17 @@ func TestDashboardLocalAdminWithoutSchoolSnapshot(t *testing.T) {
 	}
 }
 
+func TestAmbiguousSchoolClassIsDenied(t *testing.T) {
+	s := &school{Year: "Y", Classes: []row{
+		{"id": "3", "name": "A-1", "academic_year": "Y"},
+		{"id": "4", "name": "A/1", "academic_year": "Y"},
+	}}
+	u := person{Role: "admin", User: row{"role": "super_admin"}, School: s}
+	if u.allows(row{"id": "5", "class_name": "A 1", "academic_year": "Y"}) {
+		t.Fatal("ambiguous normalized class was granted access")
+	}
+}
+
 func TestScheduledSchool(t *testing.T) {
 	db, e := sql.Open("sqlite3", ":memory:")
 	if e != nil {
@@ -63,7 +74,7 @@ func TestScheduledSchool(t *testing.T) {
 		t.Fatal(e)
 	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte("testpassword"), 4)
-	snap := `{"academic_years":[{"year_name":"Y","status":1,"is_default":1}],"settings":[],"admins":[{"login_name":"a","login_hash":"x"}],"classes":[{}],"subjects":[],"books":{},"bells":[],"class_schedules":[{"id":5,"class_name":"A","academic_year":"Y","teacher_id":7,"subject_name":"Math"},{"id":6,"class_name":"B","academic_year":"Y","teacher_id":8}],"students":[{"id":4,"academic_year":"Y","class_name":"A","status":"active","login_name":"s","login_hash":"` + string(hash) + `"}],"teachers":[{"id":7,"status":1,"login_name":"t","login_hash":"` + string(hash) + `"}]}`
+	snap := `{"academic_years":[{"year_name":"Y","status":1,"is_default":1}],"settings":[],"admins":[{"login_name":"a","login_hash":"x"}],"classes":[{"id":3,"name":"A","academic_year":"Y"},{"id":4,"name":"B","academic_year":"Y"}],"subjects":[],"books":{},"bells":[],"class_schedules":[{"id":5,"class_name":"A","academic_year":"Y","teacher_id":7,"subject_name":"Math"},{"id":6,"class_name":"B","academic_year":"Y","teacher_id":8}],"students":[{"id":4,"academic_year":"Y","class_name":"A","status":"active","login_name":"s","login_hash":"` + string(hash) + `"}],"teachers":[{"id":7,"status":1,"login_name":"t","login_hash":"` + string(hash) + `"}]}`
 	if _, e = stage(db, snap); e != nil {
 		t.Fatal(e)
 	}

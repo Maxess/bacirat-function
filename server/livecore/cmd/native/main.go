@@ -121,6 +121,7 @@ func main() {
 	proxy := flag.Bool("local-proxy", false, "HTTP only behind local HTTPS proxy on 127.0.0.1:7896")
 	udp := flag.Uint("udp", 18969, "shared UDP port (0 disables the shared mux)")
 	networkConfig := flag.String("network-config", "", "private JSON Network for NAT/TURN; overrides -udp/-ip")
+	schoolConfig := flag.String("school-config", defaultSchoolBridgeConfig, "private school bridge URL/key JSON; optional")
 	ip := flag.String("ip", "", "public IPv4 for NAT")
 	title := flag.String("title", "کلاس ۴۵", "room name")
 	add := flag.String("add", "", "create user and print generated password")
@@ -179,6 +180,8 @@ func main() {
 	if e != nil || u.Hostname() == "" || *origin != "https://"+u.Host {
 		log.Fatal("expected HTTPS origin")
 	}
+	schoolBridge, e := loadSchoolBridge(*schoolConfig)
+	check(e)
 	check(os.MkdirAll("journal", 0700))
 	g := livecore.NewGateway(*origin, "journal")
 	netCfg, e := readNetworkConfig(*networkConfig, livecore.Network{SharedUDP: uint16(*udp), PublicIP: *ip})
@@ -187,12 +190,7 @@ func main() {
 	defer g.Stop()
 	check(os.MkdirAll("movies", 0700))
 	g.Movies = "movies"
-	p := &portal{books: readBooks(), db: db, g: g, title: *title, jobs: make(chan struct{}, 2)}
-	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
-		raw, err := os.ReadFile(dir + "/school.json")
-		check(err)
-		check(json.Unmarshal(raw, &p.schoolBridge))
-	}
+	p := &portal{books: readBooks(), db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge}
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

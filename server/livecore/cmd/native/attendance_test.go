@@ -28,6 +28,40 @@ func TestWindowAndRoll(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+func TestClass42ScheduleLabels(t *testing.T) {
+	// This is the shape emitted by exportSchool through class-bridge.php:
+	// numbered bell hours, school rows and differently formatted class labels.
+	s := parseSchool(`{
+		"academic_years":[{"year_name":"1405-1406","status":1,"is_default":1}],
+		"settings":[],"admins":[{"id":1,"role":"super_admin","status":1,"login_name":"admin","login_hash":"hash"}],
+		"classes":[{"id":"3","name":"هفتم ۱","academic_year":"1405-1406"}],
+		"class_schedules":[{"id":"5","class_name":"هفتم/۱","academic_year":"1405/1406","day_of_week":"چهار_شنبه","period_num":"زنگ-پنجم","subject_name":"ریاضی","teacher_id":"7"}],
+		"students":[{"id":"4","first_name":"مینا","last_name":"امینی","class_name":"هفتم-۱","status":"active","academic_year":"1405-1406","login_name":"4","login_hash":"hash"}],
+		"teachers":[{"id":"7","status":1,"login_name":"7","login_hash":"hash"}],
+		"subjects":[],"books":{},"bells":{"5":{"start":"08:00","end":"09:00"}}
+	}`)
+	if s == nil || len(s.Slots) != 1 {
+		t.Fatal("valid school snapshot was not parsed")
+	}
+	slot := s.Slots[0]
+	student := s.account("student", "login_name", "4")
+	if student == nil || !student.allows(slot) {
+		t.Fatal("Class42-equivalent class label was denied")
+	}
+	now := time.Date(2026, 12, 16, 8, 30, 0, 0, tehran) // Wednesday, Tehran time.
+	label, _, available := s.window(slot, now)
+	if !available || label != "08:00 – 09:00" {
+		t.Fatalf("weekly bell was not recognized: %q, %v", label, available)
+	}
+	if !sameDay(slot.S("day_of_week"), now) || schoolPeriodKey(slot.S("period_num")) != "5" {
+		t.Fatal("day or period normalization differs from Class42")
+	}
+	roll := makeRoll(s, slot, now, 5)
+	if !roll.ready() || roll.ClassID != 3 || len(roll.Roster) != 1 || roll.Roster["student-4"] == "" {
+		t.Fatalf("normalized class did not produce the school roster: %+v", roll)
+	}
+}
+
 func TestBookSelection(t *testing.T) {
 	t.Chdir(t.TempDir())
 	db, e := sql.Open("sqlite3", ":memory:")

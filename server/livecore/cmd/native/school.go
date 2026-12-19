@@ -19,7 +19,10 @@ import (
 )
 
 // Class42 signs the exact JSON bytes with the ASCII key, not the decoded hex.
-type bridge struct{ URL, Key string }
+type bridge struct {
+	URL string `json:"url"`
+	Key string `json:"key"`
+}
 
 func sign(key, body string) string {
 	m := hmac.New(sha256.New, []byte(key))
@@ -29,10 +32,17 @@ func sign(key, body string) string {
 func (b bridge) fetch(ctx context.Context, tr http.RoundTripper) (string, error) {
 	return b.exchange(ctx, tr, "snapshot", map[string]int{"groupSync": 1})
 }
-func (b bridge) exchange(ctx context.Context, tr http.RoundTripper, action string, data any) (string, error) {
+func (b bridge) validate() error {
 	u, e := url.Parse(b.URL)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(b.Key) != 64 {
-		return "", errors.New("invalid bridge configuration")
+		return errors.New("invalid bridge configuration")
+	}
+	return nil
+}
+
+func (b bridge) exchange(ctx context.Context, tr http.RoundTripper, action string, data any) (string, error) {
+	if e := b.validate(); e != nil {
+		return "", e
 	}
 	nonce := token(24)
 	body, _ := json.Marshal(map[string]any{"action": action, "at": time.Now().Unix(), "nonce": nonce, "data": data})

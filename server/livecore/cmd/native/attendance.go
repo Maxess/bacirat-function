@@ -107,18 +107,34 @@ func norm(s string) string {
 	return strings.NewReplacer(" ", "", "‌", "", "ي", "ی", "ك", "ک").Replace(digits(s))
 }
 func sameDay(s string, t time.Time) bool {
-	return norm(s) == []string{"یکشنبه", "دوشنبه", "سهشنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"}[t.Weekday()]
+	days := [...]string{"یکشنبه", "دوشنبه", "سهشنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"}
+	return schoolClassKey(s) == schoolClassKey(days[t.Weekday()])
 }
-func (s *school) window(slot row, now time.Time) (string, time.Time, bool) {
-	k := strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(norm(slot.S("period_num")), "زنگ"), "ساعت"), "0")
-	for i, v := range strings.Fields("اول دوم سوم چهارم پنجم ششم هفتم هشتم نهم دهم یازدهم دوازدهم") {
-		if k == v {
-			k = strconv.Itoa(i + 1)
-		}
-	}
+
+// bellForPeriod accepts the object emitted by PHP for numbered bell hours and
+// also a JSON list, whose numeric indexes have the same meaning in PHP.
+func bellForPeriod(raw json.RawMessage, period string) (row, bool) {
 	var bells map[string]row
-	json.Unmarshal(s.Bells, &bells)
-	pair := bells[k]
+	if json.Unmarshal(raw, &bells) == nil {
+		pair, ok := bells[period]
+		return pair, ok && pair != nil
+	}
+	var list []row
+	if json.Unmarshal(raw, &list) != nil {
+		return nil, false
+	}
+	index, err := strconv.Atoi(period)
+	if err != nil || index < 0 || index >= len(list) || list[index] == nil {
+		return nil, false
+	}
+	return list[index], true
+}
+
+func (s *school) window(slot row, now time.Time) (string, time.Time, bool) {
+	pair, ok := bellForPeriod(s.Bells, schoolPeriodKey(slot.S("period_num")))
+	if !ok {
+		return "", time.Time{}, false
+	}
 	date := now.Format("2006-01-02 ")
 	start, e := time.ParseInLocation("2006-01-02 15:04", date+digits(pair.S("start")), tehran)
 	end, e2 := time.ParseInLocation("2006-01-02 15:04", date+digits(pair.S("end")), tehran)
@@ -136,17 +152,30 @@ type rollCall struct {
 
 func makeRoll(s *school, v row, t time.Time, min int) rollCall {
 	m := rollCall{token(16), v.S("class_name"), s.Year, v.S("subject_name"), t.Format("2006-01-02"), v.S("period_num"), 0, min, map[string]string{}}
+	classKey := schoolClassKey(m.Class)
+	seenClass := false
+	validClass := classKey != ""
 	for _, c := range s.Classes {
-		if c.S("academic_year") == m.Year && c.S("name") == m.Class {
-			if m.ClassID != 0 {
-				m.ClassID = 0
-				break
-			}
-			m.ClassID, _ = strconv.Atoi(c.S("id"))
+		if c.S("academic_year") != m.Year || schoolClassKey(c.S("name")) != classKey {
+			continue
 		}
+		if seenClass {
+			validClass = false
+			break
+		}
+		seenClass = true
+		id, err := strconv.Atoi(c.S("id"))
+		if err != nil || id < 1 {
+			validClass = false
+			break
+		}
+		m.ClassID = id
+	}
+	if !seenClass || !validClass {
+		m.ClassID = 0
 	}
 	for _, u := range s.Students {
-		if u.S("academic_year") == m.Year && u.S("class_name") == m.Class && u.S("status") == "active" {
+		if classKey != "" && u.S("academic_year") == m.Year && schoolClassKey(u.S("class_name")) == classKey && u.S("status") == "active" {
 			m.Roster["student-"+u.S("id")] = u.Name()
 		}
 	}

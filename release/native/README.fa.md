@@ -1,4 +1,4 @@
-# Baci native install/update — preview 0.2.3
+# Baci native install/update — preview 0.2.4
 
 > این بسته فعلاً pilot است و معادل کامل Class42 نیست. برای scope کامل UI و امکانات، [PARITY.fa.md](PARITY.fa.md) و phaseهای آن را ببینید؛ تا pass شدن acceptanceها نباید از این installer برای production استفاده شود.
 
@@ -26,7 +26,7 @@
 
 ## نصب مستقیم از ریپو
 
-`install.sh`، `update.sh`، `easy-install.sh`، `baci-linux-amd64.gz` و `SHA256SUMS` در همین مسیر نسخه‌بندی شده‌اند. بعد از انتشار، فایل‌های package را از یک commit مشخص دانلود و کنار هم بگذارید؛ installer checksum binary را بررسی می‌کند. برای ساخت مجدد بسته نیز:
+`install.sh`، `update.sh`، `easy-install.sh`، `school-bridge.sh`، `baci-linux-amd64.gz` و `SHA256SUMS` در همین مسیر نسخه‌بندی شده‌اند. بعد از انتشار، فایل‌های package را از یک commit مشخص دانلود و کنار هم بگذارید؛ installer checksum binary را بررسی می‌کند. برای ساخت مجدد بسته نیز:
 
 ```bash
 bash release/native/package.sh /tmp/baci-native-replacement
@@ -129,6 +129,28 @@ cat /root/baci-native-backup-TIMESTAMP/initial-admin.txt
 ```
 
 پس از ورود، همگام‌سازی مدرسه را با JSON امضاشده و آزمون جداگانه انجام دهید. برای NAT/TURN و تمدید گواهی، چون Caddy قدیم حذف شده است، باید مسیر renewal جدیدی تنظیم شود.
+
+## همگام‌سازی با پلاگین کلاس مجازی مدرسه
+
+native به MariaDB یا جدول‌های مدرسه وصل نمی‌شود. منبع اطلاعات همان پل امضاشدهٔ افزونهٔ کلاس مجازی سایت مدرسه است: `plugins/class-bridge.php`. در مدیر افزونه‌ها، `portal_origin` باید نشانی HTTPS native باشد، `bridge_sync` فعال باشد و ساعت زنگ‌ها در تنظیمات افزونه ثبت شده باشد. کلید مشترک را فقط از همان پنل و فقط روی ماشین native وارد کنید؛ کلید را در چت، آرگومان فرمان یا لاگ نگذارید.
+
+از بستهٔ استخراج‌شدهٔ native روی ماشین، فایل JSON را با دو ورودی مخفی بسازید (نشانی کامل پل، نه فقط دامنهٔ سایت):
+
+```bash
+umask 077
+read -rp 'School bridge URL: ' url
+read -rsp 'Shared key: ' key; echo
+printf '%s\n%s\n' "$url" "$key" | python3 -c 'import json,sys; print(json.dumps({"url":sys.stdin.readline().strip(),"key":sys.stdin.readline().strip()}))' > /root/baci-school.json
+unset url key
+chmod 600 /root/baci-school.json
+bash school-bridge.sh --check < /root/baci-school.json
+bash school-bridge.sh --apply < /root/baci-school.json
+systemctl restart baci.service
+```
+
+`--apply` فقط `/etc/baci-native/school.json` را با دسترسی مناسب کاربر سرویس نصب می‌کند؛ unit، SQLite، حساب‌ها، TLS و network را تغییر نمی‌دهد و service را restart نمی‌کند. restart بالا فقط برای بارگذاری credential است. سپس با مدیر محلی یا مدیر مدرسه وارد `/admin/settings` شوید و «همگام‌سازی با مدرسه» را بزنید. `school-bridge.sh --status` فقط شمار ردیف‌های snapshot را چاپ می‌کند.
+
+برنامهٔ هفتگی از `class_schedules` و `bells` همین snapshot ساخته می‌شود. پس از sync، سال تحصیلی فعال، نام کلاس، روز و شمارهٔ زنگ را در داشبورد بررسی کنید. برای شروع دستی زنگ‌های خارج از ساعت، گزینه‌های مربوطه را در همان تنظیمات فعال کنید؛ دانش‌آموز فقط طبق سیاست حضور می‌تواند وارد شود. sync موفق به‌تنهایی معادل acceptance کامل Class42 نیست و phasesهای `PARITY.fa.md` همچنان لازم‌اند.
 
 ## محدودیت‌ها
 

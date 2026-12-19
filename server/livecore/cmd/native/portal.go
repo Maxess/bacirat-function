@@ -209,8 +209,27 @@ func (s *school) account(role, field, value string) *person {
 	}
 	return nil
 }
+func (s *school) validClassKey(year, key string) bool {
+	if key == "" {
+		return false
+	}
+	found := false
+	for _, c := range s.Classes {
+		if c.S("academic_year") != year || schoolClassKey(c.S("name")) != key {
+			continue
+		}
+		id, err := strconv.Atoi(c.S("id"))
+		if err != nil || id < 1 || id > 2147483647 || found {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func (u *person) allows(v row) bool {
-	if v.S("academic_year") != u.School.Year || v.S("class_name") == "" || v.S("id") == "" {
+	classKey := schoolClassKey(v.S("class_name"))
+	if v.S("academic_year") != u.School.Year || !u.School.validClassKey(u.School.Year, classKey) || v.S("id") == "" {
 		return false
 	}
 	if u.Role == "admin" {
@@ -219,7 +238,8 @@ func (u *person) allows(v row) bool {
 	if u.Role == "teacher" {
 		return v.S("teacher_id") == u.ID
 	}
-	return u.Role == "student" && u.User.S("class_name") == v.S("class_name")
+	studentClass := schoolClassKey(u.User.S("class_name"))
+	return u.Role == "student" && studentClass != "" && studentClass == classKey
 }
 func digits(s string) string {
 	return strings.Map(func(c rune) rune {
