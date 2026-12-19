@@ -30,7 +30,7 @@ native موجود authentication محلی/school، school snapshot، dashboard �
 4. reports detail، pagination، repeat lessons و delivery states کامل.
 5. recording controls، interruption recovery، retry/cancel/resume و recording API.
 6. users/blocking، settings کامل، monitoring/capacity/quality و notification providers.
-7. school sync و session invalidation با semantics کامل Class42.
+7. school sync با semantics کامل Class42 — نشست‌ها پس از sync پابرجا می‌مانند (sync در Class42 هم نشستی را باطل نمی‌کند) و حساب‌هایی که دادهٔ جدید حذف یا مسدود کرده بلافاصله قطع می‌شوند.
 
 ## Phaseها و تعریف اتمام
 
@@ -48,7 +48,7 @@ native موجود authentication محلی/school، school snapshot، dashboard �
 - ✅ `upload` تخته: `POST /upload` با بودجه و دروازهٔ صندلی اتاق (بسته شد).
 - ✅ `class-files` (ذخیره/استفاده/حذف منابع کلاس): `classdocs` + پنل فایل‌های کلاس (بسته شد).
 - باقی‌مانده‌های ❌ پورتالی: ندارد (`book-import` → ⚙️، `create-xclass` → ✅).
-- school sync signed و invalidation session طبق Class42.
+- school sync signed، بدونِ ابطالِ نشست‌ها (طبق Class42؛ حساب‌های تغییریافته در دادهٔ جدید همان لحظه قطع می‌شوند).
 - tests role matrix و pagination.
 
 ### Phase 3 — live classroom و Pion API

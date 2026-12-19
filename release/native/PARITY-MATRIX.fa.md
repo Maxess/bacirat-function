@@ -140,7 +140,7 @@
 | دریافت snapshot با HMAC، nonce و دفاع replay | سیستم | `bridge.exchange`/`sign` با `X-Baci` | ✅ | `TestSchoolBridge` |
 | `bootstrap` سخت‌گیرانه در برابر `sync` آزاد | مدیر | `validateSchool` فقط در bootstrap؛ `stage`/`inspect` همیشه | ✅ | `TestSchoolSnapshotLifecycle`, `TestSchoolRoles` |
 | انتخاب سال تحصیل فعال بدون ابهام | سیستم | `parseSchool` (is_default + status + `current_academic_year`) | ✅ | `TestClass42ScheduleLabels` |
-| نسخهٔ snapshot و ابطال نشست‌ها با تغییر مدرسه | سیستم | `school_sessions.version` + hash نسخهٔ payload | ✅ | `TestSchoolSnapshotLifecycle` |
+| نسخهٔ snapshot و رفتار نشست‌ها با تغییر مدرسه | سیستم | نشست‌ها با sync زنده می‌مانند (sync در Class42 هم نشستی را باطل نمی‌کند)؛ `personFromRow` علیه دادهٔ جدید: حسابِ حذف/مسدودشده همان لحظه قطع؛ نسخهٔ payload فقط برای کش | ✅ | `TestSchoolSnapshotLifecycle` (بقا پس از sync + قطع با مسدودسازی)، `TestScheduledSchool` |
 | `store.php` KV چندbucket با تراکنش | سیستم | جدول‌های SQLite (`blocked`, `attempts`, `roll`, …) | ✅ | `TestFreshInstallation` |
 | `calendar.php` برنامهٔ هفتگی و پنجرهٔ زنگ | سیستم | `schedule.go` (`window`, `bellForPeriod`, `schoolPeriodKey`) | ✅ | `TestWindowAndRoll` |
 | نرمال‌سازی برچسب کلاس/سال (اعربی، جداکننده‌ها، اعداد فارسی) | سیستم | `normalizeYear`, `schoolClassKey`, `digits` | ✅ | `TestClass42ScheduleLabels`, `TestAmbiguousSchoolClassIsDenied` |
@@ -185,7 +185,7 @@
 | `TestRouteAuthorizationMatrix` | ماتریس ۱۰ نقش × ۱۰ مسیر (کد پاسخ هر ترکیب) |
 | `TestAuthenticationLifecycle` | ورودهای ناموفق/غیرفعال، serial proof، انقضای نشست، logout سمت سرور |
 | `TestFreshInstallation` | دیتابیس خالی: صفحهٔ ورود بدون نقش مدرسه، ورود مدرسه ۵۰۳، مدیر محلی، sync بدون bridge |
-| `TestSchoolSnapshotLifecycle` | revision فقط با تغییر payload، ردِ snapshot نامعتبر، ابطال نشست با تغییر نسخه |
+| `TestSchoolSnapshotLifecycle` | revision فقط با تغییر payload، ردِ snapshot نامعتبر، بقای نشست پس از sync و قطع آن با مسدودسازی حساب |
 | `TestSchoolRoles`, `TestRolesAndEpoch`, `TestSettingsAccess`, `TestSchoolBridge`, `TestAdminNameResolution`, `TestGuestScope` | پوشش‌های پیشین authentication/authorization |
 | `TestBoardWire`, `TestDiagnosticQuality`, `TestPilotLimitsAndMediaRevocation` (بستهٔ `baci/livecore`) | قرارداد WS تخته/کیفیت/مجوزها |
 | `TestWindowAndRoll`, `TestClass42ScheduleLabels`, `TestBookSelection`, `TestNativeClass42OptionsRoundTrip`, `TestFilmControl`, `TestBotInventory` | حضور، برنامه، کتاب، تنظیمات، فیلم و گروه‌ها |

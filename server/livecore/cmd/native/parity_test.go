@@ -245,15 +245,29 @@ func TestSchoolSnapshotLifecycle(t *testing.T) {
 		t.Fatal("invalid snapshot replaced staged data")
 	}
 
-	// Sessions are bound to the snapshot version: a further change logs every
-	// school session out until it signs in again.
+	// Sessions follow the CURRENT snapshot's data instead of being bound to
+	// its version: a sync (manual or the auto-sync, during the operating
+	// day) keeps the school signed in, while accounts the new snapshot
+	// deactivates or removes stop on the next request — personFromRow
+	// re-checks status, year and permissions against the live school.
 	student := f.schoolLogin("student", "321", "012345")
 	f.do(student, "GET", "/portal", "", 200)
 	if _, err := stage(f.db, strings.Replace(modified, "مدرسهٔ تازه", "مدرسهٔ سوم", 1)); err != nil {
 		t.Fatal(err)
 	}
+	f.do(student, "GET", "/portal", "", 200)
+	f.do(student, "GET", "/lesson?slot=28", "", 200)
+
+	// Deactivating this account in a further sync ends its session at once.
+	blocked := strings.Replace(f.snapshot,
+		`"academic_year": "1405/1406", "status": "active", "class_name": "A", "serial_proofs"`,
+		`"academic_year": "1405/1406", "status": "blocked", "class_name": "A", "serial_proofs"`, 1)
+	if blocked == f.snapshot {
+		t.Fatal("fixture student row not found")
+	}
+	if _, err := stage(f.db, blocked); err != nil {
+		t.Fatal(err)
+	}
 	f.do(student, "GET", "/portal", "", 303)
 	f.do(student, "GET", "/lesson?slot=28", "", 401)
-	student = f.schoolLogin("student", "321", "012345")
-	f.do(student, "GET", "/portal", "", 200)
 }

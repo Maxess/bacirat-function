@@ -379,14 +379,22 @@ func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string
 }
 func (p *portal) schoolSession(t string) *person {
 	h := sha256.Sum256([]byte(t))
-	var role, id, v string
-	if p.db.QueryRow(`SELECT role,person,version FROM school_sessions WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&role, &id, &v) != nil {
+	var role, id string
+	if p.db.QueryRow(`SELECT role,person FROM school_sessions WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&role, &id) != nil {
 		return nil
 	}
 	s := p.loadSchool()
-	if s == nil || s.Version != v {
+	if s == nil {
 		return nil
 	}
+	// A sync may replace the snapshot a session was created under at any
+	// moment. Binding the session to that snapshot's version logged the whole
+	// school out on every sync — including the auto-sync — in the middle of
+	// the operating day (and the admin who just synced). Account state is
+	// already re-checked against the CURRENT school on this path:
+	// personFromRow refuses deactivated teachers, removed people and students
+	// of another year, so sessions follow the new data while accounts the new
+	// snapshot drops die with it.
 	return s.account(role, "id", id)
 }
 
@@ -394,8 +402,10 @@ type schoolSessionContextKey struct{}
 type schoolSessionContext struct{ person *person }
 
 // identifySchoolRequest memoizes only the current HTTP request. It is not a
-// cross-request authentication cache: logout, expiry, blocking and school
-// version changes are still checked by the normal request path.
+// cross-request authentication cache: logout, expiry, blocking and the
+// account state of the current snapshot are still checked by the normal
+// request path (schoolSession resolves against the live school, so a sync
+// keeps sessions alive while deactivating accounts immediately).
 func (p *portal) identifySchoolRequest(r *http.Request) *http.Request {
 	if _, ok := r.Context().Value(schoolSessionContextKey{}).(schoolSessionContext); ok {
 		return r

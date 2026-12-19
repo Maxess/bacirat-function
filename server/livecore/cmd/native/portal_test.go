@@ -127,5 +127,8 @@ func TestScheduledSchool(t *testing.T) {
 	if _, e = stage(db, strings.Replace(snap, "Math", "Math2", 1)); e != nil {
 		t.Fatal(e)
 	}
-	call("GET", "/lesson?slot=5", "", 401)
+	// A sync must not end sessions: the same cookie still opens the lesson
+	// against the new snapshot (accounts the new data drops die via
+	// personFromRow instead — see TestSchoolSnapshotLifecycle).
+	call("GET", "/lesson?slot=5", "", 200)
 }
