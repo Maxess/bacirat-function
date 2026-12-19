@@ -505,6 +505,9 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
 			return
 		}
+		// Best-effort archive for the report views; attendanceLoop retries
+		// while the engine journal is still settling.
+		_, _ = p.archiveLesson(q.Epoch)
 		out.Encode(response{"ok": true})
 		return
 	}
@@ -559,9 +562,15 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	h := sha256.Sum256([]byte(c.Value))
 	var access int
-	admin := p.db.QueryRow(`SELECT staff FROM users JOIN sessions ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&access) == nil && access == 2
+	localOK := p.db.QueryRow(`SELECT staff FROM users JOIN sessions ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&access) == nil
+	admin := localOK && access == 2
 	u := p.requestSchoolSession(r)
 	admin = admin || u.super()
+	// The report view is its own page: roles gate it before any schedule work.
+	if r.URL.Query().Get("view") == "reports" {
+		p.renderReports(w, r, u, admin, localOK, access)
+		return
+	}
 	if !admin && u == nil {
 		http.Redirect(w, r, "/", 303)
 		return

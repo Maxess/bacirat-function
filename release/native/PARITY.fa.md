@@ -42,7 +42,9 @@ native موجود authentication محلی/school، school snapshot، dashboard �
 
 ### Phase 2 — portal و school model
 
+- ✅ گزارش دبیر: `GET /portal?view=reports` با بایگانی `history.teacher` و فرم ارسال ادمین (بسته شد؛ جزئیات در [PARITY-MATRIX](PARITY-MATRIX.fa.md)).
 - port dashboard، classes، users، subjects، books و settings به Go templates/SQLite.
+- باقی‌مانده‌های ❌ پورتالی: `set-wake`، `upload`/`resource-save/remove`، `book-import`، `create-xclass`.
 - school sync signed و invalidation session طبق Class42.
 - tests role matrix و pagination.
 

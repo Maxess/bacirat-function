@@ -21,14 +21,14 @@
 
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
-| ۱. پورتال و authentication | 14 | 3 | 3 | 0 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 11 | 5 | 7 | 0 | 23 |
-| ۳. گزارش‌ها، حضور و اعلان | 3 | 3 | 1 | 0 | 7 |
+| ۱. پورتال و authentication | 15 | 2 | 2 | 1 | 20 |
+| ۲. کلاس زنده (api.php و دوستان) | 11 | 7 | 5 | 0 | 23 |
+| ۳. گزارش‌ها، حضور و اعلان | 5 | 1 | 1 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 1 | 2 | 6 |
 | ۵. کتاب‌ها و منابع | 3 | 1 | 4 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
-| ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 1 | 0 | 5 |
-| **جمع** | **42** | **15** | **17** | **2** | **76** |
+| ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
+| **جمع** | **45** | **14** | **13** | **4** | **76** |
 
 ---
 
@@ -41,13 +41,13 @@
 | `route=font` — فونت وازرماتن | همه | `GET /web/*` با فونت محلی Shabnam | ✅ | — |
 | `route=asset` — JS/CSS با `v=portal-529` | همه | `GET /web/*` از FS جاسازی‌شده؛ `max-age=300` | ✅ | `TestStaticAssetsSkipPrivateSessionLookup` |
 | `route=pdf` — PDF.js از `pdf-resources.zip` | کلاس | `GET /pdf` از `books/pdf-resources.zip` | ✅ | — |
-| `route=events` — SSE رویدادها | کلاس | — | ❌ | — |
+| `route=events` — گیرندهٔ webhook LiveKit (HS256؛ `room_started/joined/left/aborted/finished`) | کلاس | — (جابه‌جایی معماری: موتور Pion رویدادها را خودش تولید می‌کند و رابط وب‌هوکی وجود ندارد) | ⚙️ | — |
 | `route=recording` → `recording-api.php` | سیستم/دبیر | — (بخش ۴) | ❌ | — |
 | `POST /login` با `role` — سقف ۲۰/دقیقه به‌ازای IP، `remember` ۱۴ روزه، serial proof دانش‌آموز | همه | `POST /login` — سقف ۱۵/دقیقه به‌ازای نام کاربری + semaphore هم‌زمانی + serial proof با HMAC | ✅ | `TestAuthenticationLifecycle`, `TestSchoolRoles`, `TestArgonPHP` |
 | `POST logout` — نابودی session سمت سرور | همه | `POST /logout` — حذف `sessions` و `school_sessions` | ✅ | `TestAuthenticationLifecycle` |
 | `GET /` — داشبورد با برنامهٔ امروز و زنگ زنده | همه | `GET /portal`؛ `GET /` برای session مدرسه‌ای ۳۰۳ به `/portal` | ✅ | `TestRouteAuthorizationMatrix` |
 | `?app=room&view=classes` + `action=create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | — | ❌ | — |
-| `?view=reports` فهرست و جزئیات با صفحه‌بندی `before` | دبیر (bucket خودش) | `GET /admin/history` فقط مدیر کل/محلی؛ داشبورد `view=reports` فقط فهرست People | 🟡 | `TestRouteAuthorizationMatrix` (دبیر روی history: ۴۰۳) |
+| `?view=reports` فهرست و جزئیات با صفحه‌بندی `before` | دبیر (bucket خودش) | `GET /portal?view=reports` — دبیر زنگ‌های خودش (`history.teacher`)، مدیر کل/محلی همه، مدیر کلاس همه بدون ارسال، دانش‌آموز ۴۰۳؛ زنگ‌های بستهٔ بایگانی‌نشده همین‌جا بایگانی می‌شوند؛ فرم ارسال برای ردیف‌های `Ready` | ✅ | `TestDashboardReportsAccess`, `TestRouteAuthorizationMatrix` |
 | `?view=textbooks` مدیریت کتاب‌ها | مدیر کلاس | داشبورد `view=books` (فهرست shelf از snapshot) | 🟡 | `TestScheduledSchool` (لیست) |
 | `?view=recordings` تخصیص گروه‌ها و ضبط | مدیر کل | `GET /admin/films` + گروه‌ها از `groupBox` رمزنگاری‌شده | 🟡 | `TestFilmControl`, `TestBotInventory` |
 | `?users=student\|teacher&offset=` فهرست صفحه‌بندی‌شده | مدیر | `GET /admin/users` → داشبورد `?view=students\|teachers&page=` | ✅ | `TestRouteAuthorizationMatrix` |
@@ -65,11 +65,11 @@
 
 | اکشن مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
 |---|---|---|---|---|
-| `status` وضعیت یکپارچهٔ اتاق | همه | — (وضعیت از hello سمت WS و داشبورد می‌آید) | ❌ | — |
+| `status` وضعیت یکپارچهٔ اتاق | همه | hello سمت WS (وضعیت زنگ و حقوق) + `pion-ticket` با `waiting:true` (ورود در صف) + زنگ زنده در `GET /portal`؛ بستهٔ `touch/reconcile/purge` ندارد | 🟡 | `TestRolesAndEpoch`, `TestWindowAndRoll` |
 | `open` باز کردن زنگ (محدودیت تکرار با `repeat_bells`) | دبیر/مدیر | `POST /lesson` با `pion-open` + محدودیت `RepeatBells` | ✅ | `TestSchoolRoles` |
 | `ticket` بلیط ورود به رسانه | همه | `POST /lesson` و `POST /` با `pion-ticket`؛ `POST /ticket` | ✅ | `TestRouteAuthorizationMatrix`, `TestRolesAndEpoch` |
 | `close` بستن زنگ | دبیر/مدیر | `pion-close` → `EndNative` + بستن زنگ | ✅ | `TestRolesAndEpoch` |
-| `leave` خروج اعلام‌شده | همه | — (قطع WS به‌صورت ضمنی) | ❌ | — |
+| `leave` خروج اعلام‌شده | همه | قطع WS به‌صورت ضمنی؛ زنگ زنده می‌ماند و فقط `pion-close` پایانش می‌دهد — همان قرارداد `leave` | 🟡 | `TestRolesAndEpoch` (رفتار close در برابر disconnect) |
 | `board-sync` همگام‌سازی صفحه | ارائه‌دهنده | WS `Op:view` | ✅ | `TestBoardWire` |
 | `board-ink` نوشتن/واگرد | ارائه‌دهنده/دانش‌آموز با مجوز | WS `Op:draw` و `Op:undo` | ✅ | `TestBoardWire` |
 | `board-preview` پیش‌نمایش و لیزر | ارائه‌دهنده | WS `Op:preview` | ✅ | `TestBoardWire` |
@@ -95,8 +95,8 @@
 
 | مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
 |---|---|---|---|---|
-| فهرست گزارش‌های دبیر با bucket `reports:teacher-ID` و صفحه‌بندی | دبیر | `GET /admin/history` فقط مدیر؛ دبیر به گزارش خودش ❌ (**شکاف شناخته‌شده**) | 🟡 | `TestRouteAuthorizationMatrix`, `TestHistoricalImportAtomic` |
-| جزئیات گزارش (`view=reports&lesson=`) با حاضران و حداقل حضور | دبیر/مدیر | بخش People داشبورد + `history` | 🟡 | `TestWindowAndRoll` |
+| فهرست گزارش‌های دبیر با bucket `reports:teacher-ID` و صفحه‌بندی | دبیر | `GET /portal?view=reports` با فیلتر `history.teacher` (شکاف بسته شد)؛ `/admin/history` همچنان مدیری | ✅ | `TestDashboardReportsAccess`, `TestHistoricalImportAtomic` |
+| جزئیات گزارش (`view=reports&lesson=`) با حاضران و حداقل حضور | دبیر/مدیر | جزئیات People روی همان `?view=reports` به‌صورت درون‌خطی | ✅ | `TestDashboardReportsAccess`, `TestWindowAndRoll` |
 | محاسبهٔ حضور: حداقل دقیقه، اولین حضور، متن غیبت/کم‌حضور | سیستم | `makeRoll`، `attendanceLoop`، `sendAttendance`، `preferences.minimum` | ✅ | `TestWindowAndRoll`, `TestNativeClass42OptionsRoundTrip` |
 | اعلان پایان کلاس به گروه مدرسه (outbox، بله/تلگرام/روبیکا، فعال‌سازی ربات) | سیستم | جدول `roll` + `groups()` از `groupBox` رمزنگاری‌شده + گزینه‌های `notice*` | 🟡 | `TestBotInventory` (ارسال واقعی Phase 4) |
 | زنگ تکراری `repeat_bells` با گزارش مستقل | مدیر کل | گزینهٔ `RepeatBells` + شمارش زنگ‌های همان روز | ✅ | `TestNativeClass42OptionsRoundTrip`, `TestSchoolRoles` |
@@ -154,7 +154,7 @@
 | `media.php` اتاق/سیگنال/لاگ رسانه (LiveKit RPC) | سیستم | معماری جایگزین: دروازهٔ Pion بومی (`AdmitNative`/`EndNative`/`NativeRecord`) | ✅ | `TestPionRelay`, `TestSocketFlow` |
 | `capacity.php` مانیتور جاسازی‌شده | مدیر | `GET /admin/pulse` — ظرفیت، فیلم‌ها، اعلان‌ها، اتاق‌های زنده | ✅ | `TestRouteAuthorizationMatrix`, `TestFreshInstallation` |
 | `quality.php` پیش‌فرض‌های وضوح/فریم هر منبع | مدیر کل | `preferences.features` + `Op:quality` | 🟡 | `TestNativeClass42OptionsRoundTrip` (هر چهار پیش‌فرض منبع Phase 3) |
-| `events.php` جریان SSE رویدادها | کلاس | — | ❌ | — |
+| `events.php` گیرندهٔ webhook LiveKit | کلاس | جابه‌جایی معماری: رویدادها از موتور Pion می‌آیند؛ گیرندهٔ وب‌هوکی در بومی وجود ندارد | ⚙️ | — |
 | برآورد ظرفیت/تشخیص از دست رفتن مسیر | سیستم | `capacity.go`/`gateway` (بیرون از پورتال) | ✅ | `TestLoadCounters`, `TestHealthyProfile` |
 
 ---
@@ -165,7 +165,7 @@
 |---|---|---|
 | `super_admin` | نشست مدرسه‌ای با `role=admin` و `super()`؛ یا کاربر محلی `staff=2` | — |
 | `admin` با `manage_classes` | `adminLogin` می‌پذیرد (`canManageClasses`) | — |
-| `admin` بدون `manage_classes` | ورود رد می‌شود (`class-permission-missing`) | ❌ **تفاوت رفتار:** Class42 چنین مدیری را وارد می‌کند ولی از بخش‌های مدیریت بازمی‌دارد |
+| `admin` بدون `manage_classes` | ورود رد می‌شود (`class-permission-missing`) | — **بدون تفاوت:** `cl_school_account` در Class42 هم (school.php:155-159) فقط `super_admin` یا دارندهٔ `all`/`manage_classes` را وارد می‌کند؛ ردیف این ستون قبلاً به‌اشتباه تفاوت اعلام کرده بود |
 | دبیر (`teacher`/office) | نشست مدرسه‌ای `teacher`؛ در کلاس `Staff=true` | — |
 | دانش‌آموز | نشست مدرسه‌ای `student` + ورود با serial proof | — |
 | مهمان کلاس | کد یک‌بارمصرف `/guest` محدود به کلاس و زنگ | — |

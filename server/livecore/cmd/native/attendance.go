@@ -260,6 +260,21 @@ func (p *portal) attendanceLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+		// Archive finished bells for the portal report views even when the
+		// school notices themselves are switched off.
+		if rows, e := p.db.QueryContext(ctx, `SELECT l.epoch FROM lessons l LEFT JOIN history h ON h.id=l.epoch WHERE h.id IS NULL AND (l.closed=1 OR l.deadline<=unixepoch()) AND l.started>unixepoch()-86400 ORDER BY l.started LIMIT 6`); e == nil {
+			var missing []string
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil {
+					missing = append(missing, id)
+				}
+			}
+			rows.Close()
+			for _, id := range missing {
+				_, _ = p.archiveLesson(id)
+			}
+		}
 		o := p.options()
 		if !o.NoticePresent && !o.NoticeAbsent {
 			continue
