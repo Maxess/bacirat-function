@@ -228,6 +228,9 @@ func (s *school) validClassKey(year, key string) bool {
 }
 
 func (u *person) allows(v row) bool {
+	if kind := v.S("xclass_kind"); kind != "" {
+		return u.allowsVirtual(v, kind)
+	}
 	classKey := schoolClassKey(v.S("class_name"))
 	if v.S("academic_year") != u.School.Year || !u.School.validClassKey(u.School.Year, classKey) || v.S("id") == "" {
 		return false
@@ -240,6 +243,73 @@ func (u *person) allows(v row) bool {
 	}
 	studentClass := schoolClassKey(u.User.S("class_name"))
 	return u.Role == "student" && studentClass != "" && studentClass == classKey
+}
+
+// allowsVirtual mirrors cl_access_class for virtual classes: staff hold them,
+// pupils enter grade-by-grade or as one general school class. The feature
+// gates and the year filter already ran when the row was built.
+func (u *person) allowsVirtual(v row, kind string) bool {
+	if u.School == nil || v.S("academic_year") != u.School.Year || v.S("id") == "" {
+		return false
+	}
+	if u.Role != "student" {
+		return u.Role == "teacher" || u.Role == "admin"
+	}
+	if kind == "general" {
+		return true
+	}
+	g, ok := gradeNumber(u.User.S("class_name"))
+	if !ok {
+		return false
+	}
+	n, e := strconv.Atoi(v.S("xclass_grade"))
+	return e == nil && n == g
+}
+
+// xclass creates or refreshes a virtual class (cl_create_xclass): school
+// staff only, feature-gated, idempotent per (kind, grade) and academic year.
+func (p *portal) xclass(w http.ResponseWriter, r *http.Request) {
+	u := p.requestSchoolSession(r)
+	if u == nil || (u.Role != "teacher" && u.Role != "admin") {
+		w.WriteHeader(403)
+		return
+	}
+	kind := r.PostFormValue("kind")
+	grade := 0
+	if kind == "grade" {
+		n, e := strconv.Atoi(r.PostFormValue("grade"))
+		if e != nil || n < 1 || n > 12 {
+			w.WriteHeader(400)
+			return
+		}
+		grade = n
+	} else if kind != "general" {
+		w.WriteHeader(400)
+		return
+	}
+	opt := p.options()
+	if kind == "general" && !opt.GeneralClass {
+		http.Error(w, "«ورود به صورت کلی» در تنظیمات مدیر فعال نیست.", 409)
+		return
+	}
+	if kind == "grade" && !opt.GradeClasses {
+		http.Error(w, "«برگزاری کلاس پایه‌ای» در تنظیمات مدیر فعال نیست.", 409)
+		return
+	}
+	s := u.School
+	if s == nil {
+		w.WriteHeader(503)
+		return
+	}
+	_, e := p.db.Exec(`INSERT OR REPLACE INTO xclasses(id,kind,grade,name,xkey,year,created_by,created_at)
+		VALUES(?,?,?,?,?,?,?,unixepoch())`,
+		xclassID(kind, grade), kind, grade, xclassName(kind, grade), xclassKey(kind, grade),
+		s.Year, u.Role+"-"+u.ID)
+	if e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	http.Redirect(w, r, "/portal?view=classes", 303)
 }
 func digits(s string) string {
 	return strings.Map(func(c rune) rune {
@@ -383,6 +453,14 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if slot == nil {
+		for _, v := range p.virtualSlots(u.School) {
+			if v.S("id") == id && u.allows(v) {
+				slot = v
+				break
+			}
+		}
+	}
+	if slot == nil {
 		w.WriteHeader(403)
 		return
 	}
@@ -394,7 +472,8 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "برگزاری جمعه در تنظیمات مدیر فعال نیست.", 403)
 			return
 		}
-		if opt.Strict && !friday {
+		// Virtual classes have no timetable: they open and join at any hour.
+		if opt.Strict && !friday && slot.S("xclass_kind") == "" {
 			_, _, ok := u.School.window(slot, time.Now().In(tehran))
 			if !ok {
 				daily := opt.ManualBells && u.Role != "student" && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
@@ -460,7 +539,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		q.Epoch = token(12)
 		q.Deadline = now.Add(90 * time.Minute).Unix()
 		opt = p.options()
-		if opt.Strict {
+		if opt.Strict && slot.S("xclass_kind") == "" {
 			_, end, valid := u.School.window(slot, now)
 			if !valid && !(opt.ManualBells && sameDay(slot.S("day_of_week"), now)) && !(opt.WeeklyBells && u.Role != "student") {
 				w.WriteHeader(409)
@@ -471,7 +550,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 				q.Deadline = end.Unix()
 			}
 		}
-		meta := makeRoll(u.School, slot, now, opt.Minimum)
+		meta := makeRoll(u.School, slot, now, opt.Minimum, p.xclasses(u.School.Year))
 		payload, _ := json.Marshal(meta)
 		tx, err := p.db.Begin()
 		if err != nil {
@@ -626,6 +705,18 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 			items = append(items, response{"Group": group, "Label": label, "Available": available, "ID": v.S("id"), "Day": v.S("day_of_week"), "Period": v.S("period_num"), "Class": v.S("class_name"), "Subject": v.S("subject_name")})
 		}
+		// Virtual classes carry no timetable: they are joinable as soon as a
+		// member opens them, so they sit in the running/today groups.
+		for _, v := range p.virtualSlots(s) {
+			if !admin && !u.allows(v) {
+				continue
+			}
+			group := 1
+			if active[s.Version+":"+v.S("id")] != "" {
+				group = 0
+			}
+			items = append(items, response{"Group": group, "Label": "", "Available": true, "ID": v.S("id"), "Day": "", "Period": "", "Class": v.S("class_name"), "Subject": v.S("subject_name")})
+		}
 		data["Slots"] = items
 		var groups []response
 		for i, title := range []string{"در حال برگزاری", "برنامهٔ امروز", "سایر زنگ‌های هفته"} {
@@ -640,6 +731,26 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data["Groups"] = groups
+		// The classes page doubles as the virtual-class desk for staff
+		// (Class42's ?view=classes + action=create-xclass form).
+		if view == "classes" && u != nil && (u.Role == "teacher" || u.Role == "admin") {
+			opt := p.options()
+			data["XGrade"] = opt.GradeClasses
+			data["XGeneral"] = opt.GeneralClass
+			if opt.GradeClasses || opt.GeneralClass {
+				data["XClassForm"] = true
+				var grades []response
+				for i := 1; i <= 12; i++ {
+					grades = append(grades, response{"N": strconv.Itoa(i), "W": gradeWord(i)})
+				}
+				data["Grades"] = grades
+			}
+			var list []response
+			for _, x := range p.xclasses(s.Year) {
+				list = append(list, response{"ID": strconv.FormatInt(x.ID, 10), "Name": x.Name, "Kind": x.Kind, "Grade": x.Grade})
+			}
+			data["XClasses"] = list
+		}
 		if admin {
 			var people []string
 			switch view {
@@ -735,7 +846,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 				n := final.Seconds[id]
 				people = append(people, response{"Name": name, "Min": n / 60, "Present": n >= int64(roll.Minimum*60)})
 			}
-			reports = append(reports, response{"Title": title, "Date": time.Unix(start, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04"), "People": people, "Min": roll.Minimum, "Sent": sent > 0, "Epoch": epoch, "Ready": roll.ready() && final.Active > 0 && !final.Recovered, "Recorded": rec, "Pending": err != nil})
+			reports = append(reports, response{"Title": title, "Date": time.Unix(start, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04"), "People": people, "Min": roll.Minimum, "Sent": sent > 0, "Virtual": roll.ClassID >= xclassBase, "Epoch": epoch, "Ready": roll.ready() && final.Active > 0 && !final.Recovered, "Recorded": rec, "Pending": err != nil})
 		}
 		data["Reports"] = reports
 	}

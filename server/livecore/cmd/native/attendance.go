@@ -23,6 +23,7 @@ type options struct {
 	FridayClasses, FridayStudents, ManualBells, WeeklyBells, RepeatBells bool
 	CameraShare, NoticePresent, NoticeAbsent                             bool
 	RecordDelay                                                          int
+	GeneralClass, GradeClasses                                           bool
 }
 
 func (p *portal) options() options {
@@ -43,6 +44,8 @@ type featureOptions struct {
 	NoticePresent  bool `json:"noticePresent"`
 	NoticeAbsent   bool `json:"noticeAbsent"`
 	RecordDelay    int  `json:"recordDelay"`
+	GeneralClass   bool `json:"generalClass"`
+	GradeClasses   bool `json:"gradeClasses"`
 }
 
 func (o *options) loadFeatures(raw string) {
@@ -60,6 +63,8 @@ func (o *options) loadFeatures(raw string) {
 	if o.RecordDelay == 0 {
 		o.RecordDelay = 180
 	}
+	o.GeneralClass = f.GeneralClass
+	o.GradeClasses = f.GradeClasses
 }
 func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 	n, e := strconv.Atoi(r.PostFormValue("minimum"))
@@ -82,7 +87,7 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
-	f := featureOptions{r.PostFormValue("fridayClasses") == "yes", r.PostFormValue("fridayStudents") == "yes", r.PostFormValue("manualBells") == "yes", r.PostFormValue("weeklyBells") == "yes", r.PostFormValue("repeatBells") == "yes", r.PostFormValue("camera") == "yes", r.PostFormValue("noticePresent") == "yes", r.PostFormValue("noticeAbsent") == "yes", 0}
+	f := featureOptions{r.PostFormValue("fridayClasses") == "yes", r.PostFormValue("fridayStudents") == "yes", r.PostFormValue("manualBells") == "yes", r.PostFormValue("weeklyBells") == "yes", r.PostFormValue("repeatBells") == "yes", r.PostFormValue("camera") == "yes", r.PostFormValue("noticePresent") == "yes", r.PostFormValue("noticeAbsent") == "yes", 0, r.PostFormValue("generalClass") == "yes", r.PostFormValue("gradeClasses") == "yes"}
 	f.RecordDelay, e = strconv.Atoi(r.PostFormValue("recordDelay"))
 	if e != nil || f.RecordDelay < 1 || f.RecordDelay > 720 {
 		w.WriteHeader(400)
@@ -150,7 +155,7 @@ type rollCall struct {
 	Roster                                 map[string]string
 }
 
-func makeRoll(s *school, v row, t time.Time, min int) rollCall {
+func makeRoll(s *school, v row, t time.Time, min int, virtual []xclass) rollCall {
 	m := rollCall{token(16), v.S("class_name"), s.Year, v.S("subject_name"), t.Format("2006-01-02"), v.S("period_num"), 0, min, map[string]string{}}
 	classKey := schoolClassKey(m.Class)
 	seenClass := false
@@ -171,8 +176,35 @@ func makeRoll(s *school, v row, t time.Time, min int) rollCall {
 		}
 		m.ClassID = id
 	}
+	var vx *xclass
 	if !seenClass || !validClass {
 		m.ClassID = 0
+		// Virtual classes live outside the snapshot: their label resolves to
+		// the runtime record and their id stays above xclassBase.
+		for i := range virtual {
+			if virtual[i].Year == m.Year && schoolClassKey(virtual[i].Name) == classKey {
+				vx = &virtual[i]
+				m.ClassID = int(virtual[i].ID)
+				break
+			}
+		}
+	}
+	if vx != nil {
+		// Grade classes gather every pupil of one grade; the general class
+		// gathers the whole school (cl_class_students for virtual classes).
+		for _, u := range s.Students {
+			if u.S("academic_year") != m.Year || u.S("status") != "active" {
+				continue
+			}
+			if vx.Kind == "grade" {
+				g, ok := gradeNumber(u.S("class_name"))
+				if !ok || g != vx.Grade {
+					continue
+				}
+			}
+			m.Roster["student-"+u.S("id")] = u.Name()
+		}
+		return m
 	}
 	for _, u := range s.Students {
 		if classKey != "" && u.S("academic_year") == m.Year && schoolClassKey(u.S("class_name")) == classKey && u.S("status") == "active" {
@@ -209,6 +241,15 @@ func (p *portal) sendAttendance(ctx context.Context, epoch string, filtered bool
 	var m rollCall
 	if json.Unmarshal([]byte(raw), &m) != nil || !m.ready() {
 		return fmt.Errorf("incomplete report")
+	}
+	if m.ClassID >= xclassBase {
+		// Virtual-class reports stay portal-side: Class42 keeps them in its
+		// own store and never pushes them to the school bridge, so marking
+		// them sent ends the retry loop without a school round-trip.
+		if _, e := p.db.ExecContext(ctx, `UPDATE roll SET sent=unixepoch() WHERE epoch=? AND sent=0`, epoch); e != nil {
+			return e
+		}
+		return nil
 	}
 	f, e := p.g.CompletedBell(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, end)
 	if e != nil || f.Active <= 0 || f.Recovered {

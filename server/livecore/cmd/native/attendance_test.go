@@ -23,7 +23,7 @@ func TestWindowAndRoll(t *testing.T) {
 	if _, _, ok := s.window(v, end); ok {
 		t.Fatal("end")
 	}
-	m := makeRoll(&s, v, now, 5)
+	m := makeRoll(&s, v, now, 5, nil)
 	if !m.ready() || len(m.Roster) != 1 {
 		t.Fatal(m)
 	}
@@ -56,7 +56,7 @@ func TestClass42ScheduleLabels(t *testing.T) {
 	if !sameDay(slot.S("day_of_week"), now) || schoolPeriodKey(slot.S("period_num")) != "5" {
 		t.Fatal("day or period normalization differs from Class42")
 	}
-	roll := makeRoll(s, slot, now, 5)
+	roll := makeRoll(s, slot, now, 5, nil)
 	if !roll.ready() || roll.ClassID != 3 || len(roll.Roster) != 1 || roll.Roster["student-4"] == "" {
 		t.Fatalf("normalized class did not produce the school roster: %+v", roll)
 	}

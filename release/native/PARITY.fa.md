@@ -47,7 +47,7 @@ native موجود authentication محلی/school، school snapshot، dashboard �
 - port dashboard، classes، users، subjects، books و settings به Go templates/SQLite.
 - ✅ `upload` تخته: `POST /upload` با بودجه و دروازهٔ صندلی اتاق (بسته شد).
 - ✅ `class-files` (ذخیره/استفاده/حذف منابع کلاس): `classdocs` + پنل فایل‌های کلاس (بسته شد).
-- باقی‌مانده‌های ❌ پورتالی: `book-import`، `create-xclass`.
+- باقی‌مانده‌های ❌ پورتالی: ندارد (`book-import` → ⚙️، `create-xclass` → ✅).
 - school sync signed و invalidation session طبق Class42.
 - tests role matrix و pagination.
 

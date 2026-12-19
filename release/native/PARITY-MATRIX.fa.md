@@ -21,14 +21,14 @@
 
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
-| ۱. پورتال و authentication | 15 | 2 | 1 | 2 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 13 | 7 | 2 | 1 | 23 |
+| ۱. پورتال و authentication | 16 | 2 | 0 | 2 | 20 |
+| ۲. کلاس زنده (api.php و دوستان) | 14 | 7 | 1 | 1 | 23 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 2 | 0 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 0 | 3 | 6 |
 | ۵. کتاب‌ها و منابع | 5 | 2 | 1 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **49** | **16** | **4** | **7** | **76** |
+| **جمع** | **51** | **16** | **2** | **7** | **76** |
 
 ---
 
@@ -46,7 +46,7 @@
 | `POST /login` با `role` — سقف ۲۰/دقیقه به‌ازای IP، `remember` ۱۴ روزه، serial proof دانش‌آموز | همه | `POST /login` — سقف ۱۵/دقیقه به‌ازای نام کاربری + semaphore هم‌زمانی + serial proof با HMAC | ✅ | `TestAuthenticationLifecycle`, `TestSchoolRoles`, `TestArgonPHP` |
 | `POST logout` — نابودی session سمت سرور | همه | `POST /logout` — حذف `sessions` و `school_sessions` | ✅ | `TestAuthenticationLifecycle` |
 | `GET /` — داشبورد با برنامهٔ امروز و زنگ زنده | همه | `GET /portal`؛ `GET /` برای session مدرسه‌ای ۳۰۳ به `/portal` | ✅ | `TestRouteAuthorizationMatrix` |
-| `?app=room&view=classes` + `action=create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | — | ❌ | — |
+| `?app=room&view=classes` + `action=create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | فرم POST روی دفتر کلاس + روت `POST /xclass`؛ جدول `xclasses` با id از `2000000000`، دروازه‌های `generalClass`/`gradeClasses` در تنظیمات، idempotent برای (نوع، پایه) و سال؛ ردیف‌های مجازی `x-<id>` ماشین زنگ را تغذیه می‌کنند | ✅ | `TestXClass`, `TestGradeNumber` |
 | `?view=reports` فهرست و جزئیات با صفحه‌بندی `before` | دبیر (bucket خودش) | `GET /portal?view=reports` — دبیر زنگ‌های خودش (`history.teacher`)، مدیر کل/محلی همه، مدیر کلاس همه بدون ارسال، دانش‌آموز ۴۰۳؛ زنگ‌های بستهٔ بایگانی‌نشده همین‌جا بایگانی می‌شوند؛ فرم ارسال برای ردیف‌های `Ready` | ✅ | `TestDashboardReportsAccess`, `TestRouteAuthorizationMatrix` |
 | `?view=textbooks` مدیریت کتاب‌ها | مدیر کلاس | داشبورد `view=books` (فهرست shelf از snapshot) | 🟡 | `TestScheduledSchool` (لیست) |
 | `?view=recordings` تخصیص گروه‌ها و ضبط | مدیر کل | `GET /admin/films` + گروه‌ها از `groupBox` رمزنگاری‌شده | 🟡 | `TestFilmControl`, `TestBotInventory` |
@@ -87,7 +87,7 @@
 | `book-import` ورود کتاب به اتاق | دبیر/مدیر | جابه‌جایی معماری: کتاب‌ها از قبل محلی‌اند (shelf `books/index.json` + سرو range) و `pion-select` همان «ورود کتاب به اتاق» را بی‌درنگ انجام می‌دهد؛ لولهٔ fetch/queue انتقال اضافی است | ⚙️ | `TestBookSelection` |
 | `content.php` عکس/سند/PDF با مجوز کلاس | کلاس | `GET /pdf` + WS `Op:page` با `Book` | 🟡 | `TestBookSelection` |
 | `index.php` ورود به کلاس با `class=` و بررسی دسترسی | کلاس | `GET /lesson?slot=` با `u.allows` (کلاس/سال/دبیر) | ✅ | `TestRouteAuthorizationMatrix`, `TestAmbiguousSchoolClassIsDenied` |
-| `create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | — | ❌ | — |
+| `create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | ادغام کامل با ماشین زنگ: ادمیشن grade/general (آینهٔ `cl_access_class`)، فهرست زنگ‌ها در پورتال، roll با کلاس و فراخوانی پایه‌ای (`cl_class_students`) و گزارش داخلی بدون bridge (رفتار `cl_reports`) | ✅ | `TestXClass`, `TestXClassRoll`, `TestXClassReportStaysPortalSide` |
 
 ## ۳. گزارش‌ها، حضور و اعلان
 

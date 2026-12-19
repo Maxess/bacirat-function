@@ -40,6 +40,7 @@ INSERT OR IGNORE INTO automation(id,enabled) VALUES(1,0);
 CREATE TABLE IF NOT EXISTS selected(epoch TEXT,book TEXT,PRIMARY KEY(epoch,book));
 CREATE TABLE IF NOT EXISTS docs(doc TEXT PRIMARY KEY,epoch TEXT NOT NULL,name TEXT NOT NULL,mime TEXT NOT NULL,pages INTEGER NOT NULL,bytes INTEGER NOT NULL,resource TEXT); CREATE INDEX IF NOT EXISTS docs_epoch ON docs(epoch);
 CREATE TABLE IF NOT EXISTS classdocs(class TEXT,doc TEXT,name TEXT,mime TEXT,pages INTEGER,bytes INTEGER,owner TEXT,created INTEGER,PRIMARY KEY(class,doc));
+CREATE TABLE IF NOT EXISTS xclasses(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,grade INTEGER NOT NULL DEFAULT 0,name TEXT NOT NULL,xkey TEXT NOT NULL,year TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS roll(epoch TEXT PRIMARY KEY,meta TEXT NOT NULL,sent INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,strict INTEGER,minimum INTEGER,features TEXT DEFAULT '{}');
 INSERT OR IGNORE INTO preferences(id,strict,minimum,features) VALUES(1,0,5,'{}');
@@ -228,6 +229,7 @@ func (p *portal) routes() http.Handler {
 	m.Handle("GET /web/", http.FileServerFS(web))
 	m.HandleFunc("POST /login", p.login)
 	m.HandleFunc("GET /portal", p.dashboard)
+	m.HandleFunc("POST /xclass", p.xclass)
 	m.HandleFunc("GET /lesson", p.lesson)
 	m.HandleFunc("POST /lesson", p.lesson)
 	m.HandleFunc("POST /upload", p.upload)
