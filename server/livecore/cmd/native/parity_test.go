@@ -1,0 +1,259 @@
+package main
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+)
+
+// Phase 1 contract of release/native/PARITY.fa.md: every reference role must
+// have a defined answer for every native route. The table below is the
+// executable half of release/native/PARITY-MATRIX.fa.md — when a row changes,
+// the matrix changes with it.
+func TestRouteAuthorizationMatrix(t *testing.T) {
+	f := newFixture(t, true)
+	cookies := f.identities()
+
+	routes := []struct {
+		method, path, body string
+		want               map[string]int
+	}{
+		// The classroom entry point: anonymous visitors get the login page,
+		// every school session is sent to the dashboard and local sessions by
+		// the student/teacher staff level render their room shell.
+		{"GET", "/", "", map[string]int{
+			"anon": 200, "student": 303, "studentOther": 303, "blocked": 403, "teacher": 303,
+			"super": 303, "manager": 303, "local0": 200, "local1": 200, "local2": 303,
+		}},
+		{"GET", "/portal", "", map[string]int{
+			"anon": 303, "student": 200, "studentOther": 200, "blocked": 403, "teacher": 200,
+			"super": 200, "manager": 200, "local0": 303, "local1": 303, "local2": 200,
+		}},
+		// Slot 28 belongs to class A: the class-A student, the assigned
+		// teacher and manage-classes administrators may open it; the class-B
+		// student may not, and local sessions have no school identity.
+		{"GET", "/lesson?slot=28", "", map[string]int{
+			"anon": 401, "student": 200, "studentOther": 403, "blocked": 403, "teacher": 200,
+			"super": 200, "manager": 200, "local0": 401, "local1": 401, "local2": 401,
+		}},
+		{"POST", "/lesson?slot=28", `{"action":"pion-ticket"}`, map[string]int{
+			"anon": 401, "student": 200, "studentOther": 403, "blocked": 403, "teacher": 200,
+			"super": 200, "manager": 200, "local0": 401, "local1": 401, "local2": 401,
+		}},
+		// Monitoring and administration stay super-administrator or local
+		// staff-2 territory; blocked school accounts never reach the mux.
+		{"GET", "/admin/pulse", "", map[string]int{
+			"anon": 401, "student": 403, "studentOther": 403, "blocked": 403, "teacher": 403,
+			"super": 200, "manager": 403, "local0": 403, "local1": 403, "local2": 200,
+		}},
+		{"GET", "/admin/settings", "", map[string]int{
+			"anon": 200, "student": 403, "studentOther": 403, "blocked": 403, "teacher": 403,
+			"super": 200, "manager": 403, "local0": 403, "local1": 403, "local2": 200,
+		}},
+		// Without a bridge URL the sync action refuses with 400 — but only
+		// for identities that may reach the settings handler at all.
+		{"POST", "/admin/settings", "action=sync", map[string]int{
+			"anon": 401, "student": 403, "studentOther": 403, "blocked": 403, "teacher": 403,
+			"super": 400, "manager": 403, "local0": 403, "local1": 403, "local2": 400,
+		}},
+		{"GET", "/admin/history", "", map[string]int{
+			"anon": 200, "student": 403, "studentOther": 403, "blocked": 403, "teacher": 403,
+			"super": 200, "manager": 403, "local0": 403, "local1": 403, "local2": 200,
+		}},
+		// Blocking is idempotent: student-8 starts blocked in the fixture.
+		{"POST", "/admin/users/toggle", "identity=student-8&action=block", map[string]int{
+			"anon": 401, "student": 403, "studentOther": 403, "blocked": 403, "teacher": 403,
+			"super": 303, "manager": 403, "local0": 403, "local1": 403, "local2": 303,
+		}},
+		// Logout is deliberately reachable for everyone (even blocked and
+		// anonymous visitors) and therefore always runs last.
+		{"POST", "/logout", "", map[string]int{
+			"anon": 303, "student": 303, "studentOther": 303, "blocked": 303, "teacher": 303,
+			"super": 303, "manager": 303, "local0": 303, "local1": 303, "local2": 303,
+		}},
+	}
+
+	for identity, cookie := range cookies {
+		for _, route := range routes {
+			want, ok := route.want[identity]
+			if !ok {
+				t.Fatalf("route %s %s has no expectation for identity %q", route.method, route.path, identity)
+			}
+			got := f.request(cookie, route.method, route.path, route.body)
+			if got.code != want {
+				t.Errorf("%s %s %s body=%q: got %d want %d — %s",
+					identity, route.method, route.path, route.body, got.code, want, strings.TrimSpace(got.body))
+			}
+		}
+	}
+}
+
+// Authentication must fail closed for inactive school accounts, expired and
+// revoked sessions, while the serial-proof student path keeps working.
+func TestAuthenticationLifecycle(t *testing.T) {
+	f := newFixture(t, true)
+
+	login := func(values url.Values) result {
+		t.Helper()
+		return f.request(nil, "POST", "/login", values.Encode())
+	}
+	expectRejected := func(name string, got result) {
+		t.Helper()
+		if got.code != 401 || len(got.cookies) != 0 || !strings.Contains(got.body, "ورود انجام نشد") {
+			t.Fatalf("%s: got %d, cookies %d — %s", name, got.code, len(got.cookies), strings.TrimSpace(got.body))
+		}
+	}
+	expectRejected("wrong administrator password", login(url.Values{"role": {"admin"}, "user": {"director"}, "password": {"wrong"}}))
+	expectRejected("inactive teacher", login(url.Values{"role": {"teacher"}, "user": {"456"}, "password": {"SchoolPass"}}))
+	expectRejected("inactive administrator", login(url.Values{"role": {"admin"}, "user": {"retired"}, "password": {"SchoolPass"}}))
+	expectRejected("unknown student serial", login(url.Values{"role": {"student"}, "user": {"321"}, "password": {"99999"}}))
+
+	// With a snapshot staged, the anonymous entry advertises the school roles.
+	page := f.do(nil, "GET", "/", "", 200)
+	if !strings.Contains(page, `name="role"`) {
+		t.Fatal("staged login page is missing the school role choices")
+	}
+
+	// The serial proof of student 4 / 012345 opens a session even though the
+	// stored hash is the shared school password.
+	student := f.schoolLogin("student", "321", "012345")
+	f.do(student, "GET", "/portal", "", 200)
+
+	// An expired school session behaves exactly like no session at all.
+	if _, err := f.db.Exec(`UPDATE school_sessions SET expires=unixepoch()-1`); err != nil {
+		t.Fatal(err)
+	}
+	f.do(student, "GET", "/portal", "", 303)
+	f.do(student, "GET", "/lesson?slot=28", "", 401)
+
+	// Logout revokes the server-side session, not just the cookie.
+	student = f.schoolLogin("student", "321", "012345")
+	f.do(student, "POST", "/logout", "", 303)
+	f.do(student, "GET", "/portal", "", 303)
+	f.do(student, "GET", "/lesson?slot=28", "", 401)
+
+	// A fresh sign-in after logout works again.
+	student = f.schoolLogin("student", "321", "012345")
+	f.do(student, "GET", "/portal", "", 200)
+}
+
+// Fresh data contract: a brand-new installation serves the login page, refuses
+// every school role until the first signed snapshot arrives, and stays fully
+// manageable through the local administrator account.
+func TestFreshInstallation(t *testing.T) {
+	f := newFixture(t, false)
+
+	page := f.do(nil, "GET", "/", "", 200)
+	if !strings.Contains(page, `type="password"`) {
+		t.Fatal("anonymous entry did not render the login form")
+	}
+	if strings.Contains(page, `name="role"`) {
+		t.Fatal("fresh login page offered school roles before any snapshot")
+	}
+	got := f.request(nil, "POST", "/login", url.Values{"role": {"student"}, "user": {"321"}, "password": {"012345"}}.Encode())
+	if got.code != 503 || len(got.cookies) != 0 || !strings.Contains(got.body, "اطلاعات مدرسه") {
+		t.Fatalf("school login without snapshot: got %d, cookies %d — %s", got.code, len(got.cookies), strings.TrimSpace(got.body))
+	}
+
+	hash, err := bcryptForTest("LocalPass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.Exec(`INSERT INTO users(id,login,hash,staff) VALUES(99,'localadmin',?,2)`, hash); err != nil {
+		t.Fatal(err)
+	}
+	admin := f.request(nil, "POST", "/login", url.Values{"user": {"localadmin"}, "password": {"LocalPass"}}.Encode())
+	if admin.code != 303 || len(admin.cookies) == 0 {
+		t.Fatalf("local administrator login: got %d — %s", admin.code, strings.TrimSpace(admin.body))
+	}
+	cookie := admin.cookies[0]
+
+	f.do(cookie, "GET", "/portal", "", 200)
+	f.do(cookie, "GET", "/admin/settings", "", 200)
+	sync := f.request(cookie, "POST", "/admin/settings", "action=sync")
+	if sync.code != 400 || !strings.Contains(sync.body, "اتصال مدرسه تنظیم نشده است") {
+		t.Fatalf("sync without bridge: got %d — %s", sync.code, strings.TrimSpace(sync.body))
+	}
+	pulse := f.do(cookie, "GET", "/admin/pulse", "", 200)
+	if !strings.Contains(pulse, `"seatLimit"`) {
+		t.Fatal("pulse on a fresh installation is incomplete")
+	}
+	// Blocking works before any snapshot exists because it is local state.
+	f.do(cookie, "POST", "/admin/users/toggle", "identity=student-4&action=block", 303)
+	f.do(cookie, "POST", "/admin/users/toggle", "identity=student-4&action=unblock", 303)
+	// No school identity means no slot access, even for the local admin.
+	f.do(cookie, "GET", "/lesson?slot=28", "", 401)
+}
+
+// Snapshot contract: staged data only advances on a real change, invalid
+// payloads never replace good data, and every school session is bound to the
+// version it signed in with.
+func TestSchoolSnapshotLifecycle(t *testing.T) {
+	f := newFixture(t, true)
+
+	revision := func() int64 {
+		t.Helper()
+		var n int64
+		if err := f.db.QueryRow(`SELECT revision FROM school_stage WHERE singleton=1`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	payload := func() string {
+		t.Helper()
+		var raw string
+		if err := f.db.QueryRow(`SELECT payload FROM school_stage WHERE singleton=1`).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if revision() != 1 {
+		t.Fatalf("first stage revision = %d, want 1", revision())
+	}
+
+	// Re-staging the identical snapshot must not invalidate caches or sessions.
+	if _, err := stage(f.db, f.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if revision() != 1 {
+		t.Fatalf("identical payload advanced revision to %d", revision())
+	}
+
+	first := f.p.loadSchool().Version
+	modified := strings.Replace(f.snapshot, "دبیرستان نمونه", "مدرسهٔ تازه", 1)
+	if modified == f.snapshot {
+		t.Fatal("fixture does not contain the school name to modify")
+	}
+	if _, err := stage(f.db, modified); err != nil {
+		t.Fatal(err)
+	}
+	if revision() != 2 {
+		t.Fatalf("changed payload revision = %d, want 2", revision())
+	}
+	if second := f.p.loadSchool().Version; second == first {
+		t.Fatal("school session version did not follow the snapshot change")
+	}
+	if payload() != modified {
+		t.Fatal("staged payload does not match the changed snapshot")
+	}
+
+	// An invalid snapshot is rejected and the previous data survives.
+	if _, err := stage(f.db, `{}`); err == nil {
+		t.Fatal("invalid snapshot was accepted")
+	}
+	if revision() != 2 || payload() != modified {
+		t.Fatal("invalid snapshot replaced staged data")
+	}
+
+	// Sessions are bound to the snapshot version: a further change logs every
+	// school session out until it signs in again.
+	student := f.schoolLogin("student", "321", "012345")
+	f.do(student, "GET", "/portal", "", 200)
+	if _, err := stage(f.db, strings.Replace(modified, "مدرسهٔ تازه", "مدرسهٔ سوم", 1)); err != nil {
+		t.Fatal(err)
+	}
+	f.do(student, "GET", "/portal", "", 303)
+	f.do(student, "GET", "/lesson?slot=28", "", 401)
+	student = f.schoolLogin("student", "321", "012345")
+	f.do(student, "GET", "/portal", "", 200)
+}

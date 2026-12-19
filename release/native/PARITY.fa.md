@@ -1,6 +1,6 @@
 # Native full-parity migration — Class42 reference
 
-این سند نقشهٔ migration به معماری منسجم Go/Pion/SQLite است؛ اعلام completion نیست. مرجع، Class42 legacy موجود در همین repository همراه با `school-addon/upload/online-classroom` است. مسیر `--update` فقط برای به‌روزرسانی binaryِ نصب native موجود است و old Class42 data را import نمی‌کند؛ جزئیات آن در `README.fa.md` آمده است.
+این سند نقشهٔ migration به معماری منسجم Go/Pion/SQLite است؛ اعلام completion نیست. مرجع، Class42 legacy موجود در همین repository همراه با `school-addon/upload/online-classroom` است. مسیر `--update` فقط برای به‌روزرسانی binaryِ نصب native موجود است و old Class42 data را import نمی‌کند؛ جزئیات آن در `README.fa.md` آمده است. inventory دقیق هر route/API/role و وضعیت پوشش آن در [ماتریس Phase 1](PARITY-MATRIX.fa.md) ثبت می‌شود.
 
 ## غیرقابل مذاکره
 

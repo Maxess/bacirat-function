@@ -1,0 +1,204 @@
+# ماتریس parity مرجع Class42 ← نسخهٔ native
+
+این سند **inventory دقیق Phase 1** از [PARITY.fa.md](PARITY.fa.md) است: هر route، اکشن و نقش مرجع Class42 در برابر معادل native در `server/livecore/cmd/native`. ردیف‌های ❌ و 🟡 همان کارهای باقی‌ماندهٔ Phase 2 تا 5 هستند؛ با پورت هر مورد، ردیف را به‌روز کنید و تست مربوطه را نام ببرید. این سند اعلام completion نیست.
+
+**مرجع‌ها:** `server/portal/public/index.php` و `dashboard.php` (پورتال) · `school-addon/upload/online-classroom/*.php` (کلاس) · لیست کامل در [PARITY.fa.md](PARITY.fa.md#مرجع-class42).
+
+**راهنمای وضعیت:**
+
+| نماد | معنا |
+|---|---|
+| ✅ | پیاده‌سازی‌شده و پوشش تست دارد |
+| 🟡 | هسته پیاده‌سازی شده، قرارداد کامل یا دسترسی کامل نیست |
+| ❌ | غایب است |
+| ⚙️ | با معماری جایگزین شده (غیر HTTP / داخل فرایند) و با تست پوشش دارد |
+
+**نقش‌ها در جدول‌ها:** `همه` = بدون ورود · `مهمان` · `دانش‌آموز` · `دبیر` · `مدیر کلاس` (admin با `manage_classes`) · `مدیر کل` (super_admin) · `مدیر محلی` (حساب `users/staff=2` بدون snapshot).
+
+---
+
+## خلاصهٔ پوشش
+
+| بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
+|---|---|---|---|---|---|
+| ۱. پورتال و authentication | 14 | 3 | 3 | 0 | 20 |
+| ۲. کلاس زنده (api.php و دوستان) | 11 | 5 | 7 | 0 | 23 |
+| ۳. گزارش‌ها، حضور و اعلان | 3 | 3 | 1 | 0 | 7 |
+| ۴. ضبط و تحویل | 1 | 2 | 1 | 2 | 6 |
+| ۵. کتاب‌ها و منابع | 3 | 1 | 4 | 0 | 8 |
+| ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
+| ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 1 | 0 | 5 |
+| **جمع** | **42** | **15** | **17** | **2** | **76** |
+
+---
+
+## ۱. پورتال و authentication
+
+مرجع: `server/portal/public/index.php` (مسیریاب، ورود، اکشن‌های مدیر) · `dashboard.php` (داشبورد و فرم‌ها).
+
+| مرجع (`route` / اکشن) | نقش‌ها | معادل native | وضعیت | پوشش |
+|---|---|---|---|---|
+| `route=font` — فونت وازرماتن | همه | `GET /web/*` با فونت محلی Shabnam | ✅ | — |
+| `route=asset` — JS/CSS با `v=portal-529` | همه | `GET /web/*` از FS جاسازی‌شده؛ `max-age=300` | ✅ | `TestStaticAssetsSkipPrivateSessionLookup` |
+| `route=pdf` — PDF.js از `pdf-resources.zip` | کلاس | `GET /pdf` از `books/pdf-resources.zip` | ✅ | — |
+| `route=events` — SSE رویدادها | کلاس | — | ❌ | — |
+| `route=recording` → `recording-api.php` | سیستم/دبیر | — (بخش ۴) | ❌ | — |
+| `POST /login` با `role` — سقف ۲۰/دقیقه به‌ازای IP، `remember` ۱۴ روزه، serial proof دانش‌آموز | همه | `POST /login` — سقف ۱۵/دقیقه به‌ازای نام کاربری + semaphore هم‌زمانی + serial proof با HMAC | ✅ | `TestAuthenticationLifecycle`, `TestSchoolRoles`, `TestArgonPHP` |
+| `POST logout` — نابودی session سمت سرور | همه | `POST /logout` — حذف `sessions` و `school_sessions` | ✅ | `TestAuthenticationLifecycle` |
+| `GET /` — داشبورد با برنامهٔ امروز و زنگ زنده | همه | `GET /portal`؛ `GET /` برای session مدرسه‌ای ۳۰۳ به `/portal` | ✅ | `TestRouteAuthorizationMatrix` |
+| `?app=room&view=classes` + `action=create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | — | ❌ | — |
+| `?view=reports` فهرست و جزئیات با صفحه‌بندی `before` | دبیر (bucket خودش) | `GET /admin/history` فقط مدیر کل/محلی؛ داشبورد `view=reports` فقط فهرست People | 🟡 | `TestRouteAuthorizationMatrix` (دبیر روی history: ۴۰۳) |
+| `?view=textbooks` مدیریت کتاب‌ها | مدیر کلاس | داشبورد `view=books` (فهرست shelf از snapshot) | 🟡 | `TestScheduledSchool` (لیست) |
+| `?view=recordings` تخصیص گروه‌ها و ضبط | مدیر کل | `GET /admin/films` + گروه‌ها از `groupBox` رمزنگاری‌شده | 🟡 | `TestFilmControl`, `TestBotInventory` |
+| `?users=student\|teacher&offset=` فهرست صفحه‌بندی‌شده | مدیر | `GET /admin/users` → داشبورد `?view=students\|teachers&page=` | ✅ | `TestRouteAuthorizationMatrix` |
+| `POST sync` دریافت اطلاعات جدید (فقط super_admin، حفظ نشست آغازگر) | مدیر کل | `POST /admin/settings action=sync` — bridge امضاشده، قفل هم‌زمانی، حفظ دادهٔ قبلی در خطا | ✅ | `TestSchoolBridge`, `TestSchoolSnapshotLifecycle` |
+| `POST capacity` تنظیمات: تأخیر ساخت ۱–۷۲۰، repeat/weekly/manual bells، webcam، ظرفیت ۴–۲۲۰، اعلان‌های حضور/غیاب، حداقل حضور | مدیر کل | `POST /admin/options` — همان فیلدها به‌علاوه `strict`، `friday*`، `auto` | ✅ | `TestSettingsAccess`, `TestNativeClass42OptionsRoundTrip` |
+| `POST toggle` مسدود/رفع مسدود `student\|teacher-ID` | مدیر | `POST /admin/users/toggle` — الگوی سخت‌گیرانهٔ identity + `ON CONFLICT DO NOTHING` | ✅ | `TestRouteAuthorizationMatrix`, `TestFreshInstallation` |
+| ورود مهمان `?guest=&class=` | مهمان | `GET/POST /guest` و `/guest/room` — کد یک‌بارمصرف، دامنهٔ همان کلاس/زنگ | ✅ | `TestGuestScope` |
+| اعمال `blocked` روی همهٔ درخواست‌های غیرعمومی پیش از mux | دانش‌آموز/دبیر | wrapper `routes()` روی جدول `blocked` | ✅ | `TestRouteAuthorizationMatrix`, `TestSchoolRoles` |
+| `Cache-Control: private` برای همهٔ پاسخ‌های شخصی/API | — | `no-store` پیش‌فرض؛ `public` فقط برای `/web/` و `/pdf` | ✅ | — |
+| ورودهای شکست‌خورده با پیام inline و بدون بازتاب رمز | همه | صفحهٔ ورود با `role="alert"`، بدون نشت ورودی | ✅ | `TestAuthenticationLifecycle` |
+
+## ۲. کلاس زنده
+
+مرجع: `api.php` (اکشن‌های JSON با `app=room&route=api`) · `content.php` · `index.php` (ورود به اتاق) · `activity.php` (عمليات تخته) · `room-view.php` (UI).
+
+| اکشن مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
+|---|---|---|---|---|
+| `status` وضعیت یکپارچهٔ اتاق | همه | — (وضعیت از hello سمت WS و داشبورد می‌آید) | ❌ | — |
+| `open` باز کردن زنگ (محدودیت تکرار با `repeat_bells`) | دبیر/مدیر | `POST /lesson` با `pion-open` + محدودیت `RepeatBells` | ✅ | `TestSchoolRoles` |
+| `ticket` بلیط ورود به رسانه | همه | `POST /lesson` و `POST /` با `pion-ticket`؛ `POST /ticket` | ✅ | `TestRouteAuthorizationMatrix`, `TestRolesAndEpoch` |
+| `close` بستن زنگ | دبیر/مدیر | `pion-close` → `EndNative` + بستن زنگ | ✅ | `TestRolesAndEpoch` |
+| `leave` خروج اعلام‌شده | همه | — (قطع WS به‌صورت ضمنی) | ❌ | — |
+| `board-sync` همگام‌سازی صفحه | ارائه‌دهنده | WS `Op:view` | ✅ | `TestBoardWire` |
+| `board-ink` نوشتن/واگرد | ارائه‌دهنده/دانش‌آموز با مجوز | WS `Op:draw` و `Op:undo` | ✅ | `TestBoardWire` |
+| `board-preview` پیش‌نمایش و لیزر | ارائه‌دهنده | WS `Op:preview` | ✅ | `TestBoardWire` |
+| `board-page` تغییر صفحه/فایل | ارائه‌دهنده | WS `Op:page` | ✅ | `TestBoardWire` |
+| `board-clear` پاک‌کردن صفحه | ارائه‌دهنده | WS `Op:clear` | ✅ | `TestBoardWire` |
+| `chat` پیام متنی | حاضران | WS `Op:post` | ✅ | `TestBoardWire` |
+| `screen-access` دسترسی اشتراک صفحه | دبیر/مدیر | WS `Op:grant` و `Op:group-grant` (Rights) | 🟡 | `TestPilotLimitsAndMediaRevocation` (نیاز به برابری کامل bitmask در Phase 3) |
+| `set-access` اجازهٔ میکروفون/دوربین | دبیر/مدیر | WS `Op:grant` | 🟡 | همان بالا |
+| `set-quality` کیفیت هر منبع | دبیر/مدیر | WS `Op:quality` + پیش‌فرض‌های `POST /admin/options` | 🟡 | `TestDiagnosticQuality` (جدول وضوح هر منبع Phase 3) |
+| `set-wake` قفل بیداری دستگاه | دبیر | — | ❌ | — |
+| `start-recording` شروع ضبط | دبیر/مدیر | `POST /lesson` با `Record:true` → `NativeRecord` | ✅ | `TestFilmControl` |
+| `record-source` انتخاب منبع ضبط | دبیر | — (منبع ضبط یکپارچه) | ❌ | — |
+| `guest-access` فعال‌سازی دعوت مهمان | دبیر/مدیر | `pion-invite` → کد `/guest` | 🟡 | `TestGuestScope` |
+| `upload` فایل به اتاق | حاضران | — (shelf کتاب از snapshot می‌آید) | ❌ | — |
+| `book-import` ورود کتاب به اتاق | دبیر/مدیر | — (بخش ۵) | ❌ | — |
+| `content.php` عکس/سند/PDF با مجوز کلاس | کلاس | `GET /pdf` + WS `Op:page` با `Book` | 🟡 | `TestBookSelection` |
+| `index.php` ورود به کلاس با `class=` و بررسی دسترسی | کلاس | `GET /lesson?slot=` با `u.allows` (کلاس/سال/دبیر) | ✅ | `TestRouteAuthorizationMatrix`, `TestAmbiguousSchoolClassIsDenied` |
+| `create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | — | ❌ | — |
+
+## ۳. گزارش‌ها، حضور و اعلان
+
+مرجع: `reports.php` · `notifications.php` · محاسبات حضور در `lesson.php`.
+
+| مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
+|---|---|---|---|---|
+| فهرست گزارش‌های دبیر با bucket `reports:teacher-ID` و صفحه‌بندی | دبیر | `GET /admin/history` فقط مدیر؛ دبیر به گزارش خودش ❌ (**شکاف شناخته‌شده**) | 🟡 | `TestRouteAuthorizationMatrix`, `TestHistoricalImportAtomic` |
+| جزئیات گزارش (`view=reports&lesson=`) با حاضران و حداقل حضور | دبیر/مدیر | بخش People داشبورد + `history` | 🟡 | `TestWindowAndRoll` |
+| محاسبهٔ حضور: حداقل دقیقه، اولین حضور، متن غیبت/کم‌حضور | سیستم | `makeRoll`، `attendanceLoop`، `sendAttendance`، `preferences.minimum` | ✅ | `TestWindowAndRoll`, `TestNativeClass42OptionsRoundTrip` |
+| اعلان پایان کلاس به گروه مدرسه (outbox، بله/تلگرام/روبیکا، فعال‌سازی ربات) | سیستم | جدول `roll` + `groups()` از `groupBox` رمزنگاری‌شده + گزینه‌های `notice*` | 🟡 | `TestBotInventory` (ارسال واقعی Phase 4) |
+| زنگ تکراری `repeat_bells` با گزارش مستقل | مدیر کل | گزینهٔ `RepeatBells` + شمارش زنگ‌های همان روز | ✅ | `TestNativeClass42OptionsRoundTrip`, `TestSchoolRoles` |
+| درهای جمعه و آزمایش جمعه | دبیر/دانش‌آموز | `FridayClasses`/`FridayStudents` + بررسی روز در `lesson` | ✅ | `TestNativeClass42OptionsRoundTrip` |
+| صف تأخیر ارسال اعلان‌ها (`portal-outbox`, TTL) | سیستم | — (جدول `roll` هست، صف زمان‌بندی‌شده نه) | ❌ | — |
+
+## ۴. ضبط و تحویل
+
+مرجع: `recording.php` (پایپ‌لاین renderer) · `recording-api.php` · `recordings-view.php` · `job.php` (cron).
+
+| مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
+|---|---|---|---|---|
+| پایپ‌لاین renderer: `claim/parts/plan/rendered/result/fault/maintenance/cleaned` | سرویس | معماری جایگزین: ffmpeg درون‌فرایندی `filmLoop`/`encodeNext` | ⚙️ | `TestRenderMP4` (با FFmpeg) |
+| `job.php` حالت‌های `cli/after-response/friday-cleanup` (بستن زنگ منقضی، book tick، batch تحویل) | cron | حلقه‌های `attendanceLoop`/`filmLoop`/`syncLoop`؛ حالت `friday-cleanup` غایب | ⚙️ | `TestFilmControl` |
+| وضعیت‌های فیلم و کنترل: `retry/stop/unlock` و `send`+`confirm` | مدیر | `POST /admin/films` با `action=retry\|stop\|unlock\|send` و `changeFilm` شرطی | ✅ | `TestFilmControl` |
+| `recordings-view.php` تخصیص گروه/ربات/provider و `botToken` | مدیر کل | گروه‌ها از `groupBox` snapshot؛ ثبت گروه از UI غایب | 🟡 | `TestBotInventory` |
+| `recording-api.php` قرارداد HTTP پایپ‌لاین | سرویس | — (جایگزین: کانال داخلی Go) | ❌ | — |
+| صف ساخت دستی و ارسال با تأخیر (recording_delay_minutes) | مدیر/سیستم | گزینهٔ `RecordDelay` در `preferences` + `encodeNext` | 🟡 | `TestNativeClass42OptionsRoundTrip` |
+
+## ۵. کتاب‌ها و منابع
+
+مرجع: `textbooks.php` · `textbooks-view.php` · `book-import.php` · `class-files.php`.
+
+| مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
+|---|---|---|---|---|
+| فهرست/ویرایش فهرست‌های کتاب (`textbooks.php`) | مدیر کلاس | shelf از `books/index.json` + داشبورد `view=books` (فهرست فقط) | 🟡 | `TestScheduledSchool` |
+| مشاهدهٔ کتاب (`textbooks-view&book=`) | کلاس | `pion-document`/`pion-select` + WS `Op:page` | ✅ | `TestBookSelection` |
+| انتخاب/بازکردن/بستن فایل در کلاس | حاضران | `pion-books`, `pion-select`, `pion-document` در `book()` | ✅ | `TestBookSelection` |
+| سرویس PDF.js و منابع (`route=pdf`) | همه | `GET /pdf` | ✅ | — |
+| `book-hold/book-retry/book-reject` (ورود نسخهٔ اسکن‌شده) | مدیر | — | ❌ | — |
+| `class-files`: `resources/resource-save/resource-remove` فایل‌های کلاس | دبیر/مدیر | — | ❌ | — |
+| `upload` سند جدید به اتاق | حاضران | — | ❌ | — |
+| صفحهٔ مدیریت کتاب در اتاق (`room-view` لینک books) | bookAdmin | — | ❌ | — |
+
+## ۶. مدل مدرسه و ذخیره‌سازی
+
+مرجع: `school.php` · `store.php` · `calendar.php` · `server/portal/public/index.php`.
+
+| مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
+|---|---|---|---|---|
+| دریافت snapshot با HMAC، nonce و دفاع replay | سیستم | `bridge.exchange`/`sign` با `X-Baci` | ✅ | `TestSchoolBridge` |
+| `bootstrap` سخت‌گیرانه در برابر `sync` آزاد | مدیر | `validateSchool` فقط در bootstrap؛ `stage`/`inspect` همیشه | ✅ | `TestSchoolSnapshotLifecycle`, `TestSchoolRoles` |
+| انتخاب سال تحصیل فعال بدون ابهام | سیستم | `parseSchool` (is_default + status + `current_academic_year`) | ✅ | `TestClass42ScheduleLabels` |
+| نسخهٔ snapshot و ابطال نشست‌ها با تغییر مدرسه | سیستم | `school_sessions.version` + hash نسخهٔ payload | ✅ | `TestSchoolSnapshotLifecycle` |
+| `store.php` KV چندbucket با تراکنش | سیستم | جدول‌های SQLite (`blocked`, `attempts`, `roll`, …) | ✅ | `TestFreshInstallation` |
+| `calendar.php` برنامهٔ هفتگی و پنجرهٔ زنگ | سیستم | `schedule.go` (`window`, `bellForPeriod`, `schoolPeriodKey`) | ✅ | `TestWindowAndRoll` |
+| نرمال‌سازی برچسب کلاس/سال (اعربی، جداکننده‌ها، اعداد فارسی) | سیستم | `normalizeYear`, `schoolClassKey`, `digits` | ✅ | `TestClass42ScheduleLabels`, `TestAmbiguousSchoolClassIsDenied` |
+
+## ۷. رسانه، کیفیت و ظرفیت
+
+مرجع: `media.php` · `quality.php` · `capacity.php` · `events.php`.
+
+| مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
+|---|---|---|---|---|
+| `media.php` اتاق/سیگنال/لاگ رسانه (LiveKit RPC) | سیستم | معماری جایگزین: دروازهٔ Pion بومی (`AdmitNative`/`EndNative`/`NativeRecord`) | ✅ | `TestPionRelay`, `TestSocketFlow` |
+| `capacity.php` مانیتور جاسازی‌شده | مدیر | `GET /admin/pulse` — ظرفیت، فیلم‌ها، اعلان‌ها، اتاق‌های زنده | ✅ | `TestRouteAuthorizationMatrix`, `TestFreshInstallation` |
+| `quality.php` پیش‌فرض‌های وضوح/فریم هر منبع | مدیر کل | `preferences.features` + `Op:quality` | 🟡 | `TestNativeClass42OptionsRoundTrip` (هر چهار پیش‌فرض منبع Phase 3) |
+| `events.php` جریان SSE رویدادها | کلاس | — | ❌ | — |
+| برآورد ظرفیت/تشخیص از دست رفتن مسیر | سیستم | `capacity.go`/`gateway` (بیرون از پورتال) | ✅ | `TestLoadCounters`, `TestHealthyProfile` |
+
+---
+
+## نقش‌ها: مرجع در برابر native
+
+| Class42 | native | تفاوت قابل توجه |
+|---|---|---|
+| `super_admin` | نشست مدرسه‌ای با `role=admin` و `super()`؛ یا کاربر محلی `staff=2` | — |
+| `admin` با `manage_classes` | `adminLogin` می‌پذیرد (`canManageClasses`) | — |
+| `admin` بدون `manage_classes` | ورود رد می‌شود (`class-permission-missing`) | ❌ **تفاوت رفتار:** Class42 چنین مدیری را وارد می‌کند ولی از بخش‌های مدیریت بازمی‌دارد |
+| دبیر (`teacher`/office) | نشست مدرسه‌ای `teacher`؛ در کلاس `Staff=true` | — |
+| دانش‌آموز | نشست مدرسه‌ای `student` + ورود با serial proof | — |
+| مهمان کلاس | کد یک‌بارمصرف `/guest` محدود به کلاس و زنگ | — |
+| حساب مسدود | جدول `blocked` + بررسی در wrapper پیش از mux | — |
+| بدون ورود | صفحهٔ ورود یا ۳۰۳ به `/portal` | — |
+| مدیر نصب تازه (`users.staff=2`) | همیشه پس از اولین snapshot هم پابرجاست | ✅ مسیر native برای cutover بدون دادهٔ قدیمی |
+| سطح دسترسی داخلی `staff=0/1` (کاربر محلی) | قالب دانش‌آموز/دبیر در `GET /`، بدون دسترسی مدرسه | — |
+
+سطح‌های `access` در `room()`: `0` دانش‌آموز · `1` دبیر · `۲` مدیر (محلی یا super مدرسه). نشست مدرسه‌ای غیر super هیچ مسیر `/admin/*` را نمی‌گیرد.
+
+## تست‌های قرارداد Phase 1
+
+همه در `server/livecore/cmd/native` و با فرمان `go test ./...` در `server/livecore`:
+
+| تست | قرارداد |
+|---|---|
+| `TestRouteAuthorizationMatrix` | ماتریس ۱۰ نقش × ۱۰ مسیر (کد پاسخ هر ترکیب) |
+| `TestAuthenticationLifecycle` | ورودهای ناموفق/غیرفعال، serial proof، انقضای نشست، logout سمت سرور |
+| `TestFreshInstallation` | دیتابیس خالی: صفحهٔ ورود بدون نقش مدرسه، ورود مدرسه ۵۰۳، مدیر محلی، sync بدون bridge |
+| `TestSchoolSnapshotLifecycle` | revision فقط با تغییر payload، ردِ snapshot نامعتبر، ابطال نشست با تغییر نسخه |
+| `TestSchoolRoles`, `TestRolesAndEpoch`, `TestSettingsAccess`, `TestSchoolBridge`, `TestAdminNameResolution`, `TestGuestScope` | پوشش‌های پیشین authentication/authorization |
+| `TestBoardWire`, `TestDiagnosticQuality`, `TestPilotLimitsAndMediaRevocation` (بستهٔ `baci/livecore`) | قرارداد WS تخته/کیفیت/مجوزها |
+| `TestWindowAndRoll`, `TestClass42ScheduleLabels`, `TestBookSelection`, `TestNativeClass42OptionsRoundTrip`, `TestFilmControl`, `TestBotInventory` | حضور، برنامه، کتاب، تنظیمات، فیلم و گروه‌ها |
+
+## فیکسچرهای SQLite
+
+- `testdata/school-snapshot.json` — snapshot مرجع با همهٔ نقش‌ها: مدیر کل، مدیر کلاس، مدیر غیرفعال، دبیر فعال/غیرفعال، سه دانش‌آموز (ورود serial، کلاس دیگر، مسدودشدنی)، دو کلاس و یک زنگ برنامه‌ریزی‌شده (`28`). نشانه‌های `HASH` و `PROOF` هنگام اجرا با bcrypt سازگار PHP و proof امضاشده جایگزین می‌شوند.
+- `fixture_test.go` — سازندهٔ `newFixture(t, staged)`: دیتابیس درون‌حافظه‌ای با `schema` واقعی، اعتبارسنجی و stage از همان مسیر bridge، دروازهٔ Pion محلی، `schoolLogin`/`localSession`/`identities` برای ساخت نشست هر نقش.
+- `staged=false` قرارداد «دادهٔ تازه» را می‌سازد: نصبی که هنوز snapshot امضاشده نگرفته است.
+
+## به‌روزرسانی این سند
+
+1. هر ردیف ❌/🟡 که port شد، وضعیت را عوض کن و نام تست را در ستون آخر بنویس؛ اگر تستی ندارد، اول بنویس `بدون تست` و تست را در همان تغییر اضافه کن.
+2. اکشن تازهٔ مرجع را در همان بخش وارد کن؛ اکشن حذف‌شده را با تاریخ نگه ندار، حذفش کن.
+3. تعدادهای جدول «خلاصهٔ پوشش» را به‌روز کن.
+4. این سند جای [PARITY.fa.md](PARITY.fa.md) نیست؛ phaseها و تعریف «کامل» همان‌جا ملاک است.
