@@ -28,7 +28,7 @@
 | ۵. کتاب‌ها و منابع | 5 | 1 | 2 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **49** | **14** | **9** | **4** | **76** |
+| **جمع** | **49** | **16** | **4** | **7** | **76** |
 
 ---
 
@@ -42,7 +42,7 @@
 | `route=asset` — JS/CSS با `v=portal-529` | همه | `GET /web/*` از FS جاسازی‌شده؛ `max-age=300` | ✅ | `TestStaticAssetsSkipPrivateSessionLookup` |
 | `route=pdf` — PDF.js از `pdf-resources.zip` | کلاس | `GET /pdf` از `books/pdf-resources.zip` | ✅ | — |
 | `route=events` — گیرندهٔ webhook LiveKit (HS256؛ `room_started/joined/left/aborted/finished`) | کلاس | — (جابه‌جایی معماری: موتور Pion رویدادها را خودش تولید می‌کند و رابط وب‌هوکی وجود ندارد) | ⚙️ | — |
-| `route=recording` → `recording-api.php` | سیستم/دبیر | — (بخش ۴) | ❌ | — |
+| `route=recording` → `recording-api.php` | سیستم/دبیر | جابه‌جایی معماری: کنترل ضبط درون‌فرایندی (`POST /lesson Record:true` → `NativeRecord`)؛ لولهٔ Go با تست | ⚙️ | `TestFilmControl`, `TestRenderMP4` |
 | `POST /login` با `role` — سقف ۲۰/دقیقه به‌ازای IP، `remember` ۱۴ روزه، serial proof دانش‌آموز | همه | `POST /login` — سقف ۱۵/دقیقه به‌ازای نام کاربری + semaphore هم‌زمانی + serial proof با HMAC | ✅ | `TestAuthenticationLifecycle`, `TestSchoolRoles`, `TestArgonPHP` |
 | `POST logout` — نابودی session سمت سرور | همه | `POST /logout` — حذف `sessions` و `school_sessions` | ✅ | `TestAuthenticationLifecycle` |
 | `GET /` — داشبورد با برنامهٔ امروز و زنگ زنده | همه | `GET /portal`؛ `GET /` برای session مدرسه‌ای ۳۰۳ به `/portal` | ✅ | `TestRouteAuthorizationMatrix` |
@@ -84,7 +84,7 @@
 | `record-source` انتخاب منبع ضبط | دبیر | — (منبع ضبط یکپارچه) | ❌ | — |
 | `guest-access` فعال‌سازی دعوت مهمان | دبیر/مدیر | `pion-invite` → کد `/guest` | 🟡 | `TestGuestScope` |
 | `upload` فایل به اتاق | حاضران | `POST /upload` (multipart) — فقط با صندلی در اتاق (`Admitted`)، بودجهٔ Class42 (۱۶/۴۸ مگابایت، ۱۲ فایل)، PDF/PNG/JPEG/WebP؛ ذخیرهٔ خصوصی در `lessons/<epoch>/` + سرو range از همان مسیر کتاب‌ها (`doc-`)؛ UI در پنل «فایل‌های کلاس» | ✅ | `TestBoardUpload` |
-| `book-import` ورود کتاب به اتاق | دبیر/مدیر | — (بخش ۵) | ❌ | — |
+| `book-import` ورود کتاب به اتاق | دبیر/مدیر | جابه‌جایی معماری: کتاب‌ها از قبل محلی‌اند (shelf `books/index.json` + سرو range) و `pion-select` همان «ورود کتاب به اتاق» را بی‌درنگ انجام می‌دهد؛ لولهٔ fetch/queue انتقال اضافی است | ⚙️ | `TestBookSelection` |
 | `content.php` عکس/سند/PDF با مجوز کلاس | کلاس | `GET /pdf` + WS `Op:page` با `Book` | 🟡 | `TestBookSelection` |
 | `index.php` ورود به کلاس با `class=` و بررسی دسترسی | کلاس | `GET /lesson?slot=` با `u.allows` (کلاس/سال/دبیر) | ✅ | `TestRouteAuthorizationMatrix`, `TestAmbiguousSchoolClassIsDenied` |
 | `create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | — | ❌ | — |
@@ -101,7 +101,7 @@
 | اعلان پایان کلاس به گروه مدرسه (outbox، بله/تلگرام/روبیکا، فعال‌سازی ربات) | سیستم | جدول `roll` + `groups()` از `groupBox` رمزنگاری‌شده + گزینه‌های `notice*` | 🟡 | `TestBotInventory` (ارسال واقعی Phase 4) |
 | زنگ تکراری `repeat_bells` با گزارش مستقل | مدیر کل | گزینهٔ `RepeatBells` + شمارش زنگ‌های همان روز | ✅ | `TestNativeClass42OptionsRoundTrip`, `TestSchoolRoles` |
 | درهای جمعه و آزمایش جمعه | دبیر/دانش‌آموز | `FridayClasses`/`FridayStudents` + بررسی روز در `lesson` | ✅ | `TestNativeClass42OptionsRoundTrip` |
-| صف تأخیر ارسال اعلان‌ها (`portal-outbox`, TTL) | سیستم | — (جدول `roll` هست، صف زمان‌بندی‌شده نه) | ❌ | — |
+| صف تأخیر ارسال اعلان‌ها (`portal-outbox`, TTL) | سیستم | ارسال فقط پس از پایان زنگ + صف retry با backoff نمایی (`report_retry`: attempts/next_at، سقف ۳۰ دقیقه)؛ ارسال اولیهٔ زمان‌بندی‌شده و TTL ندارد | 🟡 | `TestWindowAndRoll` |
 
 ## ۴. ضبط و تحویل
 
@@ -113,7 +113,7 @@
 | `job.php` حالت‌های `cli/after-response/friday-cleanup` (بستن زنگ منقضی، book tick، batch تحویل) | cron | حلقه‌های `attendanceLoop`/`filmLoop`/`syncLoop`؛ حالت `friday-cleanup` غایب | ⚙️ | `TestFilmControl` |
 | وضعیت‌های فیلم و کنترل: `retry/stop/unlock` و `send`+`confirm` | مدیر | `POST /admin/films` با `action=retry\|stop\|unlock\|send` و `changeFilm` شرطی | ✅ | `TestFilmControl` |
 | `recordings-view.php` تخصیص گروه/ربات/provider و `botToken` | مدیر کل | گروه‌ها از `groupBox` snapshot؛ ثبت گروه از UI غایب | 🟡 | `TestBotInventory` |
-| `recording-api.php` قرارداد HTTP پایپ‌لاین | سرویس | — (جایگزین: کانال داخلی Go) | ❌ | — |
+| `recording-api.php` قرارداد HTTP پایپ‌لاین | سرویس | جابه‌جایی معماری: کانال داخلی Go (`g.recording`/`NativeRecord` + `filmLoop`)؛ بدون HTTP | ⚙️ | `TestFilmControl`, `TestRenderMP4` |
 | صف ساخت دستی و ارسال با تأخیر (recording_delay_minutes) | مدیر/سیستم | گزینهٔ `RecordDelay` در `preferences` + `encodeNext` | 🟡 | `TestNativeClass42OptionsRoundTrip` |
 
 ## ۵. کتاب‌ها و منابع
@@ -129,7 +129,7 @@
 | `book-hold/book-retry/book-reject` (ورود نسخهٔ اسکن‌شده) | مدیر | — | ❌ | — |
 | `class-files`: `resources/resource-save/resource-remove` فایل‌های کلاس | دبیر/مدیر | جدول `classdocs` + `resources/<classKey>/`؛ `pion-resources`/`pion-resource-save` (فقط آپلودهای همان زنگ، ایدمپوتنت، سقف ۱۲)، `pion-resource-use` (کپی به زنگ جاری با dedupe)، `pion-resource-remove` (مالک یا admin)؛ UI پنل «فایل‌های کلاس» سیم‌کشی‌شده | ✅ | `TestClassResources` |
 | `upload` سند جدید به اتاق | حاضران | `POST /upload` + `pion-docinfo`/`pion-docs` و نمایش همگانی با `Op:page` | ✅ | `TestBoardUpload` |
-| صفحهٔ مدیریت کتاب در اتاق (`room-view` لینک books) | bookAdmin | — | ❌ | — |
+| صفحهٔ مدیریت کتاب در اتاق (`room-view` لینک books) | bookAdmin | انتخاب‌گر درون‌اتاق `chooseTextbook` («کتاب این زنگ» با پایه و فهرست)؛ صفحهٔ مستقل bookAdmin با مدیریت فهرست‌ها نیست (وابسته به `view=books` 🟡) | 🟡 | `TestBookSelection` |
 
 ## ۶. مدل مدرسه و ذخیره‌سازی
 
