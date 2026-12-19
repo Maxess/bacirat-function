@@ -31,14 +31,15 @@ func TestRouteAuthorizationMatrix(t *testing.T) {
 		}},
 		// Slot 28 belongs to class A: the class-A student, the assigned
 		// teacher and manage-classes administrators may open it; the class-B
-		// student may not, and local sessions have no school identity.
+		// student may not. Local sessions have no school identity — except
+		// staff-2, the portal super admin, who opens any class (TestLocalAdminOpensClass).
 		{"GET", "/lesson?slot=28", "", map[string]int{
 			"anon": 401, "student": 200, "studentOther": 403, "blocked": 403, "teacher": 200,
-			"super": 200, "manager": 200, "local0": 401, "local1": 401, "local2": 401,
+			"super": 200, "manager": 200, "local0": 401, "local1": 401, "local2": 200,
 		}},
 		{"POST", "/lesson?slot=28", `{"action":"pion-ticket"}`, map[string]int{
 			"anon": 401, "student": 200, "studentOther": 403, "blocked": 403, "teacher": 200,
-			"super": 200, "manager": 200, "local0": 401, "local1": 401, "local2": 401,
+			"super": 200, "manager": 200, "local0": 401, "local1": 401, "local2": 200,
 		}},
 		// Monitoring and administration stay super-administrator or local
 		// staff-2 territory; blocked school accounts never reach the mux.
@@ -270,4 +271,26 @@ func TestSchoolSnapshotLifecycle(t *testing.T) {
 	}
 	f.do(student, "GET", "/portal", "", 303)
 	f.do(student, "GET", "/lesson?slot=28", "", 401)
+}
+
+// Local staff-2 is the portal's super admin without a school session. The
+// dashboard must show the class links on the schedule cards, and the lesson
+// itself (page + open) must work under that identity — otherwise the admin
+// who configured the school sees the timetable as plain text with no way
+// into the class (user report: «دکمهٔ ورود به کلاسی نیست»).
+func TestLocalAdminOpensClass(t *testing.T) {
+	f := newFixture(t, true)
+	admin := f.localSession(2, 90, "admin")
+
+	page := f.do(admin, "GET", "/portal", "", 200)
+	if !strings.Contains(page, `href="/lesson?slot=`) {
+		t.Fatal("local admin dashboard has no class link")
+	}
+	if body := f.do(admin, "GET", "/lesson?slot=28", "", 200); !strings.Contains(body, `data-api="/lesson?slot=28"`) {
+		t.Fatal("lesson page did not render for local admin")
+	}
+	body := f.do(admin, "POST", "/lesson?slot=28", `{"action":"pion-open"}`, 200)
+	if !strings.Contains(body, `"ticket"`) {
+		t.Fatalf("pion-open for local admin: %s", body)
+	}
 }

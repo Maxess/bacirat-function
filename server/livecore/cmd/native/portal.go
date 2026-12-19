@@ -444,12 +444,28 @@ func (p *portal) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", 303)
 }
 func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
-	_, e := r.Cookie("__Host-baci")
+	c, e := r.Cookie("__Host-baci")
 	if e != nil {
 		w.WriteHeader(401)
 		return
 	}
+	h := sha256.Sum256([]byte(c.Value))
 	u := p.requestSchoolSession(r)
+	// Local staff-2 is the portal's super admin without a school session
+	// (PARITY roles: local staff=2 ≡ school super_admin). The dashboard
+	// already shows them the schedule; here they open any class for
+	// supervision under their own identity instead of hitting a bare 401.
+	localAdmin := false
+	if u == nil {
+		var uid, staff int
+		var login string
+		if p.db.QueryRow(`SELECT users.id, login, staff FROM users JOIN sessions ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&uid, &login, &staff) == nil && staff == 2 {
+			if s := p.loadSchool(); s != nil {
+				localAdmin = true
+				u = &person{Role: "admin", ID: strconv.Itoa(uid), User: row{"role": "super_admin", "name": login}, School: s}
+			}
+		}
+	}
 	if u == nil {
 		w.WriteHeader(401)
 		return
@@ -522,7 +538,15 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if current := p.freshSchoolSession(r); current == nil || current.School.Version != u.School.Version {
+	if localAdmin {
+		// Local sessions are school-version independent; only re-check that
+		// the local staff session is still alive.
+		var staff int
+		if p.db.QueryRow(`SELECT staff FROM users JOIN sessions ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&staff) != nil || staff != 2 {
+			w.WriteHeader(401)
+			return
+		}
+	} else if current := p.freshSchoolSession(r); current == nil || current.School.Version != u.School.Version {
 		w.WriteHeader(401)
 		return
 	}
@@ -673,7 +697,10 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 		name = u.User.Name()
 	}
 	view := r.URL.Query().Get("view")
-	data := response{"Manager": u != nil && u.Role == "admin", "CanJoin": u != nil, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
+	// CanJoin drives the «ورود/مشاهدهٔ کلاس» links on every schedule card.
+	// Local staff-2 (u == nil, admin == true) must get them too — otherwise
+	// the admin who set the school up sees the timetable as dead text.
+	data := response{"Manager": u != nil && u.Role == "admin", "CanJoin": u != nil || admin, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
 	var items []response
 	active := map[string]string{}
 	titles := map[string]string{}
