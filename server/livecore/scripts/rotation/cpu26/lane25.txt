@@ -1,0 +1,9 @@
+goos: linux
+goarch: amd64
+pkg: baci/livecore
+cpu: Intel(R) Xeon(R) Processor @ 2.60GHz
+BenchmarkLanePacket-2   	  214178	      2029 ns/op	     144 B/op	       1 allocs/op
+BenchmarkLanePacket-2   	  215972	      1994 ns/op	     144 B/op	       1 allocs/op
+BenchmarkLanePacket-2   	  217342	      1924 ns/op	     144 B/op	       1 allocs/op
+PASS
+ok  	baci/livecore	1.360s

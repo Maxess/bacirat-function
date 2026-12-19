@@ -1,0 +1,89 @@
+File: baci
+Build ID: 8259f57e6b967338b05e67e61c323f47ca0253ae
+Type: cpu
+Time: 2026-12-17 00:24:09 UTC
+Duration: 52.64s, Total samples = 33.41s (63.47%)
+Showing nodes accounting for 14.34s, 42.92% of 33.41s total
+Dropped 1132 nodes (cum <= 0.17s)
+Showing top 80 nodes out of 329
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%     12.19s 36.49%  baci/livecore.(*Session).offer.func5
+     0.01s  0.03%  0.03%     12.19s 36.49%  baci/livecore.(*link).receive
+         0     0%  0.03%     12.08s 36.16%  baci/livecore.(*link).receive.func2
+         0     0%  0.03%     11.82s 35.38%  github.com/pion/webrtc/v4.(*TrackLocalStaticRTP).WriteRTP
+     0.15s  0.45%  0.48%     11.81s 35.35%  github.com/pion/webrtc/v4.(*TrackLocalStaticRTP).writeRTP
+     0.32s  0.96%  1.44%     11.59s 34.69%  github.com/pion/webrtc/v4.(*interceptorToTrackLocalWriter).WriteRTP
+     0.27s  0.81%  2.24%     11.26s 33.70%  github.com/pion/interceptor.RTPWriterFunc.Write
+     0.19s  0.57%  2.81%     10.75s 32.18%  github.com/pion/interceptor/pkg/report.(*SenderInterceptor).BindLocalStream.func1
+         0     0%  2.81%     10.32s 30.89%  baci/livecore.(*reorder).push
+     0.05s  0.15%  2.96%     10.21s 30.56%  github.com/pion/webrtc/v4.(*RTPSender).Send.func2
+     0.07s  0.21%  3.17%     10.16s 30.41%  github.com/pion/webrtc/v4.(*srtpWriterFuture).WriteRTP
+     0.09s  0.27%  3.44%     10.08s 30.17%  github.com/pion/srtp/v3.(*WriteStreamSRTP).WriteRTP (inline)
+     0.29s  0.87%  4.31%      9.99s 29.90%  github.com/pion/srtp/v3.(*SessionSRTP).writeRTP
+     0.32s  0.96%  5.27%      8.89s 26.61%  github.com/pion/webrtc/v4/internal/mux.(*Endpoint).Write
+     0.15s  0.45%  5.72%      8.55s 25.59%  github.com/pion/ice/v4.(*Conn).Write
+     0.09s  0.27%  5.99%         8s 23.94%  github.com/pion/ice/v4.(*candidateBase).writeTo
+     7.98s 23.89% 29.87%      7.98s 23.89%  internal/runtime/syscall.Syscall6
+     0.06s  0.18% 30.05%      7.79s 23.32%  syscall.RawSyscall6
+     0.04s  0.12% 30.17%      7.60s 22.75%  github.com/pion/ice/v4.(*CandidatePair).Write (inline)
+     0.28s  0.84% 31.01%      7.57s 22.66%  github.com/pion/ice/v4.(*sharedAddrPortConn).WriteToAddrPort
+     0.13s  0.39% 31.40%      7.10s 21.25%  github.com/pion/ice/v4.(*udpMuxedConn).WriteToAddrPort
+     0.04s  0.12% 31.52%      6.85s 20.50%  syscall.Syscall6
+     0.03s  0.09% 31.61%      6.78s 20.29%  github.com/pion/ice/v4.(*UDPMuxDefault).writeToUDPAddrPort
+     0.07s  0.21% 31.82%      6.72s 20.11%  github.com/pion/ice/v4.(*udpAddrPortReaderWriter).WriteToAddrPort
+     0.05s  0.15% 31.97%      6.65s 19.90%  net.(*UDPConn).WriteToUDPAddrPort
+     0.03s  0.09% 32.06%      6.60s 19.75%  net.(*UDPConn).writeToAddrPort
+     0.02s  0.06% 32.12%      6.51s 19.49%  net.(*netFD).writeToInet4
+     0.03s  0.09% 32.21%      6.49s 19.43%  internal/poll.(*FD).WriteToInet4
+     0.04s  0.12% 32.33%      6.25s 18.71%  syscall.sendtoInet4
+     0.01s  0.03% 32.36%      6.20s 18.56%  syscall.sendto
+     0.06s  0.18% 32.54%      4.51s 13.50%  baci/livecore.(*audioLane).forward
+     0.01s  0.03% 32.57%      3.01s  9.01%  runtime.systemstack
+         0     0% 32.57%      2.62s  7.84%  baci/livecore.(*videoHeader).BindLocalStream.videoHeader.BindLocalStream.func1
+     0.07s  0.21% 32.77%      2.58s  7.72%  runtime.mallocgc
+     0.08s  0.24% 33.01%      2.51s  7.51%  github.com/pion/interceptor/pkg/nack.(*ResponderInterceptor).BindLocalStream.func1
+         0     0% 33.01%      2.19s  6.55%  github.com/pion/ice/v4/internal/taskloop.(*Loop).runLoop
+         0     0% 33.01%      2.12s  6.35%  baci/livecore.(*reorder).drain
+         0     0% 33.01%      2.09s  6.26%  baci/livecore.(*Gateway).ServeHTTP.func3
+     0.67s  2.01% 35.02%      2.01s  6.02%  runtime.selectgo
+     0.02s  0.06% 35.08%      1.92s  5.75%  github.com/pion/ice/v4.(*candidateBase).recvLoop
+     0.01s  0.03% 35.11%      1.81s  5.42%  baci/livecore.(*Session).offer
+     0.72s  2.16% 37.26%      1.62s  4.85%  runtime.scanobject
+         0     0% 37.26%      1.61s  4.82%  github.com/pion/dtls/v3.(*Conn).handshake.func2
+     0.01s  0.03% 37.29%      1.61s  4.82%  github.com/pion/dtls/v3.(*handshakeFSM).Run
+     0.03s  0.09% 37.38%      1.61s  4.82%  github.com/pion/interceptor/pkg/report.(*SenderInterceptor).loop
+         0     0% 37.38%      1.56s  4.67%  runtime.mcall
+     0.09s  0.27% 37.65%      1.45s  4.34%  runtime.newobject
+     0.04s  0.12% 37.77%      1.45s  4.34%  runtime.park_m
+     0.02s  0.06% 37.83%      1.43s  4.28%  internal/sync.(*HashTrieMap[go.shape.interface {},go.shape.interface {}]).Range
+         0     0% 37.83%      1.43s  4.28%  sync.(*Map).Range (inline)
+     0.12s  0.36% 38.19%      1.42s  4.25%  runtime.schedule
+     0.26s  0.78% 38.97%      1.41s  4.22%  github.com/pion/srtp/v3.(*Context).encryptRTP
+     0.03s  0.09% 39.06%      1.41s  4.22%  internal/sync.(*HashTrieMap[go.shape.interface {},go.shape.interface {}]).iter
+     0.01s  0.03% 39.09%      1.36s  4.07%  github.com/pion/srtp/v3.(*session).start.func1
+         0     0% 39.09%      1.31s  3.92%  github.com/pion/interceptor/pkg/report.(*SenderInterceptor).loop.func1
+         0     0% 39.09%      1.31s  3.92%  runtime.deductAssistCredit
+         0     0% 39.09%      1.31s  3.92%  runtime.gcAssistAlloc
+         0     0% 39.09%      1.31s  3.92%  runtime.gcAssistAlloc.func2
+         0     0% 39.09%      1.31s  3.92%  runtime.gcAssistAlloc1
+     0.03s  0.09% 39.18%      1.31s  3.92%  runtime.gcDrainN
+     0.02s  0.06% 39.24%      1.29s  3.86%  github.com/pion/ice/v4.(*UDPMuxDefault).connWorker
+     0.01s  0.03% 39.27%      1.25s  3.74%  syscall.Syscall
+     0.02s  0.06% 39.33%      1.17s  3.50%  github.com/pion/interceptor.RTCPWriterFunc.Write
+     0.01s  0.03% 39.36%      1.15s  3.44%  github.com/pion/webrtc/v4.(*PeerConnection).writeRTCP
+     0.01s  0.03% 39.39%      1.14s  3.41%  github.com/pion/webrtc/v4.(*DTLSTransport).WriteRTCP
+     0.01s  0.03% 39.42%      1.05s  3.14%  github.com/pion/ice/v4.(*Agent).handleInbound
+         0     0% 39.42%      1.05s  3.14%  github.com/pion/ice/v4.(*candidateBase).handleInboundSTUNMessage.func1
+     0.03s  0.09% 39.51%      1.05s  3.14%  internal/poll.(*FD).Write
+         0     0% 39.51%      1.05s  3.14%  internal/poll.ignoringEINTRIO (inline)
+     0.04s  0.12% 39.63%      1.05s  3.14%  sync.(*Mutex).Lock (inline)
+     0.03s  0.09% 39.72%      1.04s  3.11%  github.com/pion/srtp/v3.(*WriteStreamSRTCP).Write (inline)
+         0     0% 39.72%      1.03s  3.08%  runtime.gcBgMarkWorker
+         0     0% 39.72%      1.02s  3.05%  net/http.(*conn).serve
+         0     0% 39.72%      1.02s  3.05%  runtime.gcBgMarkWorker.func2
+         0     0% 39.72%      1.02s  3.05%  runtime.gcDrain
+     0.01s  0.03% 39.75%      1.02s  3.05%  syscall.Write (inline)
+         0     0% 39.75%      1.01s  3.02%  github.com/pion/srtp/v3.(*SessionSRTCP).write
+     0.98s  2.93% 42.68%      1.01s  3.02%  internal/sync.(*Mutex).Lock (inline)
+     0.01s  0.03% 42.71%      1.01s  3.02%  syscall.write
+     0.07s  0.21% 42.92%      0.98s  2.93%  github.com/pion/ice/v4.(*candidateBase).handleInboundPacket

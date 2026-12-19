@@ -1,0 +1,11 @@
+PASS browser Opus + VP8 playback
+PASS thumbnail received low resolution only
+PASS hide and resume video
+PASS automatic receiver reconnect
+PASS camera pause/resume without replacing audio
+PASS screen + separate sound + chat, page and draw events
+RTCP reports observed on video tracks [ 4, 4 ]
+PASS dual screen and camera on one transport; thumbnail fallback keeps audio
+PASS publisher reconnect with all four sources
+PASS FFmpeg decoded 8 captured segments
+PASS MP4 video and audio decode

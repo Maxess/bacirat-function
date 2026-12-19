@@ -1,0 +1,34 @@
+[
+  {
+    "dtx": false,
+    "transports": 1,
+    "silence": [
+      149,
+      30
+    ],
+    "tone": [
+      150,
+      0
+    ],
+    "resumed": [
+      150,
+      36
+    ]
+  },
+  {
+    "dtx": true,
+    "transports": 1,
+    "silence": [
+      14,
+      30
+    ],
+    "tone": [
+      150,
+      0
+    ],
+    "resumed": [
+      150,
+      37
+    ]
+  }
+]
