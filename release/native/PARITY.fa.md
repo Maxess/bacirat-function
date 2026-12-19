@@ -36,7 +36,7 @@ native موجود authentication محلی/school، school snapshot، dashboard �
 
 ### Phase 1 — inventory و contract
 
-- parity matrix برای هر route/API/role و fixtureهای SQLite.
+- parity matrix برای هر route/API/role و fixtureهای SQLite. وضعیت بازبینی‌شدهٔ آن در [PARITY-MATRIX.fa.md](PARITY-MATRIX.fa.md) ثبت است و با هر تغییر پوشش به‌روز می‌شود.
 - tests برای authentication، authorization، school snapshot و داده‌های fresh.
 - هیچ deployment یا retirement انجام نمی‌شود.
 

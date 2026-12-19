@@ -1,0 +1,30 @@
+name: Go native tests
+on:
+  push:
+    paths:
+      - .github/workflows/go-test.yml
+      - server/livecore/**
+  pull_request:
+    paths:
+      - .github/workflows/go-test.yml
+      - server/livecore/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.26.2'
+          cache: false
+      - name: Vet and test the livecore module
+        working-directory: server/livecore
+        run: |
+          go vet ./...
+          go test ./...
