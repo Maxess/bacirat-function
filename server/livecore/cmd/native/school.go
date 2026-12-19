@@ -40,6 +40,53 @@ func (b bridge) validate() error {
 	return nil
 }
 
+// bridge returns the effective school bridge: a handoff saved from the
+// settings page wins over the boot-time file/CREDENTIALS value, so the
+// connection can be configured or replaced without restarting the service.
+// The lookup is a single primary-key read on paths that already do far more
+// work (login, sync, report send), so it stays uncached on purpose.
+func (p *portal) bridge() bridge {
+	var url, key string
+	if p.db.QueryRow(`SELECT url,key FROM bridge_cfg WHERE id=1`).Scan(&url, &key) == nil {
+		cfg := bridge{URL: url, Key: key}
+		if cfg.validate() == nil {
+			return cfg
+		}
+	}
+	return p.schoolBridge
+}
+
+// saveBridge validates the settings form handoff (stricter than the file
+// path: the plugin hands over exactly64 hex characters) and stores it for
+// immediate use. The key never enters a log, an argument or the response.
+func (p *portal) saveBridge(w http.ResponseWriter, r *http.Request) {
+	cfg := bridge{
+		URL: strings.TrimSpace(r.PostFormValue("url")),
+		Key: strings.ToLower(strings.TrimSpace(r.PostFormValue("key"))),
+	}
+	if e := cfg.validate(); e != nil || !isHexKey(cfg.Key) {
+		http.Error(w, "نشانی HTTPS پل مدرسه و کلید مشترک ۶۴نویسهٔ hexadecimal معتبر نیست.", 400)
+		return
+	}
+	if _, e := p.db.Exec(`INSERT OR REPLACE INTO bridge_cfg(id,url,key) VALUES(1,?,?)`, cfg.URL, cfg.Key); e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	http.Redirect(w, r, "/admin/settings", 303)
+}
+
+func isHexKey(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (b bridge) exchange(ctx context.Context, tr http.RoundTripper, action string, data any) (string, error) {
 	if e := b.validate(); e != nil {
 		return "", e
@@ -182,7 +229,23 @@ func schoolCommand(db *sql.DB, op string) error {
 }
 
 func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
-	enabled := p.schoolBridge.URL != "" && len(p.schoolBridge.Key) == 64
+	if r.Method == "POST" {
+		switch r.PostFormValue("action") {
+		case "bridge":
+			p.saveBridge(w, r)
+			return
+		case "bridge-clear":
+			// Back to the boot-time handoff, or to trial mode when none exists.
+			if _, e := p.db.Exec(`DELETE FROM bridge_cfg WHERE id=1`); e != nil {
+				w.WriteHeader(503)
+				return
+			}
+			http.Redirect(w, r, "/admin/settings", 303)
+			return
+		}
+	}
+	effective := p.bridge()
+	enabled := effective.URL != "" && len(effective.Key) == 64
 	if r.Method == "POST" {
 		if !enabled || r.PostFormValue("action") != "sync" {
 			http.Error(w, "اتصال مدرسه تنظیم نشده است", 400)
@@ -218,13 +281,13 @@ func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
 		}
 		stamp = time.Unix(at, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04")
 	}
-	pages.ExecuteTemplate(w, "settings.html", response{"Enabled": enabled, "EnabledAdmin": true, "Options": p.options(), "Stamp": stamp, "Stats": s})
+	pages.ExecuteTemplate(w, "settings.html", response{"Enabled": enabled, "EnabledAdmin": true, "BridgeURL": effective.URL, "Options": p.options(), "Stamp": stamp, "Stats": s})
 }
 
 var errActive = errors.New("active lessons")
 
 func (p *portal) refresh(ctx context.Context) error {
-	raw, err := p.schoolBridge.fetch(ctx, http.DefaultTransport)
+	raw, err := p.bridge().fetch(ctx, http.DefaultTransport)
 	if err != nil {
 		return err
 	}

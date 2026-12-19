@@ -343,7 +343,7 @@ func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string
 			pass = digits(pass)
 		}
 		ok = verifyPassword(u.User.S("login_hash"), pass)
-		if !ok && role == "student" && len(p.schoolBridge.Key) == 64 {
+		if !ok && role == "student" && len(p.bridge().Key) == 64 {
 			n := strings.TrimLeft(strings.Map(func(c rune) rune {
 				if c >= '0' && c <= '9' {
 					return c
@@ -351,7 +351,7 @@ func (p *portal) schoolLogin(w http.ResponseWriter, r *http.Request, role string
 				return -1
 			}, pass), "0")
 			if len(n) >= 4 {
-				proof := sign(p.schoolBridge.Key, "portal-serial-v1:"+u.ID+":"+n)
+				proof := sign(p.bridge().Key, "portal-serial-v1:"+u.ID+":"+n)
 				saved, _ := u.User["serial_proofs"].([]any)
 				for _, v := range saved {
 					ok = ok || hmac.Equal([]byte(proof), []byte(fmt.Sprint(v)))

@@ -278,7 +278,7 @@ func (p *portal) sendAttendance(ctx context.Context, epoch string, filtered bool
 		}
 	}
 	data := response{"id": m.ID, "notice_present": notice.NoticePresent, "notice_absent": notice.NoticeAbsent, "phase": "finished", "class_id": m.ClassID, "class_name": m.Class, "subject": m.Subject, "year": m.Year, "date": m.Date, "period": m.Period, "started": f.Started, "ended": f.Ended, "active_seconds": f.Active, "attendance_min_minutes": m.Minimum, "first_seen": first, "seconds": secs, "roster": m.Roster}
-	ans, e := p.schoolBridge.exchange(ctx, http.DefaultTransport, "attendance", data)
+	ans, e := p.bridge().exchange(ctx, http.DefaultTransport, "attendance", data)
 	var ack struct{ Accepted string }
 	if e != nil || json.Unmarshal([]byte(ans), &ack) != nil || ack.Accepted != m.ID {
 		return fmt.Errorf("school did not accept report")

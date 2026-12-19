@@ -51,7 +51,7 @@
 | `?view=textbooks` مدیریت کتاب‌ها | مدیر کلاس | داشبورد `view=books` (فهرست shelf از snapshot) | 🟡 | `TestScheduledSchool` (لیست) |
 | `?view=recordings` تخصیص گروه‌ها و ضبط | مدیر کل | `GET /admin/films` + گروه‌ها از `groupBox` رمزنگاری‌شده | 🟡 | `TestFilmControl`, `TestBotInventory` |
 | `?users=student\|teacher&offset=` فهرست صفحه‌بندی‌شده | مدیر | `GET /admin/users` → داشبورد `?view=students\|teachers&page=` | ✅ | `TestRouteAuthorizationMatrix` |
-| `POST sync` دریافت اطلاعات جدید (فقط super_admin، حفظ نشست آغازگر) | مدیر کل | `POST /admin/settings action=sync` — bridge امضاشده، قفل هم‌زمانی، حفظ دادهٔ قبلی در خطا | ✅ | `TestSchoolBridge`, `TestSchoolSnapshotLifecycle` |
+| `POST sync` دریافت اطلاعات جدید (فقط super_admin، حفظ نشست آغازگر) | مدیر کل | `POST /admin/settings action=sync` — bridge امضاشده، قفل هم‌زمانی، حفظ دادهٔ قبلی در خطا؛ **اتصال خودِ از فرم صفحهٔ تنظیمات** (`action=bridge`/`bridge-clear` → جدول `bridge_cfg`، بدون restart، کلید هرگز در پاسخ/لاگ) | ✅ | `TestSchoolBridge`, `TestSchoolSnapshotLifecycle`, `TestBridgeSettingsForm` |
 | `POST capacity` تنظیمات: تأخیر ساخت ۱–۷۲۰، repeat/weekly/manual bells، webcam، ظرفیت ۴–۲۲۰، اعلان‌های حضور/غیاب، حداقل حضور | مدیر کل | `POST /admin/options` — همان فیلدها به‌علاوه `strict`، `friday*`، `auto` | ✅ | `TestSettingsAccess`, `TestNativeClass42OptionsRoundTrip` |
 | `POST toggle` مسدود/رفع مسدود `student\|teacher-ID` | مدیر | `POST /admin/users/toggle` — الگوی سخت‌گیرانهٔ identity + `ON CONFLICT DO NOTHING` | ✅ | `TestRouteAuthorizationMatrix`, `TestFreshInstallation` |
 | ورود مهمان `?guest=&class=` | مهمان | `GET/POST /guest` و `/guest/room` — کد یک‌بارمصرف، دامنهٔ همان کلاس/زنگ | ✅ | `TestGuestScope` |

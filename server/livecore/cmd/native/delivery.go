@@ -32,7 +32,7 @@ func (p *portal) groups() map[string]destination {
 	if p.db.QueryRow(`SELECT json_extract(payload,'$.groupBox') FROM school_stage WHERE singleton=1`).Scan(&box) != nil {
 		return nil
 	}
-	return decodeGroups(p.schoolBridge.Key, box)
+	return decodeGroups(p.bridge().Key, box)
 }
 func decodeGroups(key, box string) map[string]destination {
 	raw, e := base64.StdEncoding.DecodeString(box)
