@@ -22,13 +22,13 @@
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
 | ۱. پورتال و authentication | 15 | 2 | 2 | 1 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 12 | 7 | 4 | 0 | 23 |
+| ۲. کلاس زنده (api.php و دوستان) | 13 | 7 | 3 | 0 | 23 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 1 | 1 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 1 | 2 | 6 |
-| ۵. کتاب‌ها و منابع | 3 | 1 | 4 | 0 | 8 |
+| ۵. کتاب‌ها و منابع | 4 | 1 | 3 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **46** | **14** | **12** | **4** | **76** |
+| **جمع** | **48** | **14** | **10** | **4** | **76** |
 
 ---
 
@@ -83,7 +83,7 @@
 | `start-recording` شروع ضبط | دبیر/مدیر | `POST /lesson` با `Record:true` → `NativeRecord` | ✅ | `TestFilmControl` |
 | `record-source` انتخاب منبع ضبط | دبیر | — (منبع ضبط یکپارچه) | ❌ | — |
 | `guest-access` فعال‌سازی دعوت مهمان | دبیر/مدیر | `pion-invite` → کد `/guest` | 🟡 | `TestGuestScope` |
-| `upload` فایل به اتاق | حاضران | — (shelf کتاب از snapshot می‌آید) | ❌ | — |
+| `upload` فایل به اتاق | حاضران | `POST /upload` (multipart) — فقط با صندلی در اتاق (`Admitted`)، بودجهٔ Class42 (۱۶/۴۸ مگابایت، ۱۲ فایل)، PDF/PNG/JPEG/WebP؛ ذخیرهٔ خصوصی در `lessons/<epoch>/` + سرو range از همان مسیر کتاب‌ها (`doc-`)؛ UI در پنل «فایل‌های کلاس» | ✅ | `TestBoardUpload` |
 | `book-import` ورود کتاب به اتاق | دبیر/مدیر | — (بخش ۵) | ❌ | — |
 | `content.php` عکس/سند/PDF با مجوز کلاس | کلاس | `GET /pdf` + WS `Op:page` با `Book` | 🟡 | `TestBookSelection` |
 | `index.php` ورود به کلاس با `class=` و بررسی دسترسی | کلاس | `GET /lesson?slot=` با `u.allows` (کلاس/سال/دبیر) | ✅ | `TestRouteAuthorizationMatrix`, `TestAmbiguousSchoolClassIsDenied` |
@@ -128,7 +128,7 @@
 | سرویس PDF.js و منابع (`route=pdf`) | همه | `GET /pdf` | ✅ | — |
 | `book-hold/book-retry/book-reject` (ورود نسخهٔ اسکن‌شده) | مدیر | — | ❌ | — |
 | `class-files`: `resources/resource-save/resource-remove` فایل‌های کلاس | دبیر/مدیر | — | ❌ | — |
-| `upload` سند جدید به اتاق | حاضران | — | ❌ | — |
+| `upload` سند جدید به اتاق | حاضران | `POST /upload` + `pion-docinfo`/`pion-docs` و نمایش همگانی با `Op:page` | ✅ | `TestBoardUpload` |
 | صفحهٔ مدیریت کتاب در اتاق (`room-view` لینک books) | bookAdmin | — | ❌ | — |
 
 ## ۶. مدل مدرسه و ذخیره‌سازی

@@ -4,6 +4,23 @@ import "context"
 
 // AdmitNative is for trusted in-process callers only. Never decode Request from a browser.
 func (g *Gateway) AdmitNative(r Request) (string, error) { return g.issue(r) }
+
+// Admitted reports whether identity currently holds a seat in the room — the
+// gate for lesson-scoped operations such as board uploads.
+func (g *Gateway) Admitted(k Key, user string) bool {
+	g.core.mu.Lock()
+	r := g.core.rooms[k.Lesson]
+	g.core.mu.Unlock()
+	if r == nil || r.key != k {
+		return false
+	}
+	held := false
+	_ = r.do(func(st *state) error {
+		_, held = st.people[user]
+		return nil
+	})
+	return held
+}
 func (g *Gateway) EndNative(k Key) error {
 	return g.retire(Request{Lesson: k.Lesson, Epoch: k.Epoch}, true)
 }

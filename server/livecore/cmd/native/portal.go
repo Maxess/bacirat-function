@@ -423,7 +423,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		p.invite(w, b.Epoch, u.School.Version+":"+id)
 		return
 	}
-	if b.Action == "pion-document" || a.Staff && (b.Action == "pion-books" || b.Action == "pion-select") {
+	if b.Action == "pion-document" || b.Action == "pion-docinfo" || a.Staff && (b.Action == "pion-books" || b.Action == "pion-select" || b.Action == "pion-docs") {
 		p.book(w, b, u, slot)
 		return
 	}
