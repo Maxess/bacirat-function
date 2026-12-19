@@ -55,6 +55,7 @@ type packet struct {
 	Snapshot *Snapshot
 	Event    *Event
 	Error    string
+	Wake     string
 }
 
 func (l *lab) read(ws *websocket.Conn) packet {
@@ -113,6 +114,44 @@ func TestSocketFlow(t *testing.T) {
 		t.Fatal("reopened")
 	}
 }
+
+// The lesson's staff own the screen-wake policy (Class42 set-wake): the
+// choice broadcasts to every device and rides along in later snapshots.
+func TestWakeMode(t *testing.T) {
+	l := start(t)
+	at := func(name string, ws *websocket.Conn) packet {
+		t.Logf("read %s", name)
+		return l.read(ws)
+	}
+	a := l.dial(l.ticket(0)) // staff
+	if p := at("a/snapshot", a); p.Snapshot == nil || p.Snapshot.Seq != 1 {
+		t.Fatalf("snapshot %+v", p)
+	}
+	b := l.dial(l.ticket(1)) // pupil
+	at("b/snapshot", b)
+	at("a/join", a)
+
+	b.WriteJSON(command{Op: "wake", Mode: "live"})
+	if at("b/denied", b).Error == "" {
+		t.Fatal("pupil wake must be denied")
+	}
+	a.WriteJSON(command{Op: "wake", Mode: "turbo"})
+	if at("a/badmode", a).Error == "" {
+		t.Fatal("unknown mode must be rejected")
+	}
+
+	a.WriteJSON(command{Op: "wake", Mode: "idle"})
+	for name, ws := range map[string]*websocket.Conn{"a": a, "b": b} {
+		if got := at(name+"/wake", ws).Wake; got != "idle" {
+			t.Fatalf("broadcast = %q", got)
+		}
+	}
+	c := l.dial(l.ticket(2))
+	if got := at("c/snapshot", c).Snapshot.Wake; got != "idle" {
+		t.Fatalf("snapshot wake = %q", got)
+	}
+}
+
 func TestSockets31(t *testing.T) {
 	l := start(t)
 	var clients []*websocket.Conn

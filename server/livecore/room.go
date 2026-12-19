@@ -71,7 +71,8 @@ type Snapshot struct {
 	Presence    map[string]Presence `json:",omitempty"`
 	Supervised  bool                `json:",omitempty"`
 	View        View
-	Teaching    bool `json:",omitempty"`
+	Teaching    bool   `json:",omitempty"`
+	Wake        string `json:",omitempty"`
 	Page        Page
 	Pages       []PageInk
 	Room        Key
@@ -127,6 +128,7 @@ type Event struct {
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
 	screenDemand  chan struct{}
+	notice        chan any
 	lastDemand    time.Time // room actor only
 	quality       atomic.Pointer[linkSample]
 	senderBase    atomic.Pointer[senderAnchor]
@@ -168,6 +170,7 @@ type state struct {
 	lanes          [voiceSlots]audioLane
 	view           View
 	teaching       bool
+	wake           string
 	dirty          map[*Session]struct{}
 	next           time.Time
 	page           Page
@@ -491,7 +494,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 				return ErrClosed
 			}
 		}
-		s = &Session{room: r, screenDemand: make(chan struct{}, 1), events: make(chan Event, 64), member: Member{Excluded: st.exclusions[a.User], Name: a.Name, User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
+		s = &Session{room: r, screenDemand: make(chan struct{}, 1), notice: make(chan any, 2), events: make(chan Event, 64), member: Member{Excluded: st.exclusions[a.User], Name: a.Name, User: a.User, SID: a.SID, Staff: a.Staff, Joined: st.now}, until: a.Until}
 		if a.Staff {
 			s.member.Rights = all
 		} else {
@@ -505,7 +508,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		if s.until.Before(st.next) {
 			st.next = s.until
 		}
-		snap = Snapshot{GroupRights: st.groupRights, Recording: st.movie != nil, View: st.view, Teaching: st.teaching, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap = Snapshot{GroupRights: st.groupRights, Recording: st.movie != nil, View: st.view, Teaching: st.teaching, Wake: st.wake, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		snap.Supervised = st.attendance.staff > 0
 		snap.Presence = map[string]Presence{}
 		for _, p := range st.people {
@@ -562,6 +565,23 @@ func (s *Session) Grant(user, sid string, rights Rights) error {
 			return ErrDenied
 		}
 		st.setRights(p, rights)
+		return nil
+	})
+}
+
+// wake stores the lesson's screen-wake policy and pushes it to everyone in
+// the room; late joiners inherit it through their snapshot. The mode is
+// room state, exactly like Class42's lesson.wake_mode behind status polls.
+func (s *Session) wake(mode string) error {
+	return s.apply(func(st *state) error {
+		st.wake = mode
+		packet := map[string]string{"Wake": mode}
+		for _, p := range st.people {
+			select {
+			case p.notice <- packet:
+			default:
+			}
+		}
 		return nil
 	})
 }

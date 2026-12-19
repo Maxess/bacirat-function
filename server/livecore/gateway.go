@@ -203,6 +203,7 @@ type command struct {
 	Page                  Page
 	ID, SDP               string
 	Op, User, SID, Text   string
+	Mode                  string
 	Rights                Rights
 	Points                []Point
 }
@@ -286,6 +287,16 @@ func (g *Gateway) execute(s *Session, c command) error {
 			return g.SFU.grantLegacy(s, transport, g.ScreenAudio, c.User, c.SID, c.Rights)
 		}
 		return s.Grant(c.User, c.SID, c.Rights)
+	case "wake":
+		// Class42 cl_set_wake: the lesson's staff pick live/idle/system and
+		// every device in the room follows the acknowledged state.
+		if !s.member.Staff {
+			return ErrDenied
+		}
+		if c.Mode != "live" && c.Mode != "idle" && c.Mode != "system" {
+			return ErrInvalid
+		}
+		return s.wake(c.Mode)
 	case "end":
 		if strings.HasPrefix(s.room.key.Lesson, "pion:bell-") {
 			return ErrDenied
@@ -435,6 +446,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		case <-s.screenDemand:
 			if hello.ScreenLayers && send(ws, map[string]bool{"screenDemand": true}) != nil {
+				return
+			}
+		case n := <-s.notice:
+			if send(ws, n) != nil {
 				return
 			}
 		case reply := <-answers:

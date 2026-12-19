@@ -449,6 +449,7 @@ export class PionRoom {
         this.receive=({data})=>{
             const packet=JSON.parse(data);
             if (packet.ID) return;
+            if (typeof packet.Wake === 'string') { attention.setMode(packet.Wake); return; }
             if(packet.screenDemand===true){this.onScreenDemand?.();return;}
             if (packet.error || packet.Minutes) return this.onEvent(packet);
             if (packet.Snapshot) {
@@ -466,6 +467,8 @@ export class PionRoom {
                 this.bundleAV=packet.bundleAV===true;
                 this.dualVideo=packet.dualVideo===true;
                 this.seq=s.Seq;
+                attention.setLive(true);
+                if (typeof s.Wake === 'string') attention.setMode(s.Wake);
                 this.people=new Map(s.People.map(m=>[m.User,m]));
                 this.clearReceivers();
                 const cfg={iceServers:packet.iceServers||[],iceTransportPolicy:packet.relayOnly?"relay":"all"};
@@ -534,7 +537,7 @@ export class PionRoom {
                     if (!current()||this.ws!==ws) return ws.close();
                     ws.send(JSON.stringify({ticket:auth.ticket,ChatWire:1,MinuteFeed:true,BoardWire:1,ScreenLayers:true}));
                 };
-                ws.onclose=()=>{if (this.ws===ws) retry();};
+                ws.onclose=()=>{if (this.ws===ws){attention.setLive(false);retry();}};
             } catch (err) {
                 if (ws) ws.close();
                 if (err?.permanent) this.close();
@@ -744,6 +747,7 @@ export class PionRoom {
     close() {
         const r=this.recovery;
         this.recovery=null;
+        attention.setLive(false);
         if (r) {
             clearTimeout(r.timer);clearTimeout(r.deadline);r.controller?.abort();
         }
@@ -771,6 +775,50 @@ const info=text=>{
 el('screen-action')?.remove();
 const names=new Map();
 const displayName=user=>names.get(user)|| (user.startsWith('student-')?'دانش‌آموز':user.startsWith('guest-')?'مهمان':'مدرس');
+// Screen-wake policy, ported from Class42 room-attention.js: 'live' holds
+// the lock for the whole lesson, 'idle' releases after five quiet minutes,
+// 'system' leaves timing to the device. The teacher's choice arrives as
+// the room's Wake state and only applies while the lesson is live.
+const attention=((modes=['live','idle','system'],idleLimit=5*60*1000)=>{
+    const wake=window.isSecureContext?navigator.wakeLock:null;
+    const supported=typeof wake?.request==='function';
+    let mode='live',live=false,lastInput=Date.now(),idleTimer,lock,pending=false,generation=0,blockedUntil=0,wanted=false,listener=null;
+    const release=s=>{if(s&&!s.released)s.release().catch(()=>{});};
+    function reconcile(tryRequest=false){
+        const now=Date.now();
+        const left=idleLimit-(now-lastInput);
+        const eligible=supported&&live&&!document.hidden&&mode!=='system';
+        if((!eligible||mode!=='idle')&&idleTimer!==undefined){clearTimeout(idleTimer);idleTimer=undefined;}
+        if(eligible&&mode==='idle'&&left>0&&idleTimer===undefined)idleTimer=setTimeout(()=>{idleTimer=undefined;reconcile();},left);
+        const next=eligible&&(mode!=='idle'||left>0);
+        if(next!==wanted){wanted=next;generation++;tryRequest=true;}
+        if(!wanted&&lock){const old=lock;lock=null;release(old);}
+        if(wanted&&!lock&&!pending&&tryRequest&&now>=blockedUntil){
+            const stamp=generation;pending=true;
+            Promise.resolve().then(()=>wake.request('screen')).then(sentinel=>{
+                if(stamp!==generation||!wanted||document.hidden||sentinel.released){release(sentinel);return;}
+                lock=sentinel;
+                sentinel.addEventListener('release',()=>{if(lock!==sentinel)return;lock=null;blockedUntil=Date.now()+15000;},{once:true});
+            }).catch(()=>{if(stamp===generation)blockedUntil=Date.now()+15000;}).finally(()=>{pending=false;reconcile(stamp!==generation);});
+        }
+    }
+    function activity(event){
+        if(!supported||!event.isTrusted||!live||document.hidden||mode==='system')return;
+        lastInput=Date.now();
+        if(lock&&idleTimer!==undefined)return;
+        if(lock&&mode==='live')return;
+        if(event.type!=='pointermove'||!wanted)reconcile(event.type!=='pointermove');
+    }
+    for(const event of ['pointerdown','pointermove','wheel','keydown','input'])document.addEventListener(event,activity,{capture:true,passive:true});
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)blockedUntil=0;reconcile(!document.hidden);});
+    reconcile();
+    return {
+        get mode(){return mode;},
+        setMode(m){if(!modes.includes(m))m='system';if(mode===m)return;mode=m;lastInput=Date.now();reconcile(true);listener?.(m);},
+        setLive(v){v=!!v;if(live===v)return;live=v;if(live){lastInput=Date.now();blockedUntil=0;}reconcile(true);},
+        onChange(fn){listener=fn;},
+    };
+})();
 const send=cmd=>{if(ready&&room.ws?.readyState===1)room.ws.send(JSON.stringify(cmd));};
 const symbols={
     move:'M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4',
@@ -1386,8 +1434,14 @@ bar.style.cssText='display:flex;gap:6px;padding:8px;align-items:center;flex-wrap
 label.style.cssText='font-weight:700;font-variant-numeric:tabular-nums;padding:0 6px';
 const prevPage=button('قبلی',()=>flip(page-1)),nextPage=button('بعدی',()=>flip(page+1));
 if(staff)dock.append(prevPage,nextPage,bookSwitch);
+const wakeLabels={live:'زنگ',idle:'بی‌کار',system:'خاموش'};
+const wakeBtn=button('قفل بیداری: '+wakeLabels[attention.mode],()=>{
+    const order=['live','idle','system'];
+    send({Op:'wake',Mode:order[(order.indexOf(attention.mode)+1)%3]});
+});
+attention.onChange(m=>{wakeBtn.textContent='قفل بیداری: '+wakeLabels[m];});
 if(staff)bar.append(
-    button('بازگشت قلم',()=>send({Op:'undo'})),button('پاک‌کردن',()=>{if(confirm('این صفحه پاک شود؟'))send({Op:'clear'});}));
+    button('بازگشت قلم',()=>send({Op:'undo'})),button('پاک‌کردن',()=>{if(confirm('این صفحه پاک شود؟'))send({Op:'clear'});}),wakeBtn);
 const jump=document.createElement('form'),pageInput=document.createElement('input'),totalPages=document.createElement('small');
 pageInput.inputMode='numeric';pageInput.maxLength=4;pageInput.id='board-page-number';pageInput.autocomplete='off';
 pageInput.setAttribute('aria-label','شماره صفحه');pageInput.onfocus=()=>pageInput.select();

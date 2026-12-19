@@ -22,13 +22,13 @@
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
 | ۱. پورتال و authentication | 15 | 2 | 2 | 1 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 11 | 7 | 5 | 0 | 23 |
+| ۲. کلاس زنده (api.php و دوستان) | 12 | 7 | 4 | 0 | 23 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 1 | 1 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 1 | 2 | 6 |
 | ۵. کتاب‌ها و منابع | 3 | 1 | 4 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **45** | **14** | **13** | **4** | **76** |
+| **جمع** | **46** | **14** | **12** | **4** | **76** |
 
 ---
 
@@ -79,7 +79,7 @@
 | `screen-access` دسترسی اشتراک صفحه | دبیر/مدیر | WS `Op:grant` و `Op:group-grant` (Rights) | 🟡 | `TestPilotLimitsAndMediaRevocation` (نیاز به برابری کامل bitmask در Phase 3) |
 | `set-access` اجازهٔ میکروفون/دوربین | دبیر/مدیر | WS `Op:grant` | 🟡 | همان بالا |
 | `set-quality` کیفیت هر منبع | دبیر/مدیر | WS `Op:quality` + پیش‌فرض‌های `POST /admin/options` | 🟡 | `TestDiagnosticQuality` (جدول وضوح هر منبع Phase 3) |
-| `set-wake` قفل بیداری دستگاه | دبیر | — | ❌ | — |
+| `set-wake` قفل بیداری دستگاه | دبیر | WS `Op:wake` با حالت‌های `live/idle/system` → وضعیت اتاق در `Snapshot.Wake` + پخش `{"Wake":...}` برای همه؛ کلاینت `attention` در `pion-room.js` (پورت `room-attention.js` با idle پنج‌دقیقه‌ای) | ✅ | `TestWakeMode` |
 | `start-recording` شروع ضبط | دبیر/مدیر | `POST /lesson` با `Record:true` → `NativeRecord` | ✅ | `TestFilmControl` |
 | `record-source` انتخاب منبع ضبط | دبیر | — (منبع ضبط یکپارچه) | ❌ | — |
 | `guest-access` فعال‌سازی دعوت مهمان | دبیر/مدیر | `pion-invite` → کد `/guest` | 🟡 | `TestGuestScope` |
