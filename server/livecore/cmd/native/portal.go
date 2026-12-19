@@ -644,7 +644,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			data["People"] = people
 		}
 	}
-	if admin && (view == "students" || view == "teachers") {
+	if admin && s != nil && (view == "students" || view == "teachers") {
 		selected := s.Students
 		if view == "teachers" {
 			selected = s.Teachers

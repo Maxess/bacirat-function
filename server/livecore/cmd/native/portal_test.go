@@ -2,6 +2,7 @@ package main
 
 import (
 	"baci/livecore"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"golang.org/x/crypto/bcrypt"
@@ -11,6 +12,45 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestDashboardLocalAdminWithoutSchoolSnapshot(t *testing.T) {
+	db, e := sql.Open("sqlite3", ":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, e = db.Exec(schema); e != nil {
+		t.Fatal(e)
+	}
+	if e = ensureSchoolStage(db); e != nil {
+		t.Fatal(e)
+	}
+	hash, _ := bcrypt.GenerateFromPassword([]byte("testpassword"), 4)
+	if _, e = db.Exec(`INSERT INTO users(login,hash,staff) VALUES('local-admin',?,2)`, hash); e != nil {
+		t.Fatal(e)
+	}
+	const rawToken = "local-admin-token"
+	sum := sha256.Sum256([]byte(rawToken))
+	if _, e = db.Exec(`INSERT INTO sessions(token,uid,expires) VALUES(?,?,unixepoch()+3600)`, sum[:], 1); e != nil {
+		t.Fatal(e)
+	}
+	g := livecore.NewGateway("https://school.test", "")
+	defer g.Stop()
+	p := portal{db: db, g: g, jobs: make(chan struct{}, 2)}
+	handler := p.routes()
+	for _, view := range []string{"students", "teachers"} {
+		t.Run(view, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, g.Origin+"/portal?view="+view, nil)
+			req.AddCookie(&http.Cookie{Name: "__Host-baci", Value: rawToken})
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("got HTTP %d, want 200: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
 
 func TestScheduledSchool(t *testing.T) {
 	db, e := sql.Open("sqlite3", ":memory:")
