@@ -1,0 +1,458 @@
+#!/usr/bin/env bash
+# Update the binary of an existing native baci.service without replacing its state.
+# The service unit, TLS files, network configuration and SQLite data are preserved.
+set -Eeuo pipefail
+export PATH=${BACI_NATIVE_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+umask 077
+
+usage() {
+  cat <<'EOF'
+Usage:
+  bash update.sh --check
+  bash update.sh --apply --confirm UPDATE_NATIVE [--backup-dir PATH]
+
+The install.sh wrapper accepts the same operations as:
+  bash install.sh --update --check
+  bash install.sh --update --apply --confirm UPDATE_NATIVE
+
+Options:
+  --check                 Read-only preflight; makes no changes
+  --apply                 Back up and update the existing native binary
+  --backup-dir PATH       New root-only backup directory
+  --confirm WORD          Non-interactive confirmation; must be UPDATE_NATIVE
+  -h, --help              Show this help
+
+The package directory must contain baci-linux-amd64.gz and SHA256SUMS.
+Set BACI_NATIVE_PACKAGE_DIR to use a different extracted package directory.
+BACI_NATIVE_ROOT is a staging/test facility; live updates always use /opt,
+/var/lib and /etc/systemd/system. No deployment or legacy migration is performed.
+EOF
+}
+fail() { printf 'Native update: %s\n' "$*" >&2; exit 1; }
+
+mode=--check
+mode_set=0
+backup_dir=${BACI_NATIVE_BACKUP_DIR:-}
+confirm=
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+package_dir=${BACI_NATIVE_PACKAGE_DIR:-$script_dir}
+set_mode() {
+  if ((mode_set)) && [[ $mode != "$1" ]]; then fail 'choose exactly one of --check and --apply'; fi
+  mode=$1
+  mode_set=1
+}
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --update) shift ;; # Also accepted when update.sh is called directly.
+    --check) set_mode --check; shift ;;
+    --apply) set_mode --apply; shift ;;
+    --backup-dir) [[ $# -ge 2 ]] || fail '--backup-dir needs a value'; backup_dir=$2; shift 2 ;;
+    --confirm) [[ $# -ge 2 ]] || fail '--confirm needs a value'; confirm=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; fail "unknown argument: $1" ;;
+  esac
+done
+[[ $mode == --check || $mode == --apply ]] || fail 'an explicit mode is required'
+if [[ $mode == --apply && $confirm != UPDATE_NATIVE ]]; then
+  fail 'confirmation did not match; no changes made'
+fi
+
+root=${BACI_NATIVE_ROOT:-}
+if [[ -n $root && ( $root != /* || $root == / ) ]]; then
+  fail 'BACI_NATIVE_ROOT must be an absolute staging root other than /'
+fi
+p() { if [[ -n $root ]]; then printf '%s%s' "$root" "$1"; else printf '%s' "$1"; fi; }
+base=$(p /opt/baci)
+state=$(p /var/lib/baci)
+unit_path=$(p /etc/systemd/system/baci.service)
+dropin_dir=$unit_path.d
+binary_gz=$package_dir/baci-linux-amd64.gz
+checksums=$package_dir/SHA256SUMS
+
+work=
+backup_ready=0
+update_started=0
+service_was_active=0
+service_start_attempted=0
+binary_replaced=0
+committed=0
+host=
+port=
+connect=
+service_user=
+
+verify_package() {
+  [[ -d $package_dir && ! -L $package_dir ]] || fail "invalid package directory: $package_dir"
+  [[ -f $binary_gz && ! -L $binary_gz && -f $checksums && ! -L $checksums ]] || \
+    fail 'package must contain regular baci-linux-amd64.gz and SHA256SUMS files'
+  (cd "$package_dir" && sha256sum -c --strict SHA256SUMS >/dev/null) || \
+    fail 'package checksum verification failed'
+  gzip -t "$binary_gz" || fail 'compressed binary is invalid'
+}
+
+# Read the effective unit (including drop-ins) and derive only the information
+# needed for a local HTTPS health check. The unit itself is never rewritten.
+read_service_config() {
+  local dump=$1
+  service_config=$(SERVICE_UNIT_DUMP=$dump python3 - /opt/baci/baci /var/lib/baci <<'PY'
+import ipaddress
+import os
+import shlex
+import sys
+from urllib.parse import urlsplit
+
+expected_executable, expected_working_directory = sys.argv[1:3]
+exec_starts = []
+working_directory = ""
+user = "root"
+for raw in os.environ["SERVICE_UNIT_DUMP"].splitlines():
+    line = raw.strip()
+    if not line or line.startswith(("#", ";")) or "=" not in line:
+        continue
+    key, value = line.split("=", 1)
+    key, value = key.strip(), value.strip()
+    if key == "ExecStart":
+        if not value:
+            exec_starts = []
+        else:
+            exec_starts.append(value)
+    elif key == "WorkingDirectory":
+        working_directory = value
+    elif key == "User":
+        user = value or "root"
+
+if len(exec_starts) != 1:
+    raise SystemExit("expected exactly one effective ExecStart")
+try:
+    args = shlex.split(exec_starts[0], posix=True)
+except ValueError as exc:
+    raise SystemExit("cannot parse ExecStart: %s" % exc)
+if not args:
+    raise SystemExit("empty ExecStart")
+executable = args[0]
+while executable and executable[0] in "@-:+!":
+    executable = executable[1:]
+if executable != expected_executable:
+    raise SystemExit("baci.service does not execute /opt/baci/baci")
+if working_directory != expected_working_directory:
+    raise SystemExit("baci.service WorkingDirectory is not /var/lib/baci")
+
+def option(name):
+    value = None
+    for index, arg in enumerate(args[1:], 1):
+        if arg in ("-" + name, "--" + name):
+            if index + 1 >= len(args):
+                raise SystemExit("missing value for " + name)
+            value = args[index + 1]
+        elif arg.startswith("-" + name + "=") or arg.startswith("--" + name + "="):
+            value = arg.split("=", 1)[1]
+    if value is None:
+        raise SystemExit("missing -" + name)
+    return value
+
+origin = option("origin")
+listen = option("listen")
+try:
+    parsed = urlsplit(origin)
+    origin_port = parsed.port or 443
+except ValueError as exc:
+    raise SystemExit("invalid origin: %s" % exc)
+if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or
+        parsed.password is not None or parsed.path not in ("", "/") or
+        parsed.query or parsed.fragment or ":" in parsed.hostname):
+    raise SystemExit("origin must be a simple HTTPS origin without IPv6")
+
+listen_host, separator, listen_port_text = listen.rpartition(":")
+if not separator or not listen_port_text.isdigit():
+    raise SystemExit("listen must be an IPv4 address or wildcard with a port")
+if listen_host.startswith("[") and listen_host.endswith("]"):
+    listen_host = listen_host[1:-1]
+try:
+    listen_port = int(listen_port_text)
+    if not 1 <= listen_port <= 65535 or listen_port != origin_port:
+        raise ValueError
+    if listen_host in ("", "*", "0.0.0.0", "::", "[::]"):
+        connect = "127.0.0.1"
+    elif listen_host in ("127.0.0.1", "localhost"):
+        connect = "127.0.0.1"
+    else:
+        address = ipaddress.ip_address(listen_host)
+        if address.version != 4:
+            raise ValueError
+        connect = str(address)
+except ValueError:
+    raise SystemExit("listen and origin must use the same valid IPv4 TCP port")
+if not parsed.hostname or not user or any(c in parsed.hostname + user for c in "\t\r\n"):
+    raise SystemExit("invalid health-check identity")
+print(parsed.hostname)
+print(listen_port)
+print(connect)
+print(user)
+PY
+) || fail 'cannot safely derive the existing service health check'
+  local -a config_lines
+  mapfile -t config_lines <<<"$service_config"
+  [[ ${#config_lines[@]} -eq 4 && -n ${config_lines[0]} && -n ${config_lines[1]} && \
+     -n ${config_lines[2]} && -n ${config_lines[3]} ]] || fail 'incomplete service health-check configuration'
+  host=${config_lines[0]}
+  port=${config_lines[1]}
+  connect=${config_lines[2]}
+  service_user=${config_lines[3]}
+}
+
+check_installation() {
+  [[ -d $base && ! -L $base ]] || fail 'existing /opt/baci directory is missing or is a symlink'
+  [[ -d $state && ! -L $state ]] || fail 'existing /var/lib/baci directory is missing or is a symlink'
+  [[ -f $unit_path && ! -L $unit_path ]] || fail 'existing baci.service unit is missing or is a symlink'
+  [[ -f $base/baci && ! -L $base/baci && -x $base/baci ]] || \
+    fail 'existing /opt/baci/baci is not a regular executable file'
+  for path in "$state/baci.db" "$state/cert.pem" "$state/key.pem"; do
+    [[ -f $path && ! -L $path ]] || fail "required native state is missing or is a symlink: $path"
+  done
+  if [[ -e $state/network.json || -L $state/network.json ]]; then
+    [[ -f $state/network.json && ! -L $state/network.json ]] || \
+      fail 'network.json must be a regular non-symlink file'
+  fi
+  local path link
+  for path in "$base" "$state" "$unit_path"; do
+    if findmnt -rn -M "$path" >/dev/null 2>&1; then
+      fail "refusing to update a mount point: $path"
+    fi
+  done
+  local -a search_paths=("$base" "$state" "$unit_path")
+  [[ ! -e $dropin_dir ]] || search_paths+=("$dropin_dir")
+  link=$(find "${search_paths[@]}" -type l -print -quit 2>/dev/null || true)
+  [[ -z $link ]] || fail "symlinks are not supported in the native update layout: $link"
+
+  local dump fragment
+  if [[ -n $root ]]; then
+    dump=$(cat "$unit_path")
+    if [[ -d $dropin_dir ]]; then
+      local dropin
+      while IFS= read -r dropin; do dump+=$'\n'"$(cat "$dropin")"; done \
+        < <(find "$dropin_dir" -maxdepth 1 -type f -name '*.conf' -print | sort)
+    fi
+  else
+    dump=$(systemctl cat baci.service 2>/dev/null) || fail 'cannot read baci.service through systemd'
+    fragment=$(systemctl show -p FragmentPath --value baci.service 2>/dev/null || true)
+    [[ $fragment == "$unit_path" ]] || \
+      fail "baci.service comes from an unexpected unit path: $fragment"
+  fi
+  read_service_config "$dump"
+}
+
+check_service_idle() {
+  local connections
+  if ((service_was_active)); then
+    connections=$(ss -Htn state established "sport = :$port" 2>/dev/null) || \
+      fail 'cannot inspect existing native TCP connections'
+    [[ -z $connections ]] || fail 'native HTTPS/WebSocket connections are active; use a maintenance window'
+    connections=$(ss -Htn state established "dport = :$port" 2>/dev/null) || \
+      fail 'cannot inspect existing native TCP connections'
+    [[ -z $connections ]] || fail 'native HTTPS/WebSocket connections are active; use a maintenance window'
+  else
+    connections=$(ss -H -ltn "sport = :$port" 2>/dev/null) || fail 'cannot inspect native TCP listener'
+    [[ -z $connections ]] || fail "TCP $port is occupied while baci.service is inactive"
+  fi
+}
+
+acquire_lock() {
+  local lock_dir lock_file
+  lock_dir=$(p /run/lock)
+  mkdir -p "$lock_dir"
+  lock_file=$lock_dir/baci-native-update.lock
+  [[ ! -L $lock_file ]] || fail 'refusing to follow a symlinked update lock'
+  exec 9>"$lock_file"
+  flock -n 9 || fail 'another native update or install operation holds the lock'
+}
+
+prepare_backup_dir() {
+  if [[ -z $backup_dir ]]; then
+    backup_dir=$(p "/root/baci-native-update-$(date +%Y%m%d-%H%M%S)")
+  fi
+  [[ $backup_dir == /* && $backup_dir != / && ! -e $backup_dir && ! -L $backup_dir ]] || \
+    fail 'backup directory must be a new absolute path'
+  case $backup_dir in
+    "$base"|"$base"/*|"$state"|"$state"/*|"$(dirname "$unit_path")"|"$(dirname "$unit_path")"/*) \
+      fail 'backup directory cannot be inside the native installation or systemd unit directory';;
+  esac
+  mkdir -p "$(dirname "$backup_dir")"
+  mkdir "$backup_dir"
+  chmod 700 "$backup_dir"
+  local size avail base_avail
+  size=$(du -sb "$base" "$state" | awk '{total += $1} END {print total + 0}')
+  avail=$(df -P -B1 "$backup_dir" | awk 'NR==2 {print $4}')
+  base_avail=$(df -P -B1 "$base" | awk 'NR==2 {print $4}')
+  ((avail >= size + 104857600 && base_avail >= 104857600)) || \
+    fail 'insufficient space for the backup and staged binary'
+}
+
+snapshot_tree() {
+  local source=$1 destination=$2
+  mkdir -p "$(dirname "$destination")"
+  cp -a -- "$source" "$destination" || fail "could not copy backup source: $source"
+  diff -r -- "$source" "$destination" >/dev/null || \
+    fail "backup verification failed: $source"
+}
+
+snapshot_installation() {
+  snapshot_tree "$base" "$backup_dir/opt/baci"
+  snapshot_tree "$state" "$backup_dir/var/lib/baci"
+  snapshot_tree "$unit_path" "$backup_dir/etc/systemd/system/baci.service"
+  if [[ -d $dropin_dir ]]; then
+    snapshot_tree "$dropin_dir" "$backup_dir/etc/systemd/system/baci.service.d"
+  fi
+  local enabled_state
+  enabled_state=$(systemctl is-enabled baci.service 2>/dev/null || true)
+  printf 'active=%s\nenabled=%s\ncreated=%s\n' "$service_was_active" "$enabled_state" \
+    "$(date -Is)" >"$backup_dir/manifest"
+  backup_ready=1
+}
+
+stage_binary() {
+  work=$(mktemp -d "$base/.baci-update.XXXXXX")
+  gzip -dc "$binary_gz" >"$work/baci.new"
+  chmod 755 "$work/baci.new"
+  "$work/baci.new" -h >/dev/null 2>&1 || fail 'new binary failed its executable smoke test'
+  cp -a -- "$base/baci" "$work/baci.previous"
+}
+
+replace_binary() {
+  # The previous binary remains in work and in the verified backup. rename(2)
+  # within /opt/baci makes the new executable visible atomically.
+  mv -f -- "$work/baci.new" "$base/baci"
+  binary_replaced=1
+}
+
+health_check() {
+  curl --noproxy '*' --retry 4 --retry-connrefused --max-time 10 \
+    --resolve "$host:$port:$connect" -fsS "https://$host:$port/" \
+    -o "$work/health.html" && grep -q '/web/portal.css' "$work/health.html"
+}
+
+assert_preserved() {
+  local source=$1 saved=$2
+  cmp -s -- "$source" "$saved" || fail "preserved file changed unexpectedly: $source"
+}
+
+verify_preserved() {
+  assert_preserved "$unit_path" "$backup_dir/etc/systemd/system/baci.service"
+  assert_preserved "$state/cert.pem" "$backup_dir/var/lib/baci/cert.pem"
+  assert_preserved "$state/key.pem" "$backup_dir/var/lib/baci/key.pem"
+  if [[ -f $state/network.json ]]; then
+    assert_preserved "$state/network.json" "$backup_dir/var/lib/baci/network.json"
+  fi
+  [[ -f $state/baci.db ]] || fail 'SQLite database disappeared during update'
+}
+
+restore_state() {
+  # Build the restored tree beside the live state, then swap directories. The
+  # failed tree is retained for diagnosis instead of being silently deleted.
+  local parent backup temporary old
+  parent=$(dirname "$state")
+  backup=$backup_dir/var/lib/baci
+  temporary=$(mktemp -d "$parent/.baci-state-restore.XXXXXX") || return 1
+  rmdir "$temporary" || { rm -rf -- "$temporary"; return 1; }
+  if ! cp -a -- "$backup" "$temporary"; then
+    rm -rf -- "$temporary"
+    return 1
+  fi
+  old=$(mktemp -d "$parent/.baci-state-old.XXXXXX") || { rm -rf -- "$temporary"; return 1; }
+  rmdir "$old" || { rm -rf -- "$temporary" "$old"; return 1; }
+  if ! mv -- "$state" "$old"; then
+    rm -rf -- "$temporary"
+    return 1
+  fi
+  if mv -- "$temporary" "$state"; then
+    printf 'Native update: failed state retained at %s\n' "$old" >&2
+    return 0
+  fi
+  mv -- "$old" "$state" >/dev/null 2>&1 || true
+  rm -rf -- "$temporary"
+  return 1
+}
+
+rollback() {
+  printf 'Native update: rolling back; backup is retained at %s\n' "$backup_dir" >&2
+  systemctl stop baci.service >/dev/null 2>&1 || true
+  if ((binary_replaced)); then
+    if [[ -n $work && -f $work/baci.previous ]]; then
+      if ! mv -f -- "$work/baci.previous" "$base/baci"; then
+        printf 'Native update: could not restore the previous binary; recover from %s with the service stopped\n' \
+          "$backup_dir" >&2
+        return 1
+      fi
+    else
+      printf 'Native update: previous binary copy is missing; recover from %s with the service stopped\n' \
+        "$backup_dir" >&2
+      return 1
+    fi
+  fi
+  if ((backup_ready && service_start_attempted)); then
+    if ! restore_state; then
+      printf 'Native update: automatic state restore failed; recover from %s before starting the old binary\n' \
+        "$backup_dir" >&2
+      return 1
+    fi
+  fi
+  if ((service_was_active)); then
+    systemctl start baci.service >/dev/null 2>&1 || \
+      printf 'Native update: could not restart baci.service; inspect %s\n' "$backup_dir" >&2
+  fi
+}
+
+on_exit() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  if ((rc != 0 && update_started && !committed)); then rollback; fi
+  [[ -z $work ]] || rm -rf -- "$work"
+  exit "$rc"
+}
+
+for cmd in gzip sha256sum ss stat systemctl curl findmnt tar du df python3 readlink find diff cp cmp mktemp flock; do
+  command -v "$cmd" >/dev/null || fail "missing $cmd"
+done
+verify_package
+check_installation
+if systemctl is-active --quiet baci.service; then service_was_active=1; else service_was_active=0; fi
+
+if [[ $mode == --apply ]]; then
+  [[ $EUID -eq 0 || -n $root ]] || fail 'root is required for --apply'
+  [[ -n $root || -d /run/systemd/system ]] || fail 'systemd is required for --apply'
+  if [[ -z $root ]]; then
+    source /etc/os-release
+    [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]] || \
+      fail 'live update requires Ubuntu 24.04 amd64'
+  fi
+  check_service_idle
+fi
+
+if [[ $mode == --check ]]; then
+  printf 'Preflight OK: existing native installation, package, unit, TLS paths and health-check settings checked. No changes made.\n'
+  exit 0
+fi
+
+trap on_exit EXIT
+acquire_lock
+prepare_backup_dir
+update_started=1
+if ((service_was_active)); then
+  systemctl stop baci.service || fail 'could not stop baci.service'
+fi
+snapshot_installation
+stage_binary
+replace_binary
+service_start_attempted=1
+systemctl start baci.service || fail 'updated baci.service did not start'
+health_check || fail 'updated native HTTPS health check failed'
+verify_preserved
+if (( ! service_was_active )); then
+  systemctl stop baci.service || fail 'could not restore the original inactive service state'
+else
+  systemctl is-active --quiet baci.service || fail 'updated baci.service is not active'
+fi
+committed=1
+printf '\nNative update complete. Existing unit, TLS, network settings and SQLite state were preserved.\n'
+printf 'Binary: %s\nBackup: %s\nService was %s before update; enabled state was not changed.\n' \
+  "$base/baci" "$backup_dir" "$([[ $service_was_active == 1 ]] && printf active || printf inactive)"

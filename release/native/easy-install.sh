@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# One-command remote launcher for a FRESH native replacement only.
+# For an existing native installation use install.sh --update; never use this
+# launcher as an update path. BACI_NATIVE_REF may pin downloads to a commit.
+set -Eeuo pipefail
+ref=${BACI_NATIVE_REF:-arena/a30ec6d1-bacirat-function}
+base='https://api.github.com/repos/Maxess/bacirat-function/contents/release/native'
+d=$(mktemp -d)
+trap 'rm -rf -- "$d"' EXIT
+cd "$d"
+for f in install.sh baci-linux-amd64.gz SHA256SUMS; do
+  curl -fsSL -H 'Accept: application/vnd.github.raw+json' "$base/$f?ref=$ref" -o "$f"
+done
+printf 'Native replacement: fresh SQLite; backup and preflight run before any service is stopped.\n' >&2
+bash install.sh --check --auto
+bash install.sh --replace --auto --confirm REPLACE_NATIVE
