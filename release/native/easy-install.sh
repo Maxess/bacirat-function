@@ -3,7 +3,7 @@
 # For an existing native installation use install.sh --update; never use this
 # launcher as an update path. BACI_NATIVE_REF may pin downloads to a commit.
 set -Eeuo pipefail
-ref=${BACI_NATIVE_REF:-arena/a30ec6d1-bacirat-function}
+ref=${BACI_NATIVE_REF:-arena/2d94c576-bacirat-function}
 base='https://api.github.com/repos/Maxess/bacirat-function/contents/release/native'
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT

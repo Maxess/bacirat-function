@@ -7,7 +7,12 @@ cd "$(dirname "$0")/../../server/livecore"
 out=${1:?Usage: bash release/native/build.sh OUTPUT_DIRECTORY}
 mkdir -p "$out"
 go_bin=${GO:-go}
-modargs=(-mod=mod)
+modargs=()
+# -mod=mod is invalid in workspace mode; a workspace build uses the default
+# readonly resolution, which the go.work replaces already satisfy.
+if [[ -z ${GOWORK:-} || ${GOWORK} == off ]]; then
+  modargs+=(-mod=mod)
+fi
 if [[ -n ${BACI_GO_MODFILE:-} ]]; then
   modargs+=(-modfile="$BACI_GO_MODFILE")
 fi
