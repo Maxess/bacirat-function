@@ -45,14 +45,14 @@
 | `route=recording` → `recording-api.php` | سیستم/دبیر | جابه‌جایی معماری: کنترل ضبط درون‌فرایندی (`POST /lesson Record:true` → `NativeRecord`)؛ لولهٔ Go با تست | ⚙️ | `TestFilmControl`, `TestRenderMP4` |
 | `POST /login` با `role` — سقف ۲۰/دقیقه به‌ازای IP، `remember` ۱۴ روزه، serial proof دانش‌آموز | همه | `POST /login` — سقف ۱۵/دقیقه به‌ازای نام کاربری + semaphore هم‌زمانی + serial proof با HMAC | ✅ | `TestAuthenticationLifecycle`, `TestSchoolRoles`, `TestArgonPHP` |
 | `POST logout` — نابودی session سمت سرور | همه | `POST /logout` — حذف `sessions` و `school_sessions` | ✅ | `TestAuthenticationLifecycle` |
-| `GET /` — داشبورد با برنامهٔ امروز و زنگ زنده | همه | `GET /portal`؛ `GET /` برای session مدرسه‌ای ۳۰۳ به `/portal`؛ کارت‌های برنامه لینک «ورود/مشاهدهٔ کلاس» را برای هر بیننده‌ای که اجازهٔ ورود دارد نشان می‌دهند (نشست مدرسه‌ای و staff-2 محلی) | ✅ | `TestRouteAuthorizationMatrix`, `TestLocalAdminOpensClass` |
+| `GET /` — داشبورد با برنامهٔ امروز و زنگ زنده | همه | `GET /portal`؛ `GET /` برای session مدرسه‌ای ۳۰۳ به `/portal`؛ کارت‌های برنامه لینک «ورود/مشاهدهٔ کلاس» را برای هر بیننده‌ای که اجازهٔ ورود دارد نشان می‌دهند (نشست مدرسه‌ای و staff-2 محلی)؛ برند سایت = نام مدرسهٔ همگام‌شده (`school_name`، بدون `-title`)؛ دبیر فقط زنگ‌های در حال برگزاری/امروز را می‌بیند (مدیر کل هفته را) | ✅ | `TestRouteAuthorizationMatrix`, `TestLocalAdminOpensClass`, `TestBrandIsSchoolName`, `TestTeacherWeeklyShowsOnlyToday` |
 | `?app=room&view=classes` + `action=create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | فرم POST روی دفتر کلاس + روت `POST /xclass`؛ جدول `xclasses` با id از `2000000000`، دروازه‌های `generalClass`/`gradeClasses` در تنظیمات، idempotent برای (نوع، پایه) و سال؛ ردیف‌های مجازی `x-<id>` ماشین زنگ را تغذیه می‌کنند | ✅ | `TestXClass`, `TestGradeNumber` |
 | `?view=reports` فهرست و جزئیات با صفحه‌بندی `before` | دبیر (bucket خودش) | `GET /portal?view=reports` — دبیر زنگ‌های خودش (`history.teacher`)، مدیر کل/محلی همه، مدیر کلاس همه بدون ارسال، دانش‌آموز ۴۰۳؛ زنگ‌های بستهٔ بایگانی‌نشده همین‌جا بایگانی می‌شوند؛ فرم ارسال برای ردیف‌های `Ready` | ✅ | `TestDashboardReportsAccess`, `TestRouteAuthorizationMatrix` |
-| `?view=textbooks` مدیریت کتاب‌ها | مدیر کلاس | داشبورد `view=books` (فهرست shelf از snapshot) | 🟡 | `TestScheduledSchool` (لیست) |
+| `?view=textbooks` مدیریت کتاب‌ها | مدیر کلاس | داشبورد `view=books`: فهرست shelf از snapshot، دسته‌بندی‌شده با آکاردئون بر اساس ناشر/پایه + شمارش، برای مدیر و دبیر (ویرایش/افزودن نسخه هنوز 🟡) | 🟡 | `TestScheduledSchool` (لیست), `TestBooksCatalogGroups` |
 | `?view=recordings` تخصیص گروه‌ها و ضبط | مدیر کل | `GET /admin/films` + گروه‌ها از `groupBox` رمزنگاری‌شده | 🟡 | `TestFilmControl`, `TestBotInventory` |
 | `?users=student\|teacher&offset=` فهرست صفحه‌بندی‌شده | مدیر | `GET /admin/users` → داشبورد `?view=students\|teachers&page=` | ✅ | `TestRouteAuthorizationMatrix` |
 | `POST sync` دریافت اطلاعات جدید (فقط super_admin، حفظ نشست آغازگر) | مدیر کل | `POST /admin/settings action=sync` — bridge امضاشده، قفل هم‌زمانی، حفظ دادهٔ قبلی در خطا؛ **اتصال خودِ از فرم صفحهٔ تنظیمات** (`action=bridge`/`bridge-clear` → جدول `bridge_cfg`، بدون restart، کلید هرگز در پاسخ/لاگ) | ✅ | `TestSchoolBridge`, `TestSchoolSnapshotLifecycle`, `TestBridgeSettingsForm` |
-| `POST capacity` تنظیمات: تأخیر ساخت ۱–۷۲۰، repeat/weekly/manual bells، webcam، ظرفیت ۴–۲۲۰، اعلان‌های حضور/غیاب، حداقل حضور | مدیر کل | `POST /admin/options` — همان فیلدها به‌علاوه `strict`، `friday*`، `auto` | ✅ | `TestSettingsAccess`, `TestNativeClass42OptionsRoundTrip` |
+| `POST capacity` تنظیمات: تأخیر ساخت ۱–۷۲۰، repeat/weekly/manual bells، webcam، ظرفیت ۴–۲۲۰، اعلان‌های حضور/غیاب، حداقل حضور | مدیر کل | `POST /admin/options` — همان فیلدها به‌علاوه `strict`، `friday*`، `auto`؛ ردِ strict حالا دلیل واقعی را می‌گوید (ساعت ثبت‌نشده/روز دیگر/خارج از بازه + راه‌حل) به‌جای پیام کلی | ✅ | `TestSettingsAccess`, `TestNativeClass42OptionsRoundTrip`, `TestWindowReason`, `TestStrictStartShowsReason` |
 | `POST toggle` مسدود/رفع مسدود `student\|teacher-ID` | مدیر | `POST /admin/users/toggle` — الگوی سخت‌گیرانهٔ identity + `ON CONFLICT DO NOTHING` | ✅ | `TestRouteAuthorizationMatrix`, `TestFreshInstallation` |
 | ورود مهمان `?guest=&class=` | مهمان | `GET/POST /guest` و `/guest/room` — کد یک‌بارمصرف، دامنهٔ همان کلاس/زنگ | ✅ | `TestGuestScope` |
 | اعمال `blocked` روی همهٔ درخواست‌های غیرعمومی پیش از mux | دانش‌آموز/دبیر | wrapper `routes()` روی جدول `blocked` | ✅ | `TestRouteAuthorizationMatrix`, `TestSchoolRoles` |
@@ -68,7 +68,7 @@
 | `status` وضعیت یکپارچهٔ اتاق | همه | hello سمت WS + `pion-ticket` (`waiting:true` در صف؛ `keep:true` + snapshot فقط‌خواندنی تخته در پنجرهٔ ۲۰ دقیقهٔ پس از پایان، ریپلای journal تا `Ended`) + زنگ زنده در `GET /portal` + `keepSweep` (پاک‌سازی فایل‌ها/scratch بعد از پنجره)؛ پالس HTTP ندارد چون presence بومی WS است؛ فاز `waiting-teacher` (ثبت outage هنگام نبودِ هر staff + بازگشت خودکار به live با دبیر) + تخلیهٔ خودکار ۱۵ دقیقه‌ای `CL_TEACHER_ABANDON` (بستن زنگ از شمارندهٔ اتاق؛ پنجرهٔ keep ۲۰ دقیقه‌ای دست‌نخورده) | ✅ | `TestRolesAndEpoch`, `TestWindowAndRoll`, `TestFinishedBoard`, `TestFinishedBoardKeep`, `TestKeepSweepPurges`, `TestTeacherOutageEviction`, `TestTeacherOutageRestores` |
 | `open` باز کردن زنگ (محدودیت تکرار با `repeat_bells`) | دبیر/مدیر | `POST /lesson` با `pion-open` + محدودیت `RepeatBells` | ✅ | `TestSchoolRoles` |
 | `ticket` بلیط ورود به رسانه | همه | `POST /lesson` و `POST /` با `pion-ticket`؛ `POST /ticket` | ✅ | `TestRouteAuthorizationMatrix`, `TestRolesAndEpoch` |
-| `close` بستن زنگ | دبیر/مدیر | `pion-close` → `EndNative` + بستن زنگ | ✅ | `TestRolesAndEpoch` |
+| `close` بستن زنگ | دبیر/مدیر | `pion-close` → `EndNative` + بستن زنگ؛ دکمهٔ «توقف کلاس» مدیر (`POST /admin/close`) هر زنگِ بازی را می‌بندد — حتی زنگ‌های مهلت‌گذشتهٔ گیرکرده که pulse (`stuck`) آن‌ها را فهرست می‌کند | ✅ | `TestRolesAndEpoch`, `TestCloseStuckLesson` |
 | `leave` خروج اعلام‌شده | همه | `Op:leave` صریح (اعلام‌شده) + قطع WS ضمنی — هر دو فقط عضوِ خروجی را حذف می‌کنند؛ زنگ و تخته زنده می‌ماند، خروج ممنوعیت نیست (بازپیوستن آزاد) و خروج همهٔ دبیران کلاس را فوراً تمام نمی‌کند — دبیرِ غایب فاز `waiting-teacher` می‌گیرد و پس از ۱۵ دقیقه (یا با `pion-close`) کلاس پایان می‌یابد؛ دکمهٔ خروج UI پیش از قطع، `Op:leave` را می‌فرستد | ✅ | `TestLeaveContract` + `TestRolesAndEpoch` |
 | `board-sync` همگام‌سازی صفحه | ارائه‌دهنده | WS `Op:view` | ✅ | `TestBoardWire` |
 | `board-ink` نوشتن/واگرد | ارائه‌دهنده/دانش‌آموز با مجوز | WS `Op:draw` و `Op:undo` | ✅ | `TestBoardWire` |
@@ -95,7 +95,7 @@
 
 | مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
 |---|---|---|---|---|
-| فهرست گزارش‌های دبیر با bucket `reports:teacher-ID` و صفحه‌بندی | دبیر | `GET /portal?view=reports` با فیلتر `history.teacher` (شکاف بسته شد)؛ `/admin/history` همچنان مدیری | ✅ | `TestDashboardReportsAccess`, `TestHistoricalImportAtomic` |
+| فهرست گزارش‌های دبیر با bucket `reports:teacher-ID` و صفحه‌بندی | دبیر | `GET /portal?view=reports` با فیلتر `history.teacher`؛ صفحهٔ تکراری `/admin/history` حذف شد (یک آرشیو = گزارش حضور)؛ هر جلسه آکاردئون با شمارش نفرات + صفحه‌بندی ۲۰تایی؛ کاربران با دسته‌بندی کلاسی | ✅ | `TestDashboardReportsAccess`, `TestHistoricalImportAtomic`, `TestReportsAccordion`, `TestAccountsGrouped`, `TestHistoryRouteRemoved` |
 | جزئیات گزارش (`view=reports&lesson=`) با حاضران و حداقل حضور | دبیر/مدیر | جزئیات People روی همان `?view=reports` به‌صورت درون‌خطی | ✅ | `TestDashboardReportsAccess`, `TestWindowAndRoll` |
 | محاسبهٔ حضور: حداقل دقیقه، اولین حضور، متن غیبت/کم‌حضور | سیستم | `makeRoll`، `attendanceLoop`، `sendAttendance`، `preferences.minimum` | ✅ | `TestWindowAndRoll`, `TestNativeClass42OptionsRoundTrip` |
 | اعلان پایان کلاس به گروه مدرسه (outbox، بله/تلگرام/روبیکا، فعال‌سازی ربات) | سیستم | جدول `roll` + `groups()` از `groupBox` رمزنگاری‌شده + گزینه‌های `notice*` | 🟡 | `TestBotInventory` (ارسال واقعی Phase 4) |
@@ -111,7 +111,7 @@
 |---|---|---|---|---|
 | پایپ‌لاین renderer: `claim/parts/plan/rendered/result/fault/maintenance/cleaned` | سرویس | معماری جایگزین: ffmpeg درون‌فرایندی `filmLoop`/`encodeNext` | ⚙️ | `TestRenderMP4` (با FFmpeg) |
 | `job.php` حالت‌های `cli/after-response/friday-cleanup` (بستن زنگ منقضی، book tick، batch تحویل) | cron | حلقه‌های `attendanceLoop`/`filmLoop`/`syncLoop`؛ حالت `friday-cleanup` غایب | ⚙️ | `TestFilmControl` |
-| وضعیت‌های فیلم و کنترل: `retry/stop/unlock` و `send`+`confirm` | مدیر | `POST /admin/films` با `action=retry\|stop\|unlock\|send` و `changeFilm` شرطی | ✅ | `TestFilmControl` |
+| وضعیت‌های فیلم و کنترل: `retry/stop/unlock` و `send`+`confirm` | مدیر | `POST /admin/films` با `action=retry\|stop\|unlock\|send` و `changeFilm` شرطی؛ فقط پس از ارسال موفق تأییدشده فیلم و فایل‌های جلسه از دیسک پاک می‌شوند (`purgeDelivered` — رسید و گزارش می‌ماند) | ✅ | `TestFilmControl`, `TestDeliveredPurge` |
 | `recordings-view.php` تخصیص گروه/ربات/provider و `botToken` | مدیر کل | گروه‌ها از `groupBox` snapshot؛ ثبت گروه از UI غایب | 🟡 | `TestBotInventory` |
 | `recording-api.php` قرارداد HTTP پایپ‌لاین | سرویس | جابه‌جایی معماری: کانال داخلی Go (`g.recording`/`NativeRecord` + `filmLoop`)؛ بدون HTTP | ⚙️ | `TestFilmControl`, `TestRenderMP4` |
 | صف ساخت دستی و ارسال با تأخیر (recording_delay_minutes) | مدیر/سیستم | گزینهٔ `RecordDelay` در `preferences` + `encodeNext` | 🟡 | `TestNativeClass42OptionsRoundTrip` |
@@ -122,7 +122,7 @@
 
 | مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
 |---|---|---|---|---|
-| فهرست/ویرایش فهرست‌های کتاب (`textbooks.php`) | مدیر کلاس | shelf از `books/index.json` + داشبورد `view=books` (فهرست فقط) | 🟡 | `TestScheduledSchool` |
+| فهرست/ویرایش فهرست‌های کتاب (`textbooks.php`) | مدیر کلاس | shelf از `books/index.json` + داشبورد `view=books` (فهرست دسته‌بندی‌شدهٔ آکاردئونی برای مدیر و دبیر؛ افزودن/ویرایش نسخه و دریافت PDF هنوز نیست) | 🟡 | `TestScheduledSchool`, `TestBooksCatalogGroups` |
 | مشاهدهٔ کتاب (`textbooks-view&book=`) | کلاس | `pion-document`/`pion-select` + WS `Op:page` | ✅ | `TestBookSelection` |
 | انتخاب/بازکردن/بستن فایل در کلاس | حاضران | `pion-books`, `pion-select`, `pion-document` در `book()` | ✅ | `TestBookSelection` |
 | سرویس PDF.js و منابع (`route=pdf`) | همه | `GET /pdf` | ✅ | — |
