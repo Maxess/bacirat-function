@@ -1,6 +1,6 @@
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{or .Brand "دفتر کلاس"}} · {{.Name}}</title><link rel="stylesheet" href="/web/portal.css"><link rel="stylesheet" href="/web/desk.css"><script defer src="/web/desk.js"></script>
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{or .Brand "دفتر کلاس"}} · {{.Name}}</title><link rel="stylesheet" href="/web/portal.css?v=20261220"><link rel="stylesheet" href="/web/desk.css"><script defer src="/web/desk.js"></script>
 <main class="panel native">{{template "shell" .}}
-{{if not .View}}<h1>{{.Name}}، خوش آمدید</h1>
+{{if not .View}}<h1>{{if .Name}}{{.Name}}، خوش آمدید{{else}}خوش آمدید{{end}}</h1>
 {{range .Groups}}<div class="daybook" data-group="{{.Index}}"><h2>{{.Name}} <small>{{len .List}} زنگ</small></h2>
 {{range .List}}<article><h3><bdi>{{.Class}}</bdi></h3><div class="periods"><p>{{if .Day}}<span>{{.Day}} · زنگ {{.Period}}</span>{{end}} <bdi>{{.Subject}}</bdi></p>{{if .Label}}<small><bdi dir="ltr">{{.Label}}</bdi></small>{{end}}</div>
 {{if $.CanJoin}}<a href="/lesson?slot={{.ID}}">{{if eq .Group 0}}ورود به کلاس{{else}}مشاهدهٔ کلاس{{end}} <span aria-hidden="true">←</span></a>{{end}}</article>{{end}}</div>

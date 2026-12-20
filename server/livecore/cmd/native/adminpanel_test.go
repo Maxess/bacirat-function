@@ -90,28 +90,55 @@ func TestBrandIsSchoolName(t *testing.T) {
 	}
 }
 
-// The teacher's weekly page exists to start today's class: bells from the
-// rest of the week stay hidden for teachers while admins keep the overview.
+// The class page carries the bell chosen in the weekly program: staff get
+// the centered «شروع زنگ» button (no second period picker) while the
+// pupil's page never offers it.
+func TestClassPageCarriesStartBell(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+
+	page := f.do(ids["teacher"], "GET", "/lesson?slot=28", "", 200)
+	for _, want := range []string{`data-slot="28"`, `data-slot-title="A · ریاضی"`, `id="start-bell"`, `id="start-open"`, "شروع زنگ"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("class page misses %q: %s", want, page)
+		}
+	}
+	student := f.do(ids["student"], "GET", "/lesson?slot=28", "", 200)
+	if strings.Contains(student, `id="start-open"`) {
+		t.Fatalf("pupil page offers the bell start: %s", student)
+	}
+}
+
+// The teacher's and the pupil's weekly pages exist to start or join
+// today's class: bells from the rest of the week stay hidden for both
+// while admins keep the overview.
 func TestTeacherWeeklyShowsOnlyToday(t *testing.T) {
 	f := newFixture(t, true)
 	ids := f.identities()
 
 	teacher := f.do(ids["teacher"], "GET", "/portal", "", 200)
-	if strings.Contains(teacher, "سایر زنگ‌های هفته") {
-		t.Fatalf("teacher sees the rest-of-the-week group: %s", teacher)
+	student := f.do(ids["student"], "GET", "/portal", "", 200)
+	for role, page := range map[string]string{"teacher": teacher, "student": student} {
+		if strings.Contains(page, "سایر زنگ‌های هفته") {
+			t.Fatalf("%s sees the rest-of-the-week group: %s", role, page)
+		}
 	}
 	now := time.Now().In(tehran)
 	if sameDay("شنبه", now) {
-		// Today is the fixture's day: the bell must be startable.
-		if !strings.Contains(teacher, "slot=28") {
-			t.Fatalf("teacher cannot start today's bell: %s", teacher)
+		// Today is the fixture's day: the bell must be startable/joinable.
+		for role, page := range map[string]string{"teacher": teacher, "student": student} {
+			if !strings.Contains(page, "slot=28") {
+				t.Fatalf("%s cannot reach today's bell: %s", role, page)
+			}
 		}
 		return
 	}
-	// Any other day: the other-day bell is out of the teacher's way but
-	// still listed for the admin.
-	if strings.Contains(teacher, "slot=28") {
-		t.Fatalf("teacher sees another day's bell: %s", teacher)
+	// Any other day: the other-day bell is out of the teacher's and the
+	// pupil's way but still listed for the admin.
+	for role, page := range map[string]string{"teacher": teacher, "student": student} {
+		if strings.Contains(page, "slot=28") {
+			t.Fatalf("%s sees another day's bell: %s", role, page)
+		}
 	}
 	admin := f.do(ids["super"], "GET", "/portal", "", 200)
 	if !strings.Contains(admin, "سایر زنگ‌های هفته") || !strings.Contains(admin, "slot=28") {

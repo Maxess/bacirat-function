@@ -796,10 +796,10 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			if active[s.Version+":"+v.S("id")] != "" {
 				group = 0
 			}
-			// The teacher's weekly page exists to start today's class:
-			// other days of the week stay out of the way (admins keep the
-			// full-week overview).
-			if u != nil && u.Role == "teacher" && group == 2 && v.S("day_of_week") != "" {
+			// The staff and pupil weekly pages exist to start or join
+			// today's class: other days of the week stay out of the way
+			// (admins keep the full-week overview).
+			if u != nil && (u.Role == "teacher" || u.Role == "student") && group == 2 && v.S("day_of_week") != "" {
 				continue
 			}
 			items = append(items, response{"Group": group, "Label": label, "Available": available, "ID": v.S("id"), "Day": v.S("day_of_week"), "Period": v.S("period_num"), "Class": v.S("class_name"), "Subject": v.S("subject_name")})

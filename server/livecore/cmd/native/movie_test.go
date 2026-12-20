@@ -83,3 +83,64 @@ func TestFilmControl(t *testing.T) {
 		t.Fatal("accepted film should remain immutable")
 	}
 }
+
+// The recording frame must follow the previous format (frame.js): header
+// rule, stage for the shared screen/board, fixed bottom gallery for the
+// webcams, and a lane per publisher so reconnects never move the framing.
+func TestFilmLayout(t *testing.T) {
+	seg := func(kind int, start, end int64) segment { return segment{start: start, end: end, kind: kind} }
+
+	// One board and one webcam: the board fills the stage, the webcam takes
+	// a fixed 16:9 seat in the bottom gallery.
+	l := planFilm([]segment{seg(64, 0, 1000), seg(2, 0, 1000)})
+	if len(l.stage) != 1 || len(l.gallery) != 1 {
+		t.Fatalf("board+camera layout: stage=%d gallery=%d", len(l.stage), len(l.gallery))
+	}
+	if got := l.stage[0].cell; got != (filmRect{24, 68, 1232, 452}) {
+		t.Fatalf("stage cell = %+v", got)
+	}
+	g := l.gallery[0].cell
+	if g.w != 252 || g.h != 142 || g.x < 36 || g.x+g.w > 36+1054 || g.y < 544 || g.y+g.h > 686 {
+		t.Fatalf("webcam tile outside the old gallery box: %+v", g)
+	}
+
+	// Shared screen and board: halves, screen lane on the left.
+	l2 := planFilm([]segment{seg(64, 0, 1000), seg(4, 100, 900)})
+	if len(l2.stage) != 2 {
+		t.Fatalf("screen+board stage = %d", len(l2.stage))
+	}
+	if l2.stage[0].in != 1 {
+		t.Fatalf("screen must sit in the left half, got input %d", l2.stage[0].in)
+	}
+	if got := l2.stage[0].cell; got != (filmRect{24, 68, 610, 630}) {
+		t.Fatalf("left half = %+v", got)
+	}
+	if got := l2.stage[1].cell; got != (filmRect{646, 68, 610, 630}) {
+		t.Fatalf("right half = %+v", got)
+	}
+
+	// Webcams alone: they become the stage, no gallery shell.
+	l3 := planFilm([]segment{seg(2, 0, 1000), seg(2, 0, 1000), seg(2, 0, 1000)})
+	if len(l3.stage) != 3 || len(l3.gallery) != 0 {
+		t.Fatalf("webcam-only layout: stage=%d gallery=%d", len(l3.stage), len(l3.gallery))
+	}
+
+	// A reconnecting publisher reuses its lane: the framing stays put.
+	l4 := planFilm([]segment{seg(2, 0, 1000), seg(2, 1200, 2000)})
+	if len(l4.stage) != 2 || l4.stage[0].cell != l4.stage[1].cell {
+		t.Fatalf("reconnect must reuse the cell: %+v", l4.stage)
+	}
+
+	// The chrome carries the header rule, the gallery shell and its divider.
+	chrome := strings.Join(filmChrome(l), ",")
+	for _, want := range []string{
+		"drawbox=x=24:y=55:w=1232:h=1",
+		"drawbox=x=24:y=532:w=1232:h=166",
+		"drawbox=x=1102:y=546:w=1:h=138",
+		"drawbox=x=24:y=68:w=1232:h=452",
+	} {
+		if !strings.Contains(chrome, want) {
+			t.Fatalf("chrome misses %q in %s", want, chrome)
+		}
+	}
+}

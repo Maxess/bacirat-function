@@ -2244,6 +2244,7 @@ function keepBoard(snapshot){
     event({Snapshot:snapshot});
     closed=true;ready=false;root.dataset.live='no';
     el('live-panel').hidden=true;el('staff-start')&&(el('staff-start').hidden=true);
+    el('start-bell')&&(el('start-bell').hidden=true);
     info('این زنگ پایان یافته است؛ تخته تا ۲۰ دقیقه بعد قابل مشاهده است.');
 }
 function finish(text){
@@ -2633,6 +2634,19 @@ if(staff&&scheduled&&root.dataset.movies==='yes'){
     };
 }
 let waitRetry,waitCount=0;
+// The bell chosen in the weekly program carries into this page: when the
+// staff seat has a slot but the lesson has not started, the centered
+// waiting card offers the start button directly — no second period picker.
+function showStartBell(){
+    const bell=el('start-bell');
+    const on=staff&&!!root.dataset.slot&&!!bell;
+    if(bell){
+        bell.hidden=!on;
+        if(on)el('start-hint').textContent=root.dataset.slotTitle||'';
+    }
+    if(staff)el('staff-start').hidden=on;
+    return on;
+}
 async function enter(slot){
     if(opening||closed||room.recovery||epoch)return;
     opening=true;
@@ -2643,14 +2657,15 @@ async function enter(slot){
         if(result.keep){keepBoard(result.snapshot);return;}
         if(result.ticket&&result.epoch){
             if(staff)el('staff-start').hidden=true;
+            const bell=el('start-bell');if(bell)bell.hidden=true;
             el('wait-message').textContent=result.period+' • '+result.subject;
             // The lesson is live and this is a staff seat: open the book
             // picker at entry (requirement 3) instead of waiting for a click.
             offerBook=staff&&scheduled;connect(result);return;
         }
-        el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'منتظر آغاز زنگ هستید؛ ورود خودکار است.';
-        if(staff)el('staff-start').hidden=false;
-    }catch(e){el('wait-message').textContent=e.message;if(staff)el('staff-start').hidden=false;if(e.permanent)return;}
+        if(showStartBell())el('wait-message').textContent='کلاس هنوز شروع نشده است.';
+        else el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'منتظر آغاز زنگ هستید؛ ورود خودکار است.';
+    }catch(e){el('wait-message').textContent=e.message;showStartBell();if(e.permanent)return;}
     finally{opening=false;}
     clearTimeout(waitRetry);
     if(!closed&&!ready&&!staff&&!document.hidden)waitRetry=setTimeout(()=>{if(!document.hidden&&!ready&&!closed&&!epoch)enter();},Math.min(6000,1800+waitCount++*500)+Math.random()*750);
@@ -2676,6 +2691,13 @@ if(scheduled){
         for(const opt of [...select.options])if(opt.value&&!/^(?:[1-9][0-9]*|virtual|repeat-[a-f0-9]{32})$/.test(opt.value))opt.remove();
         select.onchange=()=>el('open').disabled=!select.value;
         el('open').onclick=()=>enter(select.value);
+        const startBtn=el('start-open');
+        if(startBtn)startBtn.onclick=()=>{
+            const slotId=root.dataset.slot;
+            if(!slotId||startBtn.disabled)return;
+            startBtn.disabled=true;
+            enter(slotId).finally(()=>{startBtn.disabled=false;});
+        };
     }
     enter();
 }else connect();

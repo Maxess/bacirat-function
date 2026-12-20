@@ -216,3 +216,23 @@ form.inline{display:inline-flex;gap:4px;align-items:center;margin:4px 0 8px}
 .book-row .session-body form{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:4px 0}
 .book-row .session-body a{font-weight:600}
 .book-group .page-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+
+/* ---- polish pass: feedback, affordances, small comforts ---- */
+::selection{background:var(--accent-well);color:var(--ink)}
+html{scroll-behavior:smooth}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+*{scrollbar-width:thin;scrollbar-color:#bcd0c7 transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#bcd0c7;border-radius:8px;border:2px solid var(--page)}
+::-webkit-scrollbar-track{background:transparent}
+input:not([type=checkbox],[type=radio],[type=hidden]):focus,select:focus,textarea:focus{border-color:var(--accent)}
+button:not(:disabled):active{filter:brightness(.96)}
+main .grid section:has(>a:last-child){transition:box-shadow .18s,border-color .18s}
+main .grid section:has(>a:last-child):hover{box-shadow:0 8px 24px #153b3517;border-color:#c6d6cf}
+.daybook article{transition:background .15s}
+.daybook article:hover{background:#f6faf7}
+.daybook[data-group="0"] article:hover{background:#dff0e7}
+.login [role=alert]{background:#fff0eb;padding:10px 14px;border-radius:12px;font-size:.9rem;margin:10px 0 4px}
+.chip.warn{background:#fdf1de;color:#8a5a12}
+.chip.bad{background:#fbe9e8;color:#9c3540}
+.chip.wrap{white-space:normal}

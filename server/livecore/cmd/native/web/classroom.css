@@ -209,6 +209,16 @@ caption { font-weight: 700; text-align: start; margin: 0 0 .45rem; }
     width: min(100%, 36rem); padding: clamp(.85rem, 3vw, 1.35rem); text-align: center;
     background: #131e2ef7; border: 1px solid #354860; border-radius: .85rem; box-shadow: 0 12px 40px #080e1873;
 }
+/* The centered «شروع زنگ» card: the bell chosen in the weekly program is
+   already known here, so staff start it in one tap from the middle of the
+   page instead of re-picking a period. */
+.start-bell { display: grid; justify-items: center; gap: .7rem; width: 100%; }
+.start-bell .start-hint { margin: 0; color: var(--muted); font-size: .95rem; }
+#start-open {
+    min-block-size: 3.3rem; padding: .55rem 2.8rem; font-size: 1.08rem; font-weight: 700;
+    border-radius: .85rem; box-shadow: 0 10px 30px #b5ec6326;
+}
+#start-open:not(:disabled):hover { filter: brightness(1.07); transform: translateY(-1px); }
 #wait-message {
     max-width: 100%; margin: 0; color: var(--ink); font-size: clamp(.8rem, 3.3vw, 1rem); font-weight: 700;
     line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

@@ -1,6 +1,6 @@
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}}</title><link rel="stylesheet" href="/web/classroom.css"><body><section data-movies="{{if .Slot}}yes{{else}}no{{end}}" data-scheduled="yes" data-identity="{{.ID}}" data-pilot="yes" id="classroom" class="room-shell" data-portal="yes" data-api="{{if .Slot}}/lesson?slot={{.Slot}}{{else}}/ticket{{end}}"
    data-audio="no"
-  data-class="1"  data-moderator="yes" data-camera-allowed="{{if .CameraAllowed}}yes{{else}}no{{end}}"
+  data-class="1"  data-moderator="yes" data-camera-allowed="{{if .CameraAllowed}}yes{{else}}no{{end}}" data-slot="{{.Slot}}" data-slot-title="{{.Title}}"
   data-page-delivery="1" data-content="/ticket"
   data-pdf="/pdf?name=runtime/pdf.min.mjs" data-pdf-worker="/pdf?name=runtime/pdf.worker.min.mjs"
   data-pdf-data="/pdf?name=">
@@ -118,6 +118,10 @@
     <section class="waiting" id="waiting" data-wait="yes" aria-label="وضعیت ورود به کلاس">
         <div class="waiting-copy">
             <p id="wait-message" role="status">آماده‌سازی کلاس…</p>
+            <div class="start-bell" id="start-bell" hidden>
+                <p class="start-hint" id="start-hint"></p>
+                <button type="button" id="start-open">شروع زنگ</button>
+            </div>
                         <a id="other-browser" class="other-browser-link" href="/" hidden>لینک همین کلاس برای بازکردن در مرورگر دیگر</a>
             <noscript>
                 <p>برای بررسی دستگاه‌ها و ورود به کلاس، جاوااسکریپت را فعال کن.</p>

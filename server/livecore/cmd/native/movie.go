@@ -67,6 +67,243 @@ func tracks(dir string) ([]segment, int64, int64, error) {
 	return list, first, last, nil
 }
 
+// The archival frame mirrors the previous Chromium recorder
+// (server/recorder/frame.js): a header rule and logo mark, a presentation
+// stage for the shared screen/board, and a fixed bottom gallery for the
+// webcams. Every publisher keeps one lane, so the framing never jumps when
+// someone reconnects. Geometry is the old format's, at 1280x720.
+const (
+	filmW, filmH      = 1280, 720
+	filmMargin        = 24
+	filmGap           = 12
+	filmTop           = 68
+	filmFooter        = 22
+	filmGalleryH      = 166
+	filmGalleryLabelW = 154
+)
+
+type filmRect struct{ x, y, w, h int }
+
+type filmPane struct {
+	in    int // ffmpeg input index
+	cell  filmRect
+	matte filmRect // region the video is fitted into
+	title bool     // stage chrome carries the title rule above the matte
+}
+
+type filmLayout struct {
+	stage   []filmPane // shared screens and boards — or the webcams when no content
+	gallery []filmPane // bottom webcam strip, only beside stage content
+}
+
+// planFilm classifies the recorded tracks into the old format's regions.
+func planFilm(list []segment) filmLayout {
+	var stageIdx, camIdx []int
+	for i, t := range list {
+		switch t.kind {
+		case 4, 64: // Screen, ArchiveBoard
+			stageIdx = append(stageIdx, i)
+		case 2: // Camera
+			camIdx = append(camIdx, i)
+		}
+	}
+	var l filmLayout
+	if len(stageIdx) == 0 && len(camIdx) == 0 {
+		return l
+	}
+	withGallery := len(stageIdx) > 0 && len(camIdx) > 0
+	stage := filmRect{filmMargin, filmTop, filmW - 2*filmMargin, filmH - filmFooter - filmTop}
+	if withGallery {
+		stage.h = filmH - filmFooter - filmGalleryH - filmGap - filmTop
+	}
+	if len(stageIdx) > 0 {
+		laneOf, n := filmLanes(stageIdx, list)
+		l.stage = filmPanes(stageIdx, laneOf, stageLaneOrder(stageIdx, laneOf, n, list), stageCells(stage, n), true)
+	} else {
+		laneOf, n := filmLanes(camIdx, list)
+		l.stage = filmPanes(camIdx, laneOf, laneSeq(n), cameraCells(stage, n), false)
+	}
+	if withGallery {
+		gal := filmRect{filmMargin + 12, filmH - filmFooter - filmGalleryH + 12, filmW - 2*filmMargin - 178, filmGalleryH - 24}
+		laneOf, n := filmLanes(camIdx, list)
+		l.gallery = filmPanes(camIdx, laneOf, laneSeq(n), cameraCells(gal, n), false)
+	}
+	return l
+}
+
+// filmLanes gives each track the first lane whose previous occupant ended
+// before it starts — the renderer's original reconnect-reuse rule, now per
+// region so the stage and the gallery size themselves independently.
+func filmLanes(idxs []int, list []segment) (map[int]int, int) {
+	laneOf := map[int]int{}
+	var ends []int64
+	for _, i := range idxs {
+		lane := 0
+		for lane < len(ends) && ends[lane] > list[i].start {
+			lane++
+		}
+		if lane == len(ends) {
+			ends = append(ends, 0)
+		}
+		ends[lane] = list[i].end
+		laneOf[i] = lane
+	}
+	return laneOf, len(ends)
+}
+
+func laneSeq(n int) []int {
+	order := make([]int, n)
+	for i := range order {
+		order[i] = i
+	}
+	return order
+}
+
+// stageLaneOrder puts a lane that ever carried the shared screen on the
+// left, like the old format's primary pane, then keeps start order.
+func stageLaneOrder(idxs []int, laneOf map[int]int, n int, list []segment) []int {
+	hasScreen := map[int]bool{}
+	for _, i := range idxs {
+		if list[i].kind == 4 {
+			hasScreen[laneOf[i]] = true
+		}
+	}
+	order := laneSeq(n)
+	sort.SliceStable(order, func(a, b int) bool {
+		la, lb := order[a], order[b]
+		if hasScreen[la] != hasScreen[lb] {
+			return hasScreen[la]
+		}
+		return la < lb
+	})
+	return order
+}
+
+// filmPanes places every track of every lane into that lane's cell; tracks
+// sharing a lane share the cell but keep their own enable window.
+func filmPanes(idxs []int, laneOf map[int]int, order []int, cells []filmRect, title bool) []filmPane {
+	var out []filmPane
+	for pos, lane := range order {
+		if pos >= len(cells) {
+			break
+		}
+		for _, i := range idxs {
+			if laneOf[i] != lane {
+				continue
+			}
+			cell := cells[pos]
+			matte := cell
+			if title {
+				matte = filmRect{cell.x + 10, cell.y + 46, max(1, cell.w-20), max(1, cell.h-56)}
+			}
+			out = append(out, filmPane{in: i, cell: cell, matte: matte, title: title})
+		}
+	}
+	return out
+}
+
+// stageCells: one pane fills the stage, two split it into halves (primary
+// left, board right — the old companion rule), more fall to a square grid.
+func stageCells(area filmRect, n int) []filmRect {
+	if n <= 0 {
+		return nil
+	}
+	if n == 1 {
+		return []filmRect{area}
+	}
+	cols := int(math.Ceil(math.Sqrt(float64(n))))
+	rows := (n + cols - 1) / cols
+	cw := (area.w - filmGap*(cols-1)) / cols
+	ch := (area.h - filmGap*(rows-1)) / rows
+	cells := make([]filmRect, 0, n)
+	for r := 0; r < rows && len(cells) < n; r++ {
+		for c := 0; c < cols && len(cells) < n; c++ {
+			cells = append(cells, filmRect{area.x + c*(cw+filmGap), area.y + r*(ch+filmGap), cw, ch})
+		}
+	}
+	return cells
+}
+
+// cameraCells is the old cameraGrid: 16:9 tiles that fit the area with the
+// fewest rows, centered per row and ordered right-to-left like the room.
+func cameraCells(area filmRect, n int) []filmRect {
+	if n <= 0 {
+		return nil
+	}
+	spacing := 10
+	if n > 12 {
+		spacing = 5
+	}
+	cols, rows, th := 1, n, 0
+	for c := 1; c <= n; c++ {
+		r := (n + c - 1) / c
+		hF := float64(area.h-spacing*(r-1)) / float64(r)
+		wF := float64(area.w-spacing*(c-1)) / float64(c) * 9 / 16
+		if h := int(math.Min(hF, wF)); h > th {
+			th, cols, rows = h, c, r
+		}
+	}
+	if th < 1 {
+		th = 1
+	}
+	tw := th * 16 / 9
+	startY := area.y + (area.h-rows*th-(rows-1)*spacing)/2
+	cells := make([]filmRect, 0, n)
+	for i := 0; i < n; i++ {
+		row := i / cols
+		count := min(cols, n-row*cols)
+		rowW := count*tw + (count-1)*spacing
+		x := area.x + (area.w+rowW)/2 - tw - (i%cols)*(tw+spacing)
+		cells = append(cells, filmRect{x, startY + row*(th+spacing), tw, th})
+	}
+	return cells
+}
+
+func filmBox(r filmRect, color string, fill bool) string {
+	if fill {
+		return fmt.Sprintf("drawbox=x=%d:y=%d:w=%d:h=%d:color=%s:t=fill", r.x, r.y, r.w, r.h, color)
+	}
+	return fmt.Sprintf("drawbox=x=%d:y=%d:w=%d:h=%d:color=%s:t=2", r.x, r.y, r.w, r.h, color)
+}
+
+// filmChrome draws the old format's static chrome: header rule and logo
+// mark, stage panes with title rule and matte, the gallery shell with its
+// label divider, and one fixed tile per lane (empty lanes keep their seat).
+func filmChrome(l filmLayout) []string {
+	boxes := []string{
+		filmBox(filmRect{filmMargin, 55, filmW - 2*filmMargin, 1}, "0x304460", true),
+		filmBox(filmRect{filmW - filmMargin - 34, 12, 34, 34}, "0x1d4a53", true),
+		filmBox(filmRect{filmW - filmMargin - 26, 20, 18, 12}, "0x7defd9", true),
+		filmBox(filmRect{filmW - filmMargin - 22, 24, 10, 1}, "0x1d4a53", true),
+		filmBox(filmRect{filmW - filmMargin - 22, 27, 6, 1}, "0x1d4a53", true),
+	}
+	if len(l.gallery) > 0 {
+		gal := filmRect{filmMargin, filmH - filmFooter - filmGalleryH, filmW - 2*filmMargin, filmGalleryH}
+		boxes = append(boxes, filmBox(gal, "0x141f35", true), filmBox(gal, "0x2d4060", false),
+			filmBox(filmRect{filmW - filmMargin - filmGalleryLabelW, gal.y + 14, 1, filmGalleryH - 28}, "0x2d4060", true))
+	}
+	seen := map[filmRect]bool{}
+	for _, p := range l.stage {
+		if !p.title || seen[p.cell] {
+			continue
+		}
+		seen[p.cell] = true
+		boxes = append(boxes,
+			filmBox(p.cell, "0x17243a", true),
+			filmBox(p.cell, "0x2d4060", false),
+			filmBox(filmRect{p.cell.x + 12, p.cell.y + 37, max(1, p.cell.w-24), 1}, "0x2b3c58", true),
+			filmBox(p.matte, "0x0b1527", true))
+	}
+	for _, p := range append(append([]filmPane{}, l.stage...), l.gallery...) {
+		if p.title || seen[p.cell] {
+			continue
+		}
+		seen[p.cell] = true
+		boxes = append(boxes, filmBox(p.cell, "0x0b1527", true), filmBox(p.cell, "0x314563", false))
+	}
+	return boxes
+}
+
 // Use one low-priority encoder. No client-supplied paths or filter expressions.
 func render(ctx context.Context, dir string) error {
 	list, start, end, e := tracks(dir)
@@ -77,38 +314,29 @@ func render(ctx context.Context, dir string) error {
 	args := []string{"-nostdin", "-v", "error", "-xerror", "-filter_complex_threads", "1"}
 	var graph []string
 	var sound []string
-	var video []int
 	for i, t := range list {
 		args = append(args, "-threads", "1", "-protocol_whitelist", "file", "-reinit_filter", "0", "-i", t.path)
 		if t.kind == 1 || t.kind == 16 {
 			graph = append(graph, fmt.Sprintf("[%d:a]aresample=48000,asetpts=N/SR/TB,atrim=duration=%.3f,adelay=%d:all=1[a%d]", i, float64(t.end-t.start)/1000, t.start-start, i))
 			sound = append(sound, fmt.Sprintf("[a%d]", i))
-		} else {
-			video = append(video, i)
 		}
 	}
-	graph = append(graph, fmt.Sprintf("anullsrc=r=48000:cl=mono,atrim=duration=%.3f[silence]", duration), fmt.Sprintf("[silence]%samix=inputs=%d:duration=first:normalize=0,alimiter=limit=0.95[a]", strings.Join(sound, ""), len(sound)+1), fmt.Sprintf("color=c=0x13292c:s=1280x720:r=15:d=%.3f[v0]", duration))
-	// Allocate a lane per concurrently visible track, reusing it after reconnects.
-	lanes := []int64{}
-	pos := map[int]int{}
-	for _, i := range video {
-		idx := 0
-		for idx < len(lanes) && lanes[idx] > list[i].start {
-			idx++
-		}
-		if idx == len(lanes) {
-			lanes = append(lanes, 0)
-		}
-		lanes[idx] = list[i].end
-		pos[i] = idx
+	graph = append(graph, fmt.Sprintf("anullsrc=r=48000:cl=mono,atrim=duration=%.3f[silence]", duration), fmt.Sprintf("[silence]%samix=inputs=%d:duration=first:normalize=0,alimiter=limit=0.95[a]", strings.Join(sound, ""), len(sound)+1), fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f[v0]", filmW, filmH, duration))
+	// Old-format regions first (static chrome), then one fitted overlay per
+	// track into its lane's matte, with the original enable windows.
+	layout := planFilm(list)
+	scene := "v0"
+	if chrome := filmChrome(layout); len(chrome) > 0 {
+		graph = append(graph, "[v0]"+strings.Join(chrome, ",")+"[vc]")
+		scene = "vc"
 	}
-	cols := max(1, int(math.Ceil(math.Sqrt(float64(len(lanes))))))
-	rows := max(1, (len(lanes)+cols-1)/cols)
-	w, h := 1280/cols/2*2, 720/rows/2*2
-	for j, i := range video {
-		t := list[i]
-		x, y := pos[i]%cols*w, pos[i]/cols*h
-		graph = append(graph, fmt.Sprintf("[%d:v]settb=AVTB,setpts=PTS-STARTPTS+%d,scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[p%d]", i, (t.start-start)*1000, w, h, j), fmt.Sprintf("[v%d][p%d]overlay=%d+(%d-w)/2:%d+(%d-h)/2:enable='gte(t,%.3f)*lt(t,%.3f)':eof_action=repeat[v%d]", j, j, x, w, y, h, float64(t.start-start)/1000, float64(t.end-start)/1000, j+1))
+	panes := append(append([]filmPane{}, layout.stage...), layout.gallery...)
+	for j, p := range panes {
+		t := list[p.in]
+		graph = append(graph,
+			fmt.Sprintf("[%d:v]settb=AVTB,setpts=PTS-STARTPTS+%d,scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[s%d]", p.in, (t.start-start)*1000, p.matte.w, p.matte.h, j),
+			fmt.Sprintf("[%s][s%d]overlay=%d+(%d-w)/2:%d+(%d-h)/2:enable='gte(t,%.3f)*lt(t,%.3f)':eof_action=repeat[c%d]", scene, j, p.matte.x, p.matte.w, p.matte.y, p.matte.h, float64(t.start-start)/1000, float64(t.end-start)/1000, j))
+		scene = fmt.Sprintf("c%d", j)
 	}
 	scratch, e := os.MkdirTemp(dir, ".encode-")
 	if e != nil {
@@ -116,7 +344,7 @@ func render(ctx context.Context, dir string) error {
 	}
 	defer os.RemoveAll(scratch)
 	tmp := filepath.Join(scratch, "film.mp4")
-	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", fmt.Sprintf("[v%d]", len(video)), "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-threads", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
+	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-threads", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
 	cmd := exec.CommandContext(ctx, "nice", append([]string{"-n", "12", "ffmpeg"}, args...)...)
 	cmd.Stderr = os.Stderr
 	if e = cmd.Run(); e != nil {
