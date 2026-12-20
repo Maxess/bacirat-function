@@ -4,7 +4,7 @@ set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-out=${1:-$repo/artifacts/baci-native-replacement-0.2.22}
+out=${1:-$repo/artifacts/baci-native-replacement-0.2.23}
 [[ $out == /* ]] || out=$PWD/$out
 for path in "$out" "$out.tar.gz" "$out.tar.gz.sha256"; do
   [[ ! -e $path && ! -L $path ]] || { echo "Refusing to overwrite: $path" >&2; exit 1; }
@@ -23,6 +23,7 @@ install -m644 "$repo/release/native/README.fa.md" "$bundle/README.fa.md"
 install -m644 "$repo/release/native/PARITY.fa.md" "$bundle/PARITY.fa.md"
 install -D -m644 "$repo/server/livecore/pilot/GO-LICENSE" "$bundle/licenses/GO-LICENSE"
 install -D -m644 "$repo/release/class45/sqlite-driver-LICENSE" "$bundle/licenses/sqlite-driver-LICENSE"
+install -D -m644 "$repo/release/native/books/pdf.LICENSE.txt" "$bundle/licenses/pdfjs-LICENSE.txt"
 tar -C "$stage" --sort=name --mtime=@0 --owner=0 --group=0 \
   -cf - "$(basename "$out")" | gzip -9 -n >"$out.tar.gz"
 (cd "$(dirname "$out")" && sha256sum "$(basename "$out.tar.gz")" >"$(basename "$out.tar.gz").sha256")

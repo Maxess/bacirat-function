@@ -317,6 +317,25 @@ stage_binary() {
   cp -a -- "$base/baci" "$work/baci.previous"
 }
 
+# The pdf.js runtime asset rides along with the package when present
+# (new packages list it in SHA256SUMS, so verification already required
+# the download). Older packages without it update exactly as before.
+stage_pdf_resources() {
+  local pdf_zip=$package_dir/books/pdf-resources.zip
+  [[ -f $pdf_zip && ! -L $pdf_zip ]] || return 0
+  cp -a -- "$pdf_zip" "$work/pdf-resources.zip"
+}
+
+install_pdf_resources() {
+  [[ -f $work/pdf-resources.zip ]] || return 0
+  if [[ ! -d $state/books ]]; then
+    install -d -m700 -o "$service_user" "$state/books" || fail 'could not create the books directory'
+  fi
+  cp -f -- "$work/pdf-resources.zip" "$state/books/.pdf-resources.zip.new" || fail 'could not stage pdf-resources.zip'
+  chmod 644 "$state/books/.pdf-resources.zip.new" || fail 'could not chmod pdf-resources.zip'
+  mv -f -- "$state/books/.pdf-resources.zip.new" "$state/books/pdf-resources.zip" || fail 'could not install pdf-resources.zip'
+}
+
 replace_binary() {
   # The previous binary remains in work and in the verified backup. rename(2)
   # within /opt/baci makes the new executable visible atomically.
@@ -442,7 +461,9 @@ if ((service_was_active)); then
 fi
 snapshot_installation
 stage_binary
+stage_pdf_resources
 replace_binary
+install_pdf_resources
 service_start_attempted=1
 systemctl start baci.service || fail 'updated baci.service did not start'
 health_check || fail 'updated native HTTPS health check failed'

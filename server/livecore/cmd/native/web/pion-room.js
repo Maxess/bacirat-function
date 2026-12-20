@@ -1315,7 +1315,10 @@ async function loadPDF(id=book){
         const read=bookReader(async(offset,length,edition)=>{
             const response=await fetch(root.dataset.api,{method:'POST',priority:'low',headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
                 body:JSON.stringify({action:'pion-document',class:Number(root.dataset.class),epoch,book:id,offset,length,edition}),signal:AbortSignal.timeout(30000)});
-            if(!response.ok||!response.headers.get('content-type')?.startsWith('application/pdf'))throw Error('unavailable');
+            if(!response.ok||!response.headers.get('content-type')?.startsWith('application/pdf')){
+                const why=await response.json().then(d=>d&&d.message).catch(()=>null);
+                throw Object.assign(Error(why||'unavailable'),{server:!!why});
+            }
             const bytes=new Uint8Array(await response.arrayBuffer()),size=Number(response.headers.get('X-Book-Size'));
             if(size&&bytes.length!==Math.min(length,size-offset))throw Error('incomplete');
             return {bytes,size,edition:response.headers.get('X-Book-Edition')};
@@ -1358,14 +1361,16 @@ function disposePDF(doc){
     const job=pdfJobs.get(doc);if(!job)return;
     pdfJobs.delete(doc);job.destroy().catch(()=>{});
 }
-// Keep only the two most recent rasterized pages per document.
+// Keep the six most recent rasterized pages per document: a page turn
+// (or an idle pre-render of the neighbour) hits this cache and paints
+// without re-running pdf.js.
 const rasterCache=new WeakMap();
 async function pageRaster(doc,n){
     let cache=rasterCache.get(doc);if(!cache){cache=new Map();rasterCache.set(doc,cache);}
     if(cache.has(n)){
         const hit=cache.get(n);cache.delete(n);cache.set(n,hit);return hit;
     }
-    if(cache.size>=2)cache.delete(cache.keys().next().value);
+    if(cache.size>=6)cache.delete(cache.keys().next().value);
     const task=renderRaster(doc,n);
     cache.set(n,task);
     try{return await task;}catch(e){if(cache.get(n)===task)cache.delete(n);throw e;}
@@ -1414,13 +1419,15 @@ async function background(){
         const raster=await pageRaster(pdf,page);if(turn!==serial)return;
         fitMedia(raster,raster.width,raster.height);updatePageControl();
         const step=page-previousBookPage;previousBookPage=page;
-        const next=page+step;
-        if(Math.abs(step)===1&&next>0&&next<=pdf.numPages){
+        const next=Number.isFinite(step)&&Math.abs(step)===1?page+step:page+1;
+        if(next>0&&next<=pdf.numPages){
             bookIdle=setTimeout(()=>{
                 if(turn!==serial||!ready||document.hidden||room.media?.economy||room.media?.sendLevel||
                     navigator.connection?.saveData||navigator.connection?.effectiveType?.includes('2g')||room.ws?.bufferedAmount>1024)return;
-                // Resolve adjacent page metadata only; never rasterize off-screen.
-                pdf.getPage(next).catch(()=>{});
+                // Warm the adjacent page raster while the room is idle so the
+                // next turn paints from cache. Same guards as before: never
+                // compete with the live stream or a metered connection.
+                pageRaster(pdf,next).catch(()=>{});
             },1800+Math.random()*1800);
         }
         if(turn===serial){el('board-stage').classList.add('has-document');rendered=true;watch();}
@@ -1449,7 +1456,7 @@ async function flip(n,b=book){
         return;
     }
     if(isText(b)){
-        try{const pdf=await loadPDF(b);if(n<1||n>pdf.numPages)return info('شماره صفحه خارج از کتاب است.');}catch{info('کتاب این درس در حافظهٔ محلی نیست.');return;}
+        try{const pdf=await loadPDF(b);if(n<1||n>pdf.numPages)return info('شماره صفحه خارج از کتاب است.');}catch(e){info(e&&e.server?e.message:'کتاب این درس در حافظهٔ محلی نیست؛ دوباره انتخاب کنید.');return;}
     }else b=n?'notes':'';
     if(deck)closeDeck(false);
     if(n>=0&&n<=4096)send({Op:'page',Page:{Book:b,Number:n}});
@@ -1503,7 +1510,7 @@ async function chooseTextbook(){
             option('بازگشت',home);
         }
         home();
-    }catch{list.textContent='فهرست آماده نیست. از نوار تخته دوباره تلاش کنید.';}
+    }catch(e){list.textContent=(e&&e.message&&!(e instanceof TypeError))?e.message:'فهرست آماده نیست. از نوار تخته دوباره تلاش کنید.';}
 }
 const bookSwitch=button('کتاب درس',async()=>{
     if(isText(book))return flip(0,'');
@@ -2278,7 +2285,16 @@ async function request(action,extra={},signal){
     const response=await fetch(root.dataset.api,{method:'POST',signal,priority:'high',cache:'no-store',
         headers:{'Content-Type':'application/json','X-Classroom-CSRF':root.dataset.csrf},
         body:JSON.stringify({action,class:Number(root.dataset.class),...extra})});
-    const data=await response.json();
+    let data;
+    try{data=await response.json();}catch{
+        // Empty-body refusals (CSRF/origin guards, proxy errors) must still
+        // say something actionable instead of a JSON parse error.
+        const why=response.status===401?'نشست شما پایان یافته است؛ دوباره وارد شوید.'
+            :response.status===403?'دسترسی بسته شده است؛ صفحه را تازه کنید و دوباره وارد کلاس شوید.'
+            :response.status===410?'این زنگ به پایان رسیده است.'
+            :'پاسخ پرتال کامل نشد.';
+        throw Object.assign(Error(why),{permanent:[401,403,410].includes(response.status)});
+    }
     if(!response.ok||!data.ok)throw Object.assign(Error(data.message||'پاسخ پرتال کامل نشد.'),
         {permanent:[401,403,410].includes(response.status)});
     return data;
@@ -2628,7 +2644,9 @@ async function enter(slot){
         if(result.ticket&&result.epoch){
             if(staff)el('staff-start').hidden=true;
             el('wait-message').textContent=result.period+' • '+result.subject;
-            offerBook=false;connect(result);return;
+            // The lesson is live and this is a staff seat: open the book
+            // picker at entry (requirement 3) instead of waiting for a click.
+            offerBook=staff&&scheduled;connect(result);return;
         }
         el('wait-message').textContent=staff?'زنگ مجاز را انتخاب کنید.':'منتظر آغاز زنگ هستید؛ ورود خودکار است.';
         if(staff)el('staff-start').hidden=false;

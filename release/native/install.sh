@@ -627,6 +627,12 @@ install -m755 "$work/baci" "$base/baci"
 install -d -m700 -o "$account" -g "$account" "$state"
 install -d -m700 -o "$account" -g "$account" "$state/books"
 install -d -m700 -o "$account" -g "$account" "$state/movies"
+# pdf.js runtime: without it no PDF renders on the board. New packages
+# carry books/pdf-resources.zip (enforced through SHA256SUMS); an older
+# package without it installs exactly as before.
+if [[ -f $package_dir/books/pdf-resources.zip && ! -L $package_dir/books/pdf-resources.zip ]]; then
+  install -m644 "$package_dir/books/pdf-resources.zip" "$state/books/pdf-resources.zip"
+fi
 install -m440 -g "$account" -- "$cert" "$state/cert.pem"
 install -m440 -g "$account" -- "$key" "$state/key.pem"
 network_arg=

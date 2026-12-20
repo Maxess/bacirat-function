@@ -3,7 +3,8 @@
 set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
-cd "$(dirname "$0")/../../server/livecore"
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+cd "$script_dir/../../server/livecore"
 out=${1:?Usage: bash release/native/build.sh OUTPUT_DIRECTORY}
 mkdir -p "$out"
 go_bin=${GO:-go}
@@ -25,5 +26,9 @@ CGO_ENABLED=1 GOOS=linux GOARCH=amd64 "$go_bin" build \
 # byte-for-byte reproducible when the toolchain and source are identical.
 gzip -9 -n -c "$out/baci-linux-amd64" >"$out/baci-linux-amd64.gz"
 rm -f -- "$out/baci-linux-amd64"
-(cd "$out" && sha256sum baci-linux-amd64.gz >SHA256SUMS)
+# The pdf.js runtime ships with every bundle: without books/pdf-resources.zip
+# no PDF (textbook or presented file) can render on the board.
+mkdir -p "$out/books"
+install -m644 "$script_dir/books/pdf-resources.zip" "$out/books/pdf-resources.zip"
+(cd "$out" && sha256sum baci-linux-amd64.gz books/pdf-resources.zip >SHA256SUMS)
 printf 'Built %s\n' "$out/baci-linux-amd64.gz"

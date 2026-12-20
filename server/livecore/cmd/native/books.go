@@ -136,9 +136,24 @@ type lessonInput struct {
 }
 
 func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row) {
+	// Every refusal carries JSON: the room client shows data.message, so a
+	// bare status would surface as the opaque «فهرست آماده نیست».
+	fail := func(code int, msg string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(response{"ok": false, "message": msg})
+	}
 	var epoch string
-	if b.Epoch == "" || p.db.QueryRow(`SELECT epoch FROM lessons WHERE slot=? AND closed=0 AND deadline>unixepoch()`, u.School.Version+":"+slot.S("id")).Scan(&epoch) != nil || epoch != b.Epoch {
-		w.WriteHeader(403)
+	if b.Epoch == "" {
+		fail(403, "شمارهٔ درس ارسال نشده است؛ صفحه را تازه کنید.")
+		return
+	}
+	if p.db.QueryRow(`SELECT epoch FROM lessons WHERE slot=? AND closed=0 AND deadline>unixepoch()`, u.School.Version+":"+slot.S("id")).Scan(&epoch) != nil {
+		fail(403, "این زنگ فعال نیست یا به پایان رسیده است.")
+		return
+	}
+	if epoch != b.Epoch {
+		fail(403, "شمارهٔ درس منطبق بر زنگ جاری نیست؛ صفحه را تازه کنید.")
 		return
 	}
 	// Class42 cl_check_live + content.php: live-room content (document
@@ -154,7 +169,7 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 			var err error
 			gate, err = p.g.DocGate(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, identity)
 			if err != nil || !gate.Seated {
-				w.WriteHeader(403)
+				fail(403, "صندلی شما در اتاق ثبت نشده است؛ صفحه را تازه کنید و دوباره وارد شوید.")
 				return
 			}
 		}
@@ -201,12 +216,12 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 	v, ok := p.books[b.Book]
 	p.booksMu.RUnlock()
 	if !ok || v.Year != u.School.Year {
-		w.WriteHeader(404)
+		fail(404, "کتاب در فهرست این سال نیست.")
 		return
 	}
 	if b.Action == "pion-select" {
 		if _, e := p.db.Exec(`INSERT OR IGNORE INTO selected VALUES(?,?)`, epoch, b.Book); e != nil {
-			w.WriteHeader(503)
+			fail(503, "ثبت انتخاب کتاب انجام نشد؛ دوباره تلاش کنید.")
 			return
 		}
 		out.Encode(response{"ok": true, "book": b.Book})
@@ -214,12 +229,16 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 	}
 	var allowed int
 	if p.db.QueryRow(`SELECT 1 FROM selected WHERE epoch=? AND book=?`, epoch, b.Book).Scan(&allowed) != nil {
-		w.WriteHeader(403)
+		fail(403, "کتاب ابتدا باید با «کتاب درس» روی تخته انتخاب شود.")
+		return
+	}
+	if v.File == "" {
+		fail(404, "فایل PDF این کتاب هنوز دریافت نشده است؛ از صفحهٔ کتاب‌ها «دریافت PDF از chap.sch.ir» را بزنید.")
 		return
 	}
 	f, e := os.Open("books/" + v.File)
 	if e != nil {
-		w.WriteHeader(404)
+		fail(404, "فایل PDF کتاب روی سرور موجود نیست؛ از صفحهٔ کتاب‌ها دوباره دریافتش کنید.")
 		return
 	}
 	defer f.Close()
@@ -425,15 +444,20 @@ func (p *portal) copyResourceDoc(class, from, epoch, to string, bytes int64) err
 // doc serves lesson-scoped uploads (doc-<32 hex>) over the same ranged
 // contract as textbooks, so PDF.js and the image path share one reader.
 func (p *portal) doc(w http.ResponseWriter, b lessonInput, epoch string, u *person, gate livecore.DocGate, identity string) {
+	fail := func(code int, msg string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(response{"ok": false, "message": msg})
+	}
 	id := strings.TrimPrefix(b.Book, "doc-")
 	if len(id) != 32 {
-		w.WriteHeader(404)
+		fail(404, "سند در این درس موجود نیست یا دسترسی بسته است.")
 		return
 	}
 	var mime string
 	var bytes int
 	if p.db.QueryRow(`SELECT mime,bytes FROM docs WHERE doc=? AND epoch=?`, id, epoch).Scan(&mime, &bytes) != nil {
-		w.WriteHeader(404)
+		fail(404, "سند در این درس موجود نیست یا دسترسی بسته است.")
 		return
 	}
 	// Class42 content.php: a pupil reads only the document currently on
@@ -441,13 +465,13 @@ func (p *portal) doc(w http.ResponseWriter, b lessonInput, epoch string, u *pers
 	// Vetted library copies (docs.resource) stay with the board
 	// presenter (cl_controls_board) — even for staff.
 	if u.Role != "teacher" && u.Role != "admin" && gate.PageBook != "doc-"+id {
-		w.WriteHeader(404)
+		fail(404, "سند در این درس موجود نیست یا دسترسی بسته است.")
 		return
 	}
 	var source string
 	p.db.QueryRow(`SELECT coalesce(resource,'') FROM docs WHERE doc=? AND epoch=?`, id, epoch).Scan(&source)
 	if source != "" && gate.Presenter != identity {
-		w.WriteHeader(404)
+		fail(404, "سند در این درس موجود نیست یا دسترسی بسته است.")
 		return
 	}
 	if b.Action == "pion-docinfo" {
@@ -464,7 +488,7 @@ func (p *portal) doc(w http.ResponseWriter, b lessonInput, epoch string, u *pers
 	}
 	f, e := os.Open(filepath.Join(dir, epoch, id))
 	if e != nil {
-		w.WriteHeader(404)
+		fail(404, "فایل سند روی سرور موجود نیست.")
 		return
 	}
 	defer f.Close()
