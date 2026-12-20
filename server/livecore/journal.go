@@ -115,6 +115,7 @@ func (st *state) load(dir string) error {
 				return err
 			}
 			st.levels = e.Levels
+			st.profiles = e.Profiles
 		case GroupGranted, RecordingStarted, Joined, Left, Granted, Restarted, MediaUp, MediaDown: // Never restore membership or grants from disk.
 		default:
 			return ErrInvalid

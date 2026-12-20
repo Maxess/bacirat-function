@@ -461,13 +461,35 @@ func TestSetQualityParity(t *testing.T) {
 	if e := g.execute(teacher, command{Op: "set-quality", Levels: bad}); e != ErrInvalid {
 		t.Fatal("value", e)
 	}
-	// The valid set lands and reaches a fresh joiner through the snapshot.
+	// The valid set lands, resolves against the admin config into
+	// profiles, and reaches a fresh joiner through the snapshot.
+	g.QualityConfig = func() map[string]string {
+		return map[string]string{"default_teacher_camera": "high", "camera_high_size": "360x360"}
+	}
 	if e := g.execute(teacher, command{Op: "set-quality", Levels: good}); e != nil {
 		t.Fatal(e)
 	}
 	_, snap := join(t, r, "student-5", "3", false)
 	if len(snap.Levels) != 4 || snap.Levels["teacherCamera"] != "high" || snap.Levels["studentScreen"] != "default" {
 		t.Fatal(snap.Levels)
+	}
+	// cl_video_profile with the admin size override: the high camera
+	// becomes 360x360@18 (encoder cap 350 kbps), while the unpicked
+	// student screen stays at the low preset — 640x360@5 / 70 kbps.
+	if tc := snap.Profiles["teacherCamera"]; tc.Width != 360 || tc.Height != 360 || tc.FrameRate != 18 || tc.Bitrate != 350000 {
+		t.Fatal("teacherCamera", tc)
+	}
+	if ss := snap.Profiles["studentScreen"]; ss.Width != 640 || ss.Height != 360 || ss.FrameRate != 5 || ss.Bitrate != 70000 {
+		t.Fatal("studentScreen", ss)
+	}
+	// "default" follows the admin's default_teacher_camera pick (high).
+	allDefault := map[string]string{"teacherCamera": "default", "studentCamera": "default", "teacherScreen": "default", "studentScreen": "default"}
+	if e := g.execute(teacher, command{Op: "set-quality", Levels: allDefault}); e != nil {
+		t.Fatal(e)
+	}
+	_, snap2 := join(t, r, "student-6", "6", false)
+	if tc := snap2.Profiles["teacherCamera"]; tc.Width != 360 || tc.FrameRate != 18 {
+		t.Fatal("admin default", tc)
 	}
 	c.Stop()
 }

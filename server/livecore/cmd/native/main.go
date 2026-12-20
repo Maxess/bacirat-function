@@ -201,6 +201,7 @@ func main() {
 	check(os.MkdirAll("lessons", 0700))
 	check(os.MkdirAll("resources", 0700))
 	p := &portal{books: readBooks(), db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources"}
+	g.QualityConfig = p.qualityConfig
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

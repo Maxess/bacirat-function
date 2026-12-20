@@ -24,6 +24,7 @@ type options struct {
 	CameraShare, NoticePresent, NoticeAbsent                             bool
 	RecordDelay                                                          int
 	GeneralClass, GradeClasses                                           bool
+	Quality                                                              map[string]string
 }
 
 func (p *portal) options() options {
@@ -44,8 +45,9 @@ type featureOptions struct {
 	NoticePresent  bool `json:"noticePresent"`
 	NoticeAbsent   bool `json:"noticeAbsent"`
 	RecordDelay    int  `json:"recordDelay"`
-	GeneralClass   bool `json:"generalClass"`
-	GradeClasses   bool `json:"gradeClasses"`
+	GeneralClass   bool              `json:"generalClass"`
+	GradeClasses   bool              `json:"gradeClasses"`
+	Quality        map[string]string `json:"quality,omitempty"`
 }
 
 func (o *options) loadFeatures(raw string) {
@@ -65,6 +67,19 @@ func (o *options) loadFeatures(raw string) {
 	}
 	o.GeneralClass = f.GeneralClass
 	o.GradeClasses = f.GradeClasses
+	o.Quality = f.Quality
+}
+
+// qualityConfig exposes features.quality to the room's set-quality
+// resolution — cl_video_profile's admin overrides (L156).
+func (p *portal) qualityConfig() map[string]string {
+	var raw string
+	p.db.QueryRow(`SELECT features FROM preferences WHERE id=1`).Scan(&raw)
+	var f struct {
+		Quality map[string]string `json:"quality"`
+	}
+	json.Unmarshal([]byte(raw), &f)
+	return f.Quality
 }
 func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 	n, e := strconv.Atoi(r.PostFormValue("minimum"))
@@ -87,9 +102,27 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
-	f := featureOptions{r.PostFormValue("fridayClasses") == "yes", r.PostFormValue("fridayStudents") == "yes", r.PostFormValue("manualBells") == "yes", r.PostFormValue("weeklyBells") == "yes", r.PostFormValue("repeatBells") == "yes", r.PostFormValue("camera") == "yes", r.PostFormValue("noticePresent") == "yes", r.PostFormValue("noticeAbsent") == "yes", 0, r.PostFormValue("generalClass") == "yes", r.PostFormValue("gradeClasses") == "yes"}
+	f := featureOptions{r.PostFormValue("fridayClasses") == "yes", r.PostFormValue("fridayStudents") == "yes", r.PostFormValue("manualBells") == "yes", r.PostFormValue("weeklyBells") == "yes", r.PostFormValue("repeatBells") == "yes", r.PostFormValue("camera") == "yes", r.PostFormValue("noticePresent") == "yes", r.PostFormValue("noticeAbsent") == "yes", 0, r.PostFormValue("generalClass") == "yes", r.PostFormValue("gradeClasses") == "yes", nil}
 	f.RecordDelay, e = strconv.Atoi(r.PostFormValue("recordDelay"))
 	if e != nil || f.RecordDelay < 1 || f.RecordDelay > 720 {
+		w.WriteHeader(400)
+		return
+	}
+	// Class42 quality.php: the admin's per-source defaults ride in
+	// features.quality — a level, a preset size or an fps in bounds.
+	f.Quality = map[string]string{}
+	for key, values := range r.PostForm {
+		if !strings.HasPrefix(key, "q_") || len(values) == 0 {
+			continue
+		}
+		if v := strings.TrimSpace(values[0]); v != "" {
+			f.Quality[strings.TrimPrefix(key, "q_")] = v
+		}
+	}
+	if len(f.Quality) == 0 {
+		f.Quality = nil
+	}
+	if e := livecore.ValidateQualityConfig(f.Quality); e != nil {
 		w.WriteHeader(400)
 		return
 	}

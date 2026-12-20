@@ -27,10 +27,13 @@ type Gateway struct {
 	}
 	ScreenAudio bool
 	Origin      string
-	core        Core
-	mu          sync.Mutex
-	pending     map[string]ticket
-	closed      map[Key]time.Time
+	// QualityConfig supplies the admin's per-source quality defaults
+	// (features.quality) when set-quality resolves its profiles.
+	QualityConfig func() map[string]string
+	core          Core
+	mu            sync.Mutex
+	pending       map[string]ticket
+	closed        map[Key]time.Time
 }
 
 func NewGateway(origin, dir string) *Gateway {
@@ -318,8 +321,16 @@ func (g *Gateway) execute(s *Session, c command) error {
 		return s.Leave()
 	case "set-quality":
 		// Class42 cl_set_quality: staff pick the four per-source levels
-		// (CL_QUALITY_FIELDS) and the whole room follows.
-		return s.setQuality(c.Levels)
+		// (CL_QUALITY_FIELDS); the admin config resolves them into the
+		// profiles the whole room follows.
+		if err := validateLevels(c.Levels); err != nil {
+			return err
+		}
+		var cfg map[string]string
+		if g.QualityConfig != nil {
+			cfg = g.QualityConfig()
+		}
+		return s.setQuality(c.Levels, resolveQuality(cfg, c.Levels))
 	default:
 		return ErrInvalid
 	}

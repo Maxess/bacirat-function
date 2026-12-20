@@ -109,6 +109,28 @@ func TestNativeClass42OptionsRoundTrip(t *testing.T) {
 	if w.Code != http.StatusSeeOther || got.Seats != 64 || got.Minimum != 0 || !got.Strict || !got.Auto || !got.FridayClasses || !got.FridayStudents || !got.ManualBells || !got.WeeklyBells || !got.RepeatBells || !got.CameraShare || !got.NoticePresent || !got.NoticeAbsent || got.RecordDelay != 30 {
 		t.Fatalf("save failed: code=%d options=%+v", w.Code, got)
 	}
+	// Class42 quality.php: per-source defaults save into features.quality
+	// and out-of-range values are refused.
+	form.Set("q_default_teacher_camera", "high")
+	form.Set("q_camera_low_size", "256x256")
+	form.Set("q_camera_low_fps", "9")
+	r = httptest.NewRequest("POST", "/admin/options", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	p.saveOptions(w, r)
+	q := p.options().Quality
+	if w.Code != http.StatusSeeOther || q["default_teacher_camera"] != "high" || q["camera_low_size"] != "256x256" || q["camera_low_fps"] != "9" {
+		t.Fatalf("quality save: code=%d quality=%v", w.Code, q)
+	}
+	form.Set("q_camera_low_fps", "99")
+	r = httptest.NewRequest("POST", "/admin/options", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	p.saveOptions(w, r)
+	if w.Code != 400 {
+		t.Fatalf("invalid fps accepted: %d", w.Code)
+	}
+	form.Del("q_camera_low_fps")
 	form.Set("seats", "221")
 	r = httptest.NewRequest("POST", "/admin/options", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")

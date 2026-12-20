@@ -490,7 +490,7 @@ export class PionRoom {
                 }
                 this.media.reportHealth=packet.linkHealth===true;
                 this.media.screenLayers=packet.screenLayers===true;
-                if(s.Levels){this.levels=s.Levels;this.media.levels=s.Levels;this.onLevels?.(s.Levels);}
+                if(s.Levels){this.levels=s.Levels;this.media.levels=s.Levels;this.onLevels?.(s.Levels,s.Profiles);}
                 for (const m of s.People) this.sync(m.User);
                 this.onEvent(packet);
                 return;
@@ -509,7 +509,7 @@ export class PionRoom {
                 // levels changed; everyone re-applies capture quality.
                 this.levels=e.Levels||{};
                 if(this.media)this.media.levels=this.levels;
-                this.onLevels?.(this.levels);
+                this.onLevels?.(this.levels,e.Profiles);
                 return;
             }
             if ([1,2,3,12].includes(e.Kind)) {
@@ -973,12 +973,14 @@ function stop(source){
     display({User:identity},source,null);
     el(entry.id).setAttribute('aria-pressed','false');
 }
-let qualityLevels=null;
+let qualityLevels=null,qualityProfiles=null;
 // Class42 video-presets.json + cl_video_profile: the four per-source
 // picks resolve to capture size, frame rate and an encoder cap. The
 // plugin default resolves to the low preset (admin defaults not yet
 // carried over); without any set-quality the classic caps stay in force.
 function qualityProfile(kind,levels){
+    const served=qualityProfiles&&qualityProfiles[(staff?'teacher':'student')+(kind==='camera'?'Camera':'Screen')];
+    if(served)return served;
     const role=staff?'teacher':'student';
     const pick=(levels||{})[role+(kind==='camera'?'Camera':'Screen')]||'default';
     const presets=kind==='camera'?{low:[128,128,8],medium:[256,256,12],high:[480,480,18]}:{low:[640,360,5],medium:[960,540,10],high:[1280,720,15]};
@@ -2165,7 +2167,7 @@ document.addEventListener('visibilitychange',watch);
 const room=new PionRoom(identity,display,event);
 // Class42 set-quality: the four per-source picks arrive by snapshot or
 // broadcast; remember them and re-apply capture quality right away.
-room.onLevels=levels=>{qualityLevels=levels;applyQuality();};
+room.onLevels=(levels,profiles)=>{qualityLevels=levels;qualityProfiles=profiles||null;applyQuality();};
 if(staff&&el('quality-open')){
     const qFields=['teacherCamera','studentCamera','teacherScreen','studentScreen'];
     const qOptions={default:'پیش‌فرض افزونه',low:'پایین',medium:'متوسط',high:'بالا'};
