@@ -22,13 +22,13 @@
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
 | ۱. پورتال و authentication | 16 | 2 | 0 | 2 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 19 | 2 | 0 | 2 | 23 |
+| ۲. کلاس زنده (api.php و دوستان) | 19 | 1 | 0 | 3 | 23 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 2 | 0 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 0 | 3 | 6 |
 | ۵. کتاب‌ها و منابع | 5 | 2 | 1 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **56** | **11** | **1** | **8** | **76** |
+| **جمع** | **56** | **10** | **1** | **9** | **76** |
 
 ---
 
@@ -85,7 +85,7 @@
 | `guest-access` فعال‌سازی دعوت مهمان | دبیر/مدیر | `pion-invite` با `enabled`: پیوند درس‌محورِ قابل استفادهٔ چندباره تا پایان زنگ (`guest_links`/`guest_sessions`)، لغو آنی، مهمانِ واردشده تا بستن زنگ می‌ماند؛ دکمهٔ اتاق «دعوت/لغو دعوت مهمان» | ✅ | `TestGuestScope` |
 | `upload` فایل به اتاق | حاضران | `POST /upload` (multipart) — فقط با صندلی در اتاق (`Admitted`)، بودجهٔ Class42 (۱۶/۴۸ مگابایت، ۱۲ فایل)، PDF/PNG/JPEG/WebP؛ ذخیرهٔ خصوصی در `lessons/<epoch>/` + سرو range از همان مسیر کتاب‌ها (`doc-`)؛ UI در پنل «فایل‌های کلاس» | ✅ | `TestBoardUpload` |
 | `book-import` ورود کتاب به اتاق | دبیر/مدیر | جابه‌جایی معماری: کتاب‌ها از قبل محلی‌اند (shelf `books/index.json` + سرو range) و `pion-select` همان «ورود کتاب به اتاق» را بی‌درنگ انجام می‌دهد؛ لولهٔ fetch/queue انتقال اضافی است | ⚙️ | `TestBookSelection` |
-| `content.php` عکس/سند/PDF با مجوز کلاس | کلاس | `GET /pdf` + WS `Op:page` با `Book` | 🟡 | `TestBookSelection` |
+| `content.php` عکس/سند/PDF با مجوز کلاس | کلاس | **سند**: گیت صندلی (`DocGate` ≙ `cl_check_live`) + قاعدهٔ «غیردبیر فقط سندِ روی تخته» (`$state['doc']`) + نسخه‌های کتابخانه‌ای (`docs.resource`) فقط برای ارائه‌دهندهٔ تخته (`cl_controls_board`) — همه در `pion-document`/`pion-docinfo`؛ مدیریت کتابخانه مثل `class-files.php` بدون صندلی می‌ماند؛ **PDF**: قفسهٔ محلی + `selected` (book-import)؛ **عکس**: جابه‌جایی معماری — دادهٔ عکس پروفایل در مدرسهٔ native نیست، هویت زنده با کاشی وب‌کم است | ⚙️ | `TestDocGate`، `TestBoardUpload` (۴۰۳ بدون صندلی)، `TestBookSelection` |
 | `index.php` ورود به کلاس با `class=` و بررسی دسترسی | کلاس | `GET /lesson?slot=` با `u.allows` (کلاس/سال/دبیر)؛ staff-2 محلی (بدون نشست مدرسه) هر کلاسی را باز می‌کند | ✅ | `TestRouteAuthorizationMatrix`, `TestAmbiguousSchoolClassIsDenied`, `TestLocalAdminOpensClass` |
 | `create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | ادغام کامل با ماشین زنگ: ادمیشن grade/general (آینهٔ `cl_access_class`)، فهرست زنگ‌ها در پورتال، roll با کلاس و فراخوانی پایه‌ای (`cl_class_students`) و گزارش داخلی بدون bridge (رفتار `cl_reports`) | ✅ | `TestXClass`, `TestXClassRoll`, `TestXClassReportStaysPortalSide` |
 
