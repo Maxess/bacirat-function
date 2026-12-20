@@ -204,6 +204,41 @@ func paneLabel(kind int) string {
 	}
 }
 
+// filmSlice is one stretch of the lesson between track edges, with the
+// video tracks that span it completely (orig holds their input indexes).
+type filmSlice struct {
+	a, b   int64
+	tracks []segment
+	orig   []int
+}
+
+// filmSplits cuts [start,end] at every track edge. The renderer plans one
+// layout per slice: a picture that starts or ends re-flows the frame the
+// way the live stage does, a slice with no video draws no pane at all, and
+// the fixed header stays composited over every slice.
+func filmSplits(list []segment, start, end int64) []filmSlice {
+	edges := []int64{start, end}
+	for _, t := range list {
+		edges = append(edges, t.start, t.end)
+	}
+	sort.Slice(edges, func(i, j int) bool { return edges[i] < edges[j] })
+	var out []filmSlice
+	for i := 0; i+1 < len(edges); i++ {
+		if edges[i] == edges[i+1] {
+			continue
+		}
+		s := filmSlice{a: edges[i], b: edges[i+1]}
+		for j, t := range list {
+			if t.start <= s.a && t.end >= s.b && t.kind != 1 && t.kind != 16 {
+				s.tracks = append(s.tracks, t)
+				s.orig = append(s.orig, j)
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // filmLanes gives each track the first lane whose previous occupant ended
 // before it starts — the renderer's original reconnect-reuse rule, now per
 // region so the stage and the gallery size themselves independently.
@@ -358,7 +393,34 @@ type filmTexts struct {
 // and wording (credit pill, school · brand · subject), stage panes with
 // title, rule and matte, the gallery shell with its «وب‌کم‌ها» labels, and
 // one fixed tile per lane (empty lanes keep their seat).
-func filmChrome(l filmLayout, tx filmTexts) []string {
+// filmWrite parks a drawtext string in a scratch file so no quoting ever
+// reaches the filter graph; the same content reuses the same file.
+func filmWrite(tx filmTexts, name, content string) string {
+	if tx.scratch == "" || content == "" {
+		return ""
+	}
+	path := filepath.Join(tx.scratch, name+".txt")
+	if os.WriteFile(path, []byte(content), 0o600) != nil {
+		return ""
+	}
+	return path
+}
+
+func filmDraw(font, file, x string, y, size int, color string, extra ...string) string {
+	if font == "" || file == "" {
+		return ""
+	}
+	args := []string{fmt.Sprintf("fontfile=%s", font), fmt.Sprintf("textfile=%s", file),
+		fmt.Sprintf("x=%s", x), fmt.Sprintf("y=%d", y), fmt.Sprintf("fontsize=%d", size),
+		fmt.Sprintf("fontcolor=%s", color)}
+	args = append(args, extra...)
+	return "drawtext=" + strings.Join(args, ":")
+}
+
+// filmHeader is the fixed top strip — rule, logo mark, the school line and
+// the credit. The renderer lays it over every frame of the film, in every
+// state, so the fixed texts never disappear.
+func filmHeader(tx filmTexts) []string {
 	boxes := []string{
 		filmBox(filmRect{filmMargin, 55, filmW - 2*filmMargin, 1}, "0x304460", true),
 		filmBox(filmRect{filmW - filmMargin - 34, 12, 34, 34}, "0x1d4a53", true),
@@ -366,6 +428,27 @@ func filmChrome(l filmLayout, tx filmTexts) []string {
 		filmBox(filmRect{filmW - filmMargin - 22, 24, 10, 1}, "0x1d4a53", true),
 		filmBox(filmRect{filmW - filmMargin - 22, 27, 6, 1}, "0x1d4a53", true),
 	}
+	if s := filmDraw(tx.fontRegular, filmWrite(tx, "credit", "طراحی و توسعه : سید مهدی بیات"), "24", 13, 16, "0xbfe4ff",
+		"box=1", "boxcolor=0x1f3450", "boxborderw=8"); s != "" {
+		boxes = append(boxes, s)
+	}
+	head := []string{}
+	for _, part := range []string{tx.school, "کلاس مجازی", tx.subject} {
+		if part != "" {
+			head = append(head, part)
+		}
+	}
+	if s := filmDraw(tx.fontBold, filmWrite(tx, "header", strings.Join(head, " · ")), "w-72-text_w", 18, 22, "0xf2f7ff"); s != "" {
+		boxes = append(boxes, s)
+	}
+	return boxes
+}
+
+// filmChrome draws one segment's stage and gallery framing: pane boxes,
+// title rules and the bottom strip. It never touches the fixed header —
+// that lives in filmHeader and is composited last.
+func filmChrome(l filmLayout, tx filmTexts) []string {
+	boxes := []string{}
 	if len(l.gallery) > 0 {
 		gal := filmRect{filmMargin, filmH - filmFooter - filmGalleryH, filmW - 2*filmMargin, filmGalleryH}
 		boxes = append(boxes, filmBox(gal, "0x141f35", true), filmBox(gal, "0x2d4060", false),
@@ -393,39 +476,6 @@ func filmChrome(l filmLayout, tx filmTexts) []string {
 	// Wording: everything frame.js wrote in text, as drawtext over the
 	// chrome. Each string lives in a scratch file so no quoting reaches
 	// the filter graph, and text_w right-aligns RTL like the canvas did.
-	write := func(name, content string) string {
-		if tx.scratch == "" || content == "" {
-			return ""
-		}
-		path := filepath.Join(tx.scratch, name+".txt")
-		if os.WriteFile(path, []byte(content), 0o600) != nil {
-			return ""
-		}
-		return path
-	}
-	draw := func(font, file, x string, y, size int, color string, extra ...string) string {
-		if font == "" || file == "" {
-			return ""
-		}
-		args := []string{fmt.Sprintf("fontfile=%s", font), fmt.Sprintf("textfile=%s", file),
-			fmt.Sprintf("x=%s", x), fmt.Sprintf("y=%d", y), fmt.Sprintf("fontsize=%d", size),
-			fmt.Sprintf("fontcolor=%s", color)}
-		args = append(args, extra...)
-		return "drawtext=" + strings.Join(args, ":")
-	}
-	if s := draw(tx.fontRegular, write("credit", "طراحی و توسعه : سید مهدی بیات"), "24", 13, 16, "0xbfe4ff",
-		"box=1", "boxcolor=0x1f3450", "boxborderw=8"); s != "" {
-		boxes = append(boxes, s)
-	}
-	head := []string{}
-	for _, part := range []string{tx.school, "کلاس مجازی", tx.subject} {
-		if part != "" {
-			head = append(head, part)
-		}
-	}
-	if s := draw(tx.fontBold, write("header", strings.Join(head, " · ")), "w-72-text_w", 18, 22, "0xf2f7ff"); s != "" {
-		boxes = append(boxes, s)
-	}
 	seen = map[filmRect]bool{}
 	for _, p := range l.stage {
 		if !p.title || p.label == "" || seen[p.cell] {
@@ -433,7 +483,7 @@ func filmChrome(l filmLayout, tx filmTexts) []string {
 		}
 		seen[p.cell] = true
 		boxes = append(boxes, filmBox(filmRect{p.cell.x + p.cell.w - 20, p.cell.y + 16, 7, 7}, "0x66e1ca", true))
-		if s := draw(tx.fontBold, write("pane-"+p.label, p.label),
+		if s := filmDraw(tx.fontBold, filmWrite(tx, "pane-"+p.label, p.label),
 			fmt.Sprintf("%d-text_w", p.cell.x+p.cell.w-32), p.cell.y+10, 17, "0xe6efff"); s != "" {
 			boxes = append(boxes, s)
 		}
@@ -441,10 +491,10 @@ func filmChrome(l filmLayout, tx filmTexts) []string {
 	if len(l.gallery) > 0 {
 		galleryY := filmH - filmFooter - filmGalleryH
 		boxes = append(boxes, filmBox(filmRect{filmW - filmMargin - 27, galleryY + 27, 7, 7}, "0xa99cf8", true))
-		if s := draw(tx.fontBold, write("gallery-title", "وب‌کم‌ها"), "w-62-text_w", galleryY+22, 17, "0xe6efff"); s != "" {
+		if s := filmDraw(tx.fontBold, filmWrite(tx, "gallery-title", "وب‌کم‌ها"), "w-62-text_w", galleryY+22, 17, "0xe6efff"); s != "" {
 			boxes = append(boxes, s)
 		}
-		if s := draw(tx.fontRegular, write("gallery-sub", "نمای کلاس"), "w-48-text_w", galleryY+51, 14, "0xa5b7d1"); s != "" {
+		if s := filmDraw(tx.fontRegular, filmWrite(tx, "gallery-sub", "نمای کلاس"), "w-48-text_w", galleryY+51, 14, "0xa5b7d1"); s != "" {
 			boxes = append(boxes, s)
 		}
 	}
@@ -493,23 +543,42 @@ func render(ctx context.Context, dir, school, subject string) error {
 			sound = append(sound, fmt.Sprintf("[a%d]", i))
 		}
 	}
-	graph = append(graph, fmt.Sprintf("anullsrc=r=48000:cl=mono,atrim=duration=%.3f[silence]", duration), fmt.Sprintf("[silence]%samix=inputs=%d:duration=first:normalize=0,alimiter=limit=0.95[a]", strings.Join(sound, ""), len(sound)+1), fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f[v0]", filmW, filmH, duration))
-	// Old-format regions first (static chrome), then one fitted overlay per
-	// track into its lane's matte, with the original enable windows.
-	layout := planFilm(list)
-	scene := "v0"
-	if chrome := filmChrome(layout, filmTexts{scratch: scratch, fontRegular: regular, fontBold: bold, school: school, subject: subject}); len(chrome) > 0 {
-		graph = append(graph, "[v0]"+strings.Join(chrome, ",")+"[vc]")
-		scene = "vc"
+	graph = append(graph, fmt.Sprintf("anullsrc=r=48000:cl=mono,atrim=duration=%.3f[silence]", duration), fmt.Sprintf("[silence]%samix=inputs=%d:duration=first:normalize=0,alimiter=limit=0.95[a]", strings.Join(sound, ""), len(sound)+1))
+	// The picture re-flows with time: every track edge cuts the lesson into
+	// a slice, each slice lays out only the tracks that span it, and its
+	// chrome plus fitted videos are overlaid with that slice's window. A
+	// slice with no video draws no pane — the pictures that remain grow to
+	// fill the frame — and the fixed header strip is composited last, over
+	// every frame of every state.
+	tx := filmTexts{scratch: scratch, fontRegular: regular, fontBold: bold, school: school, subject: subject}
+	graph = append(graph, fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f[bg]", filmW, filmH, duration))
+	scene := "bg"
+	for si, sl := range filmSplits(list, start, end) {
+		if len(sl.tracks) == 0 {
+			continue
+		}
+		layout := planFilm(sl.tracks)
+		win := fmt.Sprintf("enable='gte(t,%.3f)*lt(t,%.3f)'", float64(sl.a-start)/1000, float64(sl.b-start)/1000)
+		if chrome := filmChrome(layout, tx); len(chrome) > 0 {
+			graph = append(graph,
+				fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s[ch%d]", filmW, filmH, duration, strings.Join(chrome, ","), si),
+				fmt.Sprintf("[%s][ch%d]overlay=%s[cs%d]", scene, si, win, si))
+			scene = fmt.Sprintf("cs%d", si)
+		}
+		panes := append(append([]filmPane{}, layout.stage...), layout.gallery...)
+		for j, p := range panes {
+			t := sl.tracks[p.in]
+			lab := fmt.Sprintf("v%d_%d", si, j)
+			graph = append(graph,
+				fmt.Sprintf("[%d:v]settb=AVTB,setpts=PTS-STARTPTS+%d,scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[%s]", sl.orig[p.in], (t.start-start)*1000, p.matte.w, p.matte.h, lab),
+				fmt.Sprintf("[%s][%s]overlay=%d+(%d-w)/2:%d+(%d-h)/2:%s:eof_action=repeat[vs%d]", scene, lab, p.matte.x, p.matte.w, p.matte.y, p.matte.h, win, si))
+			scene = fmt.Sprintf("vs%d", si)
+		}
 	}
-	panes := append(append([]filmPane{}, layout.stage...), layout.gallery...)
-	for j, p := range panes {
-		t := list[p.in]
-		graph = append(graph,
-			fmt.Sprintf("[%d:v]settb=AVTB,setpts=PTS-STARTPTS+%d,scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[s%d]", p.in, (t.start-start)*1000, p.matte.w, p.matte.h, j),
-			fmt.Sprintf("[%s][s%d]overlay=%d+(%d-w)/2:%d+(%d-h)/2:enable='gte(t,%.3f)*lt(t,%.3f)':eof_action=repeat[c%d]", scene, j, p.matte.x, p.matte.w, p.matte.y, p.matte.h, float64(t.start-start)/1000, float64(t.end-start)/1000, j))
-		scene = fmt.Sprintf("c%d", j)
-	}
+	graph = append(graph,
+		fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s[hd]", filmW, filmTop, duration, strings.Join(filmHeader(tx), ",")),
+		fmt.Sprintf("[%s][hd]overlay=0:0[out]", scene))
+	scene = "out"
 	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-threads", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
 	cmd := exec.CommandContext(ctx, "nice", append([]string{"-n", "12", "ffmpeg"}, args...)...)
 	cmd.Stderr = os.Stderr

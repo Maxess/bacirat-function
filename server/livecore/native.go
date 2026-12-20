@@ -21,6 +21,7 @@ func (g *Gateway) Admitted(k Key, user string) bool {
 	})
 	return held
 }
+
 // DocGate carries the live-room facts that Class42 content.php checks
 // before serving anything: membership (cl_check_live / cl_entered), the
 // document on the board right now ($state['doc']) and the current board

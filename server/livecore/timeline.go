@@ -97,7 +97,9 @@ func (s *Session) selectRecording(c command) error {
 		if c.Rights == ArchiveBoard && (p != s || p.member.Sources&ArchiveBoard == 0) {
 			return ErrDenied
 		}
-		if !c.Enabled && !st.otherView(c.User, c.Rights) && (c.Rights == ArchiveBoard || p.member.Sources&c.Rights != 0 && st.movie != nil) {
+		// One picture must stay on at all times — even before the film
+		// starts, so a lesson can never be recorded with an empty frame.
+		if !c.Enabled && !st.otherView(c.User, c.Rights) && (c.Rights == ArchiveBoard || p.member.Sources&c.Rights != 0) {
 			return ErrDenied
 		}
 		if st.exclusions == nil {
@@ -115,4 +117,27 @@ func (s *Session) selectRecording(c command) error {
 		st.emit(Event{Kind: SourcesChanged, Member: p.member})
 		return nil
 	})
+}
+
+// beginRecording opens the film. Toggles made before it started may have
+// left every picture excluded — with no movie running the last-source rule
+// still refused that, but an empty room could still slip through — so the
+// recording restores every source and always opens on a live frame.
+func (st *state) beginRecording(c *Capture) {
+	if st.movie != nil || c == nil {
+		return
+	}
+	st.movie = c
+	if !st.otherView("", 0) {
+		for _, p := range st.people {
+			if p.member.Excluded&(Camera|Screen|ArchiveBoard) != 0 {
+				p.member.Excluded &^= Camera | Screen | ArchiveBoard
+				st.exclusions[p.member.User] = p.member.Excluded
+				st.emit(Event{Kind: SourcesChanged, Member: p.member})
+			}
+		}
+	}
+	for _, p := range st.people {
+		st.recordMember(p)
+	}
 }

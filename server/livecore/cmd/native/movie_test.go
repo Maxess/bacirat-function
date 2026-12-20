@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -16,6 +17,101 @@ import (
 	"strings"
 	"testing"
 )
+
+// The timeline is cut at every track edge: each slice carries only the
+// video tracks that span it completely — audio never occupies a pane, and
+// the stretch between two pictures holds nothing at all.
+func TestFilmSplits(t *testing.T) {
+	list := []segment{
+		{path: "board", start: 0, end: 1000, kind: 64},
+		{path: "cam", start: 0, end: 1000, kind: 2},
+		{path: "late", start: 2000, end: 3000, kind: 2},
+		{path: "mic", start: 0, end: 1000, kind: 1},
+	}
+	slices := filmSplits(list, 0, 3000)
+	if len(slices) != 3 {
+		t.Fatalf("slices = %d, want 3", len(slices))
+	}
+	if slices[0].a != 0 || slices[0].b != 1000 || len(slices[0].tracks) != 2 || slices[0].orig[1] != 1 {
+		t.Fatalf("first slice = %+v", slices[0])
+	}
+	if len(slices[1].tracks) != 0 {
+		t.Fatalf("the gap must hold no picture: %+v", slices[1])
+	}
+	if len(slices[2].tracks) != 1 || slices[2].tracks[0].path != "late" || slices[2].orig[0] != 2 {
+		t.Fatalf("late slice = %+v", slices[2])
+	}
+}
+
+// Staggered pictures re-flow the frame like the live stage: halves while
+// both run, an empty frame inside the gap, the late camera alone filling
+// the stage after — and the fixed header on every one of those frames.
+func TestRenderReflow(t *testing.T) {
+	if _, e := exec.LookPath("ffmpeg"); e != nil {
+		t.Skip("FFmpeg required")
+	}
+	d := t.TempDir()
+	for _, v := range [][3]string{
+		{"color=c=red:size=320x240:rate=12", "libvpx", "1700000001000-1700000000000-64-1.ivf"},
+		{"color=c=green:size=320x240:rate=12", "libvpx", "1700000001000-1700000000000-2-2.ivf"},
+		{"color=c=blue:size=320x240:rate=12", "libvpx", "1700000003000-1700000002000-2-2.ivf"},
+		{"sine=frequency=440", "libopus", "1700000001000-1700000000000-1-3.ogg"},
+	} {
+		out, e := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", v[0], "-t", "1", "-c", v[1],
+			filepath.Join(d, "track-"+v[2])).CombinedOutput()
+		if e != nil {
+			t.Fatal(string(out), e)
+		}
+	}
+	if e := render(context.Background(), d, "دبیرستان نمونه", "ریاضی"); e != nil {
+		t.Fatal(e)
+	}
+	film := filepath.Join(d, "film.mp4")
+	probe := func(sec string, x, y int) [3]int {
+		t.Helper()
+		out, err := exec.Command("ffmpeg", "-v", "error", "-i", film, "-ss", sec,
+			"-vf", fmt.Sprintf("crop=2:2:%d:%d", x, y), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").CombinedOutput()
+		if err != nil || len(out) < 3 {
+			t.Fatalf("probe t=%s (%d,%d): %v %s", sec, x, y, err, out)
+		}
+		return [3]int{int(out[0]), int(out[1]), int(out[2])}
+	}
+	near := func(c [3]int, r, g, b int) bool {
+		d := func(a, b int) int {
+			if a > b {
+				return a - b
+			}
+			return b - a
+		}
+		return d(c[0], r) <= 5 && d(c[1], g) <= 5 && d(c[2], b) <= 5
+	}
+	isBG := func(c [3]int) bool { return near(c, 0x10, 0x1b, 0x30) }
+	// Slice one: board + camera as halves, stage frame and videos present.
+	if isBG(probe("0.1", 24, 300)) {
+		t.Fatal("both pictures: the stage frame is missing")
+	}
+	if isBG(probe("0.1", 950, 300)) {
+		t.Fatal("both pictures: the board video is missing")
+	}
+	// The gap: no pane may remain — neither video nor frame — while the
+	// fixed header stays on.
+	if !isBG(probe("1.5", 640, 360)) {
+		t.Fatal("gap: a picture appeared where nothing was recorded")
+	}
+	if !isBG(probe("1.5", 24, 300)) {
+		t.Fatal("gap: the empty pane's frame must disappear")
+	}
+	if isBG(probe("1.5", 60, 25)) {
+		t.Fatal("gap: the fixed header must stay in every state")
+	}
+	// The late camera alone: it takes the whole stage, large.
+	if isBG(probe("2.5", 24, 300)) {
+		t.Fatal("alone: the stage frame is missing")
+	}
+	if isBG(probe("2.5", 640, 360)) {
+		t.Fatal("alone: the camera must fill the stage")
+	}
+}
 
 func TestRenderMP4(t *testing.T) {
 	if _, e := exec.LookPath("ffmpeg"); e != nil {
@@ -169,29 +265,46 @@ func TestFilmLayout(t *testing.T) {
 		t.Fatalf("reconnect must reuse the cell: %+v", l7.stage)
 	}
 
-	// The chrome carries the old wording: credit pill, header line and
-	// pane titles — each as a drawtext over its scratch text file.
+	// The segment chrome carries the pane framing and titles — each as a
+	// drawtext over its scratch text file. The fixed strip must never be
+	// baked into a slice: it is composited separately, over every frame.
 	scratch := t.TempDir()
-	chrome := strings.Join(filmChrome(l3, filmTexts{
+	tx := filmTexts{
 		scratch: scratch, fontRegular: "/fonts/regular.ttf", fontBold: "/fonts/bold.ttf",
 		school: "دبیرستان نمونه", subject: "ریاضی",
-	}), ",")
+	}
+	chrome := strings.Join(filmChrome(l3, tx), ",")
 	for _, want := range []string{
-		"drawbox=x=24:y=55:w=1232:h=1",
 		"drawbox=x=24:y=68:w=610:h=630",
 		"drawtext=",
-		"textfile=" + filepath.Join(scratch, "credit.txt"),
-		"textfile=" + filepath.Join(scratch, "header.txt"),
 		"textfile=" + filepath.Join(scratch, "pane-دوربین دبیر.txt"),
-		"boxborderw=8",
-		"w-72-text_w",
 	} {
 		if !strings.Contains(chrome, want) {
 			t.Fatalf("chrome misses %q in %s", want, chrome)
 		}
 	}
-	if head, err := os.ReadFile(filepath.Join(scratch, "header.txt")); err != nil || string(head) != "دبیرستان نمونه · کلاس مجازی · ریاضی" {
-		t.Fatalf("header wording = %q, err=%v", head, err)
+	if strings.Contains(chrome, "credit.txt") || strings.Contains(chrome, "header.txt") {
+		t.Fatalf("the fixed header leaked into a slice's chrome: %s", chrome)
+	}
+	// The fixed strip: header rule, credit pill and the school line —
+	// composited over every frame, in every state of the film.
+	head := strings.Join(filmHeader(tx), ",")
+	for _, want := range []string{
+		"drawbox=x=24:y=55:w=1232:h=1",
+		"textfile=" + filepath.Join(scratch, "credit.txt"),
+		"textfile=" + filepath.Join(scratch, "header.txt"),
+		"boxborderw=8",
+		"w-72-text_w",
+	} {
+		if !strings.Contains(head, want) {
+			t.Fatalf("header strip misses %q in %s", want, head)
+		}
+	}
+	if wording, err := os.ReadFile(filepath.Join(scratch, "header.txt")); err != nil || string(wording) != "دبیرستان نمونه · کلاس مجازی · ریاضی" {
+		t.Fatalf("header wording = %q, err=%v", wording, err)
+	}
+	if wording, err := os.ReadFile(filepath.Join(scratch, "credit.txt")); err != nil || string(wording) != "طراحی و توسعه : سید مهدی بیات" {
+		t.Fatalf("credit wording = %q, err=%v", wording, err)
 	}
 	// Gallery wording only appears with a gallery.
 	lg := strings.Join(filmChrome(l4, filmTexts{scratch: t.TempDir(), fontBold: "/fonts/bold.ttf", fontRegular: "/fonts/regular.ttf"}), ",")

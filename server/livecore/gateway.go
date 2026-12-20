@@ -115,10 +115,7 @@ func (g *Gateway) consume(key string) (*Session, Snapshot, error) {
 			s.timelineOwner = true
 			err = s.apply(func(st *state) error {
 				if st.movie == nil {
-					st.movie = t.capture
-					for _, p := range st.people {
-						st.recordMember(p)
-					}
+					st.beginRecording(t.capture)
 					st.emit(Event{Kind: RecordingStarted, Member: s.member})
 				}
 				return nil
