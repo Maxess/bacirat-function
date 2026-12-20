@@ -552,7 +552,13 @@ func render(ctx context.Context, dir, school, subject string) error {
 	// chrome plus fitted videos are overlaid with that slice's window. A
 	// slice with no video draws no pane — the pictures that remain grow to
 	// fill the frame — and the fixed header strip is composited last, over
-	// every frame of every state.
+	// every frame of every state. The re-flow stays cheap: each slice's
+	// chrome layer lives only for the slice itself (a slice-length colour
+	// source shifted into place, so drawbox/drawtext run once over the
+	// window instead of once per slice over the whole film), and every
+	// pane is trimmed to its slice before scaling, so a track spanning
+	// several slices is scaled once per second of its own footage rather
+	// than once per slice of the film.
 	tx := filmTexts{scratch: scratch, fontRegular: regular, fontBold: bold, school: school, subject: subject}
 	graph = append(graph, fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f[bg]", filmW, filmH, duration))
 	scene := "bg"
@@ -561,11 +567,13 @@ func render(ctx context.Context, dir, school, subject string) error {
 			continue
 		}
 		layout := planFilm(sl.tracks)
-		win := fmt.Sprintf("enable='gte(t,%.3f)*lt(t,%.3f)'", float64(sl.a-start)/1000, float64(sl.b-start)/1000)
+		ss := float64(sl.a-start) / 1000
+		se := float64(sl.b-start) / 1000
+		win := fmt.Sprintf("enable='gte(t,%.3f)*lt(t,%.3f)'", ss, se)
 		if chrome := filmChrome(layout, tx); len(chrome) > 0 {
 			graph = append(graph,
-				fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s[ch%d]", filmW, filmH, duration, strings.Join(chrome, ","), si),
-				fmt.Sprintf("[%s][ch%d]overlay=%s[cs%d]", scene, si, win, si))
+				fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s,settb=AVTB,setpts=PTS+%d[ch%d]", filmW, filmH, float64(sl.b-sl.a)/1000, strings.Join(chrome, ","), (sl.a-start)*1000, si),
+				fmt.Sprintf("[%s][ch%d]overlay=0:0:eof_action=pass[cs%d]", scene, si, si))
 			scene = fmt.Sprintf("cs%d", si)
 		}
 		panes := append(append([]filmPane{}, layout.stage...), layout.gallery...)
@@ -573,7 +581,7 @@ func render(ctx context.Context, dir, school, subject string) error {
 			t := sl.tracks[p.in]
 			lab := fmt.Sprintf("v%d_%d", si, j)
 			graph = append(graph,
-				fmt.Sprintf("[%d:v]settb=AVTB,setpts=PTS-STARTPTS+%d,scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[%s]", sl.orig[p.in], (t.start-start)*1000, p.matte.w, p.matte.h, lab),
+				fmt.Sprintf("[%d:v]settb=AVTB,setpts=PTS-STARTPTS+%d,trim=start=%.3f:end=%.3f,scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[%s]", sl.orig[p.in], (t.start-start)*1000, ss, se, p.matte.w, p.matte.h, lab),
 				fmt.Sprintf("[%s][%s]overlay=%d+(%d-w)/2:%d+(%d-h)/2:%s:eof_action=repeat[vs%d]", scene, lab, p.matte.x, p.matte.w, p.matte.y, p.matte.h, win, si))
 			scene = fmt.Sprintf("vs%d", si)
 		}

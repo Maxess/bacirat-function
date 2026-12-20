@@ -4,7 +4,7 @@ set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-out=${1:-$repo/artifacts/baci-native-replacement-0.2.27}
+out=${1:-$repo/artifacts/baci-native-replacement-0.2.28}
 [[ $out == /* ]] || out=$PWD/$out
 for path in "$out" "$out.tar.gz" "$out.tar.gz.sha256"; do
   [[ ! -e $path && ! -L $path ]] || { echo "Refusing to overwrite: $path" >&2; exit 1; }

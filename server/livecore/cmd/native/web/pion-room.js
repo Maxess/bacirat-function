@@ -1061,7 +1061,7 @@ function roster(){
             item.append(role);
         }
         if(m.User.startsWith('student-')){
-            const minutes=document.createElement('small');minutes.dataset.minutes=m.User;minutes.style.cssText='margin-inline-start:8px;color:var(--muted);font-size:11px';item.append(minutes);
+            const minutes=document.createElement('small');minutes.dataset.minutes=m.User;minutes.style.cssText='margin-inline-start:8px;color:var(--muted);font-size:9px';item.append(minutes);
         }
         const actions=document.createElement('div');actions.style.cssText='display:flex;flex-wrap:wrap;gap:5px;margin-top:5px';
         if(staff&&!m.Staff)for(const [label,bit] of [['صدا',1],['تصویر',2],['صفحه',4],['قلم',8]]){

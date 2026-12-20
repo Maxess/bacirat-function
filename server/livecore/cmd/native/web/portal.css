@@ -254,9 +254,20 @@ main .grid section:has(>a:last-child):hover{box-shadow:0 8px 24px #153b3517;bord
 /* Click transition: a brand veil blooms from the button's centre; the
    classroom lifts the same veil on arrival (server-set cookie). */
 .join-veil{position:fixed;left:var(--x);top:var(--y);width:var(--d);height:var(--d);margin:calc(-1*var(--d)/2) 0 0 calc(-1*var(--d)/2);border-radius:50%;background:radial-gradient(circle at 38% 32%,#22a58e 0%,#126356 38%,#0d2b30 78%,#0a1f26 100%);transform:scale(0);transition:transform .55s cubic-bezier(.65,0,.35,1);pointer-events:none;z-index:2147483000;will-change:transform}
-.join-veil::after{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,transparent 0 55%,#8ff3e233 68%,transparent 82%);animation:veil-spin 1.1s linear infinite}
 .join-veil.open{transform:scale(1)}
-@keyframes veil-spin{to{transform:rotate(1turn)}}
 .join-now.join-dive{animation:join-dive .5s cubic-bezier(.5,0,.75,0) forwards;pointer-events:none}
-@keyframes join-dive{to{transform:scale(1.55);opacity:0;filter:blur(6px)}}
-@media (prefers-reduced-motion:reduce){.join-now.join-live,.join-now.join-live::before,.join-now.join-live::after,.join-veil::after,.join-now.join-dive{animation:none}.join-veil{transition:none}}
+@keyframes join-dive{to{transform:scale(1.55);opacity:0}}
+@media (prefers-reduced-motion:reduce){.join-now.join-live,.join-now.join-live::before,.join-now.join-live::after,.join-now.join-dive{animation:none}.join-veil{transition:none}}
+/* Tap morph: the button turns into the platform mark, then the veil blooms. */
+.join-mark{position:absolute;inset:0;margin:auto;width:30px;height:30px;opacity:0;transform:scale(.35) rotate(-110deg);transition:opacity .2s ease,transform .3s cubic-bezier(.2,.9,.3,1.25);pointer-events:none}
+.join-label{display:inline-block;transition:opacity .18s ease,transform .25s ease}
+.join-now.join-morph .join-label{opacity:0;transform:translateY(-9px) scale(.75)}
+.join-now.join-morph .join-mark{opacity:1;transform:scale(1) rotate(0)}
+.join-now.join-morph{background:#0d4a45;border-color:#17705f;color:#94f5de}
+/* Footer credit: every letter arrives on its own beat. */
+.site-credit{text-align:center;padding:26px 12px 30px;user-select:none}
+.site-credit span{font-size:13px;letter-spacing:.04em;color:#5b6b84}
+.site-credit i{display:inline-block;font-style:normal;opacity:0;transform:translateY(.55em) rotate(-5deg);transition:opacity .45s ease,transform .5s cubic-bezier(.2,.8,.3,1.25);transition-delay:var(--d,0s)}
+.site-credit.on i{opacity:1;transform:none}
+.site-credit .sp{inline-size:.34em}
+@media (prefers-reduced-motion:reduce){.site-credit i{transition:none;opacity:1;transform:none}.join-now.join-morph .join-label,.join-now.join-morph .join-mark{transition:none}}

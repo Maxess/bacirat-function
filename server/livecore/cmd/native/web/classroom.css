@@ -10,16 +10,16 @@
     font-weight: 700;
     font-display: swap;
 }
-/* Reuse Baci's local font bytes. This alias is used only for missing PDF glyphs in Arabic script. */
+/* Local Shabnam bytes also cover the PDF's Arabic-script glyphs — no dynamic font route. */
 @font-face {
     font-family: ClassroomPDFPersian;
-    src: url('/?route=font&weight=400&v=33') format('woff2');
+    src: url('/web/Shabnam-FD.woff2') format('woff2');
     font-weight: 400;
     unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
 }
 @font-face {
     font-family: ClassroomPDFPersian;
-    src: url('/?route=font&weight=700&v=33') format('woff2');
+    src: url('/web/Shabnam-Bold-FD.woff2') format('woff2');
     font-weight: 700;
     unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
 }
@@ -353,13 +353,13 @@ body:has(.board-card.expanded) { overflow: hidden; }
 .people li.person-self { margin: .18rem 0; padding: .4rem .48rem; background: var(--accent-well); border: 1px solid #48613b; border-radius: .55rem; }
 .person-self .person-name { color: var(--accent); font-weight: 700; }
 .person-self .person-avatar, .self-tag { color: var(--accent); background: #354b31; }
-.self-tag { padding: 0 .38rem; border-radius: .35rem; font-size: .72rem; }
+.self-tag { padding: 0 .38rem; border-radius: .35rem; font-size: 9px; }
 .chat-log { overflow-anchor: none; }
 .person-line { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: .27rem .45rem; }
 .person-detail { display: flex; align-items: center; min-width: 0; gap: .38rem; }
 .person-name { min-width: 0; }
 .person-line .self-tag { justify-self: end; }
-.person-avatar { display: inline-grid; place-items: center; inline-size: 1.85rem; block-size: 1.85rem; color: #e1eaff; background: #2a405d; font-weight: 700; font-size: .8rem; border-radius: .52rem; margin-inline-end: .38rem; vertical-align: middle; }
+.person-avatar { display: inline-grid; place-items: center; inline-size: 1.85rem; block-size: 1.85rem; color: #e1eaff; background: #2a405d; font-weight: 700; font-size: 9px; border-radius: .52rem; margin-inline-end: .38rem; vertical-align: middle; }
 .person-avatar { position: relative; overflow: hidden; }
 .person-avatar img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; }
 .participant-controls { display: flex; flex-wrap: wrap; gap: .25rem; padding-block-start: .28rem; }
@@ -370,13 +370,13 @@ body:has(.board-card.expanded) { overflow: hidden; }
 .participant-controls [data-granted=false] :is(.icon-mic, .icon-camera),
 .participant-controls [data-granted=true] :is(.icon-mic-off, .icon-camera-off) { display: none; }
 .participant-controls .room-icon { inline-size: .98rem; block-size: .98rem; }
-.duration { flex: none; font-variant-numeric: tabular-nums; font-size: .82rem; white-space: nowrap; color: #d7ecc0; background: #24352d; padding: .03rem .38rem; border-radius: .32rem; }
-.chat-empty { color: var(--muted); margin: .55rem .63rem 0; font-size: .85rem; }
+.duration { flex: none; font-variant-numeric: tabular-nums; font-size: 9px; white-space: nowrap; color: #d7ecc0; background: #24352d; padding: .03rem .38rem; border-radius: .32rem; }
+.chat-empty { color: var(--muted); margin: .55rem .63rem 0; font-size: 9px; }
 .chat-log:empty { padding-block: .12rem; }
 .chat-meta { display: flex; gap: .4rem; justify-content: space-between; align-items: baseline; }
-.chat-by { color: var(--accent); font-size: .8rem; }
-.chat-clock { flex: none; color: var(--muted); font-size: .73rem; }
-.chat-text { white-space: pre-wrap; font-size: .9rem; }
+.chat-by { color: var(--accent); font-size: 8px; }
+.chat-clock { flex: none; color: var(--muted); font-size: 8px; }
+.chat-text { white-space: pre-wrap; font-size: 9px; }
 #chat-form { display: flex; align-items: flex-end; gap: .4rem; margin-block-start: auto; padding: .45rem .6rem .6rem; }
 #chat-form textarea { flex: 1 1 auto; min-width: 0; min-height: 2.65rem; }
 #chat-form button .room-icon { width: .92rem; height: .92rem; }
@@ -431,7 +431,7 @@ body:has(.board-card.expanded) { overflow: hidden; }
     .people, .chat-log { padding-inline: .35rem; }
     .people li.person-self { padding-inline: .32rem; }
     .person-line { grid-template-columns: auto minmax(0,1fr); gap: .16rem .32rem; }
-    .person-detail { gap: .28rem; font-size: .9rem; }
+    .person-detail { gap: .28rem; font-size: 10px; }
     .person-line .self-tag { grid-column: 2; justify-self: start; }
     .person-avatar { inline-size: 1.4rem; block-size: 1.4rem; margin-inline-end: 0; }
     .duration { padding-inline: .28rem; }
@@ -746,16 +746,17 @@ body dialog[open],#classroom #access-menu:not([hidden]),#classroom .wake-menu:no
 #classroom #board :is(#board-chat-full,#board-chat-snippet,.tool-cluster label,.tool-cluster output,.tool-cluster form) { color:#26394c!important; font-weight:400; }
 #classroom #board .tool-cluster #pen-width { background:transparent!important; box-shadow:none; }
 #classroom #board .tool-cluster :is(button,form,input,output) { font-size:11.5px!important; }
-#classroom :is(#people,#chat-log) li { font-size:12px; line-height:1.65; }
-#classroom #chat-log :is(p,strong,bdi),#classroom .room-panel-head h2 { font-size:12px; }
+#classroom #people li { font-size:10px; line-height:1.65; }
+#classroom #chat-log li { font-size:9px; line-height:1.65; }
+#classroom #chat-log :is(p,strong,bdi) { font-size:9px; }
 #classroom #people [data-minutes] { display:inline-block; font-variant-numeric:tabular-nums; }
 /* Keep author and message direction independent in bilingual classrooms. */
 #classroom .room-panel-head { border-block-end:1px solid #dbe6df; }
 #classroom #people li,#classroom #chat-log li { padding-block:10px; border-color:#e5ece7; }
-#classroom #people .seat-label { color:var(--accent)!important; margin-inline-start:8px; font-size:11px; }
+#classroom #people .seat-label { color:var(--accent)!important; margin-inline-start:8px; font-size:9px; }
 #classroom #people [data-minutes] { color:var(--muted)!important; }
 #classroom #chat-log li p { margin:2px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; }
-#classroom #chat-log li bdi { color:var(--accent); font-size:11px; }
+#classroom #chat-log li bdi { color:var(--accent); font-size:8px; }
 #classroom #chat-log .own-message { padding-inline:10px; border-inline-start:2px solid #86af9f; background:#e7f2ea!important; }
 #classroom :is(#people,#chat-log) { background:#fff!important; box-shadow:none; }
 #classroom .room-top { border-color:var(--edge)!important; }
