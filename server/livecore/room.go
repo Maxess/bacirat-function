@@ -75,6 +75,7 @@ type Snapshot struct {
 	View        View
 	Teaching    bool   `json:",omitempty"`
 	Wake        string `json:",omitempty"`
+	Phase       string `json:",omitempty"`
 	Page        Page
 	Pages       []PageInk
 	Room        Key
@@ -108,6 +109,7 @@ const (
 	RecordingStarted
 	GroupGranted
 	QualityLevels
+	PhaseChanged
 )
 
 type Event struct {
@@ -117,6 +119,7 @@ type Event struct {
 	Supervised   *bool                   `json:",omitempty"`
 	Levels       map[string]string       `json:",omitempty"`
 	Profiles     map[string]VideoProfile `json:",omitempty"`
+	Phase        string                  `json:",omitempty"`
 	Presence     *Presence               `json:",omitempty"`
 	View         *View                   `json:",omitempty"`
 	Enabled      bool                    `json:",omitempty"`
@@ -129,6 +132,14 @@ type Event struct {
 	Points       []Point
 	At           time.Time
 }
+
+// Class42 status timeline (lesson.php CL_TEACHER_ABANDON): a room that
+// loses every staff member enters waiting-teacher and keeps its people,
+// board and film for the grace window; past fifteen minutes the bell
+// closes itself. The empty phase is the live room — omitted from wire.
+const phaseWaiting = "waiting-teacher"
+
+var teacherAbandon = 15 * time.Minute
 
 // Session is an opaque capability, bound to one admission, not just a user ID.
 type Session struct {
@@ -193,6 +204,8 @@ type state struct {
 	chat           []Message
 	board          []Stroke
 	now            time.Time
+	phase          string
+	outageSince    time.Time
 	ended          bool
 	writeFailed    bool
 }
@@ -218,6 +231,11 @@ func newRoom(key Key, deadline time.Time, dir string) (*Room, error) {
 			return nil, ErrClosed
 		}
 	}
+	if st.phase == phaseWaiting && !st.outageSince.IsZero() {
+		if until := st.outageSince.Add(teacherAbandon); until.Before(st.next) {
+			st.next = until
+		}
+	}
 	go r.run(st)
 	return r, nil
 }
@@ -230,7 +248,7 @@ func (r *Room) Done() <-chan struct{} { return r.done }
 func (r *Room) run(st *state) {
 	defer close(r.done)
 	defer st.log.close()
-	armed := r.deadline
+	armed := st.next
 	timer := time.NewTimer(time.Until(armed))
 	defer timer.Stop()
 	for !st.ended {
@@ -257,6 +275,7 @@ func (r *Room) run(st *state) {
 		if op != nil {
 			op(st)
 		}
+		st.reconcilePhase()
 		st.flushMedia()
 		if !st.ended {
 			st.restoreBoard()
@@ -372,6 +391,36 @@ func (st *state) hasStaff() bool {
 		}
 	}
 	return false
+}
+
+// reconcilePhase applies Class42's teacher-outage timeline on every room
+// iteration: no staff stamps waiting-teacher and arms the room timer for
+// CL_TEACHER_ABANDON, a returning supervisor clears the outage, and past
+// the abandon deadline the bell ends by itself — the eviction that only
+// pion-close used to be able to perform.
+func (st *state) reconcilePhase() {
+	if st.ended {
+		return
+	}
+	if st.hasStaff() {
+		if st.phase == phaseWaiting {
+			st.phase = ""
+			st.outageSince = time.Time{}
+			st.emit(Event{Kind: PhaseChanged, Phase: ""})
+		}
+		return
+	}
+	if st.phase == "" {
+		st.phase = phaseWaiting
+		st.outageSince = st.now
+		st.emit(Event{Kind: PhaseChanged, Phase: phaseWaiting})
+	}
+	if until := st.outageSince.Add(teacherAbandon); until.Before(st.next) {
+		st.next = until
+	}
+	if st.now.Sub(st.outageSince) >= teacherAbandon {
+		st.end()
+	}
 }
 func (st *state) remove(s *Session, why error) {
 	for _, l := range s.links {
@@ -524,7 +573,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		if s.until.Before(st.next) {
 			st.next = s.until
 		}
-		snap = Snapshot{GroupRights: st.groupRights, Recording: st.movie != nil, Levels: st.levels, Profiles: st.profiles, View: st.view, Teaching: st.teaching, Wake: st.wake, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap = Snapshot{GroupRights: st.groupRights, Recording: st.movie != nil, Levels: st.levels, Profiles: st.profiles, View: st.view, Teaching: st.teaching, Wake: st.wake, Phase: st.phase, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		snap.Supervised = st.attendance.staff > 0
 		snap.Presence = map[string]Presence{}
 		for _, p := range st.people {

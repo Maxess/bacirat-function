@@ -428,6 +428,79 @@ func TestLeaveContract(t *testing.T) {
 	c.Stop()
 }
 
+// Class42's status timeline (L68 / lesson.php CL_TEACHER_ABANDON): a room
+// that loses every staff member enters waiting-teacher — people, board and
+// film stay alive for the grace window — a returning supervisor clears it,
+// and past fifteen minutes the bell closes itself. Before this, only
+// pion-close could ever end a native room.
+func TestTeacherOutageEviction(t *testing.T) {
+	c := Core{}
+	k := Key{"pion:bell-1-e", "e"}
+	r, e := c.Open(k, time.Now().Add(time.Hour))
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := &Gateway{}
+	phase := func() (string, time.Time, time.Time) {
+		t.Helper()
+		var p string
+		var since, next time.Time
+		if e := r.do(func(st *state) error {
+			p, since, next = st.phase, st.outageSince, st.next
+			return nil
+		}); e != nil {
+			t.Fatal(e)
+		}
+		return p, since, next
+	}
+	teacher, _ := join(t, r, "teacher-7", "1", true)
+	join(t, r, "student-4", "3", false)
+	if p, _, _ := phase(); p != "" {
+		t.Fatalf("live room has phase %q", p)
+	}
+	// The announced leave stamps the outage: waiting-teacher with the room
+	// timer armed for CL_TEACHER_ABANDON, and a fresh pupil join carries
+	// the phase on the wire while the room stays open.
+	if e := g.execute(teacher, command{Op: "leave"}); e != nil {
+		t.Fatal(e)
+	}
+	p, since, next := phase()
+	if p != phaseWaiting || since.IsZero() {
+		t.Fatalf("outage not stamped: %q %v", p, since)
+	}
+	// The room timer is armed no later than the abandon deadline (an
+	// earlier attendance tick may win the min — reconcile re-arms it).
+	if d := time.Until(next); d <= 0 || d > 15*time.Minute+10*time.Second {
+		t.Fatalf("abandon timer not armed: %v", d)
+	}
+	_, snap := join(t, r, "student-5", "5", false)
+	if snap.Phase != phaseWaiting {
+		t.Fatalf("wire phase %q", snap.Phase)
+	}
+	// A returning supervisor clears the outage — no cut, no new film.
+	teacher, _ = join(t, r, "teacher-7", "1b", true)
+	if p, since, _ := phase(); p != "" || !since.IsZero() {
+		t.Fatalf("return did not clear: %q %v", p, since)
+	}
+	// Past the abandon deadline the bell ends by itself, and the ended
+	// room never reopens from a later ticket.
+	old := teacherAbandon
+	teacherAbandon = 0
+	defer func() { teacherAbandon = old }()
+	if e := g.execute(teacher, command{Op: "leave"}); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case <-r.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("outage eviction never ended the room")
+	}
+	if _, _, e := r.Join(Admission{r.key, "student-4", "9", false, r.deadline, "", 0}); e != ErrClosed {
+		t.Fatalf("rejoin after eviction: %v", e)
+	}
+	c.Stop()
+}
+
 // Class42 cl_set_quality (L81): staff pick the four CL_QUALITY_FIELDS
 // levels — a partial, extra or unknown set never reaches the room — and
 // every member (including the next joiner through the snapshot) follows.

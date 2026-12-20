@@ -173,3 +173,41 @@ func TestFinishedBoard(t *testing.T) {
 		t.Fatalf("missing journal: %+v %v", snap, e)
 	}
 }
+
+// The teacher-outage phase is room state on disk: a room reopened while
+// the teacher is still away reads waiting-teacher back from the journal,
+// and a returning supervisor's clear is journaled too (L68 parity with
+// the addon's persisted outage_since).
+func TestTeacherOutageRestores(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	k := Key{"math", "epoch"}
+	deadline := time.Now().Add(time.Hour)
+	c := Core{JournalDir: dir}
+	r, e := c.Open(k, deadline)
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := &Gateway{}
+	teacher, _ := join(t, r, "a", "1", true)
+	join(t, r, "b", "2", false)
+	if e := g.execute(teacher, command{Op: "leave"}); e != nil {
+		t.Fatal(e)
+	}
+	c.Stop()
+	d := Core{JournalDir: dir}
+	defer d.Stop()
+	r2, e := d.Open(k, deadline)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, snap := join(t, r2, "b", "3", false)
+	if snap.Phase != phaseWaiting {
+		t.Fatalf("restored phase %q", snap.Phase)
+	}
+	join(t, r2, "a", "4", true)
+	_, snap = join(t, r2, "b", "5", false)
+	if snap.Phase != "" {
+		t.Fatalf("return did not clear the restored phase: %q", snap.Phase)
+	}
+}

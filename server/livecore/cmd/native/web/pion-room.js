@@ -788,6 +788,9 @@ const info=text=>{
     clearTimeout(toastTimer);const n=el('notice');n.hidden=!text;n.textContent=text;
     if(text)toastTimer=setTimeout(()=>{n.hidden=true;n.textContent='';},2600);
 };
+// Class42 waiting-teacher phase (Kind 19 / Snapshot.Phase): a persistent
+// banner, not a toast — the room stays open while the teacher is away.
+const teacherAway=on=>{const n=el('teacher-away');if(n)n.hidden=!on;};
 el('screen-action')?.remove();
 const names=new Map();
 const displayName=user=>names.get(user)|| (user.startsWith('student-')?'دانش‌آموز':user.startsWith('guest-')?'مهمان':'مدرس');
@@ -2117,7 +2120,7 @@ function event({Snapshot:s,Event:e,error,Preview,Minutes}){
     if(error){points=[];paint();info(error==='record-view denied'?'تغییر نمای ضبط مجاز نیست؛ حداقل یک تصویر باید در ضبط بماند.':'فرمان اجرا نشد؛ مجوز و ظرفیت را بررسی کنید.');return;}
     if(s){
         groupRights=s.GroupRights||0;resetTrail();attendance.clear();for(const [id,p] of Object.entries(s.Presence||{}))attendance.set(id,Math.floor(p.Millis/60000));
-        recordingState(s.Recording||recordSession);archiveBoard();
+        recordingState(s.Recording||recordSession);archiveBoard();teacherAway(s.Phase==='waiting-teacher');
         lastWatch=undefined;ready=true;root.dataset.live='yes';el('waiting').hidden=true;el('live-panel').hidden=false;
         info(scheduled?'حضور در کلاس به‌صورت خودکار ثبت می‌شود.':'کلاس آزمایشی Pion • حضور رسمی ثبت نمی‌شود');roster();
         boardFrames.clear();pages.clear();for(const p of s.Pages||[])pages.set(pageKey(p.Page.Book,p.Page.Number),p.Board||[]);
@@ -2142,6 +2145,7 @@ function event({Snapshot:s,Event:e,error,Preview,Minutes}){
     }
     if([1,2,3].includes(e.Kind))roster();
     if(e.Kind===16){recordingState(true);info('ضبط کلاس آغاز شد؛ میکروفون‌ها، صدای اشتراک و تصاویر انتخاب‌شده ضبط می‌شوند.');}
+    if(e.Kind===19)teacherAway(e.Phase==='waiting-teacher');
     if(e.Kind===12&&staff){roster();refreshViews();}
     if((e.Kind===2||e.Kind===3)&&staff)refreshViews();
     if(e.Kind===1||e.Kind===4)boardNotice(e);

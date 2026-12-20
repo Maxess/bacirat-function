@@ -116,6 +116,16 @@ func (st *state) load(dir string) error {
 			}
 			st.levels = e.Levels
 			st.profiles = e.Profiles
+		case PhaseChanged: // The teacher-outage timeline is room state too.
+			if e.Phase != "" && e.Phase != phaseWaiting {
+				return ErrInvalid
+			}
+			st.phase = e.Phase
+			if e.Phase == phaseWaiting {
+				st.outageSince = e.At
+			} else {
+				st.outageSince = time.Time{}
+			}
 		case GroupGranted, RecordingStarted, Joined, Left, Granted, Restarted, MediaUp, MediaDown: // Never restore membership or grants from disk.
 		default:
 			return ErrInvalid
