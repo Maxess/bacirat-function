@@ -1,4 +1,4 @@
-# Baci native install/update — preview 0.2.15
+# Baci native install/update — preview 0.2.16
 
 > این بسته فعلاً pilot است و معادل کامل Class42 نیست. برای scope کامل UI و امکانات، [PARITY.fa.md](PARITY.fa.md) و phaseهای آن را ببینید؛ تا pass شدن acceptanceها نباید از این installer برای production استفاده شود.
 

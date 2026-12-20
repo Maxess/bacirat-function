@@ -27,8 +27,8 @@
 | ۴. ضبط و تحویل | 1 | 2 | 0 | 3 | 6 |
 | ۵. کتاب‌ها و منابع | 5 | 2 | 1 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
-| ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **56** | **10** | **1** | **9** | **76** |
+| ۷. رسانه، کیفیت و ظرفیت | 4 | 0 | 0 | 1 | 5 |
+| **جمع** | **57** | **9** | **1** | **9** | **76** |
 
 ---
 
@@ -78,7 +78,7 @@
 | `chat` پیام متنی | حاضران | WS `Op:post` | ✅ | `TestBoardWire` |
 | `screen-access` دسترسی اشتراک صفحه | دبیر/مدیر | جابه‌جایی معماری: «چه کسی مجاز به اشتراک است» با بیت `Screen` در `Op:grant` (به‌ازای هر نفر) و بازپس‌گیری فوری، کنترل می‌شود — برخلاف lease تک‌ارائه‌دهندهٔ Class42، اتاق native چند لایهٔ اشتراک هم‌زمان دارد (`screenLayers`) و میزبانِ فعال بازبینی می‌شود | ⚙️ | `TestAccessGrantParity` (بیت Screen در ماسک)، `TestPilotLimitsAndMediaRevocation` |
 | `set-access` اجازهٔ میکروفون/دوربین/قلم | دبیر/مدیر | WS `Op:grant` (ماسک چهاربیتی به‌ازای هر نفر با تطابق SID) + `Op:group-grant` (mic/camera/write)؛ **مهمان هرگز قلم نمی‌گیرد**؛ فعال‌سازی قلم فقط با «ارائه‌دهندهٔ فعلی تخته» (باز کردنِ زنگ، وگرنه اولین دبیر وصل) و بازپس‌گیری با هر دبیر؛ گیت دوربین در لایهٔ admission (`CameraAllowed`) | ✅ | `TestAccessGrantParity` |
-| `set-quality` کیفیت هر منبع | دبیر/مدیر | WS `Op:set-quality` — دقیقاً چهار فیلد `CL_QUALITY_FIELDS` با مقادیر default/low/medium/high (نیمه‌کاره یا ناشناخته رد می‌شود)، فقط دبیر؛ رویداد `QualityLevels` به همه + Snapshot برای تازه‌واردان؛ client پروفایل `cl_video_profile` (video-presets.json) را روی قیدهای capture و سقف فرستنده می‌گذارد؛ بدون انتخاب، قیدهای کلاسیک پابرجاست | ✅ | `TestSetQualityParity` |
+| `set-quality` کیفیت هر منبع | دبیر/مدیر | WS `Op:set-quality` — دقیقاً چهار فیلد `CL_QUALITY_FIELDS` با مقادیر default/low/medium/high (نیمه‌کاره یا ناشناخته رد می‌شود)، فقط دبیر؛ رویداد `QualityLevels` + Snapshot (شامل پروفایل‌های resolveشده) به همه؛ سرور `cl_video_profile` را با cfg مدیر حساب می‌کند و client روی قیدهای capture و سقف فرستنده می‌گذارد؛ بدون انتخاب، قیدهای کلاسیک پابرجاست | ✅ | `TestSetQualityParity` |
 | `set-wake` قفل بیداری دستگاه | دبیر | WS `Op:wake` با حالت‌های `live/idle/system` → وضعیت اتاق در `Snapshot.Wake` + پخش `{"Wake":...}` برای همه؛ کلاینت `attention` در `pion-room.js` (پورت `room-attention.js` با idle پنج‌دقیقه‌ای) | ✅ | `TestWakeMode` |
 | `start-recording` شروع ضبط | دبیر/مدیر | `POST /lesson` با `Record:true` → `NativeRecord` | ✅ | `TestFilmControl` |
 | `record-source` انتخاب منبع ضبط | دبیر | WS `Op:record-view` → انحصار هر منبع (Camera/Screen/ArchiveBoard) در ترکیب فیلم؛ UI «تغییر نمای ضبط» در اتاق | ✅ | `TestTimelineAccess` |
@@ -153,7 +153,7 @@
 |---|---|---|---|---|
 | `media.php` اتاق/سیگنال/لاگ رسانه (LiveKit RPC) | سیستم | معماری جایگزین: دروازهٔ Pion بومی (`AdmitNative`/`EndNative`/`NativeRecord`) | ✅ | `TestPionRelay`, `TestSocketFlow` |
 | `capacity.php` مانیتور جاسازی‌شده | مدیر | `GET /admin/pulse` — ظرفیت، فیلم‌ها، اعلان‌ها، اتاق‌های زنده | ✅ | `TestRouteAuthorizationMatrix`, `TestFreshInstallation` |
-| `quality.php` پیش‌فرض‌های وضوح/فریم هر منبع | مدیر کل | انتخاب‌های مدیر (`default_*_*` و `camera/screen_*_size` و `*_fps`) هنوز به native نیامده؛ در `set-quality` گزینهٔ «پیش‌فرض افزونه» به `low` می‌رسد (همان سقوط مرجع وقتی cfg خالی است) | 🟡 | `TestSetQualityParity` (پذیرش default) |
+| `quality.php` پیش‌فرض‌های وضوح/فریم هر منبع | مدیر کل | `features.quality` با کلیدهای مرجع (`default_*_*` و `camera/screen_*_size` و `*_fps`) از `POST /admin/options` با اعتبارسنجی `ValidateQualityConfig`؛ UI در صفحهٔ تنظیمات (۴ انتخاب سطح + اندازه/فریم هر سطح)؛ `set-quality` در `resolveQuality` اعمالشان می‌کند («پیش‌فرض افزونه» → `default_*_*` → `low`) | ✅ | `TestSetQualityParity` (پروفایل‌ها و default)، `TestNativeClass42OptionsRoundTrip` (ذخیره و رد fps نامعتبر) |
 | `events.php` گیرندهٔ webhook LiveKit | کلاس | جابه‌جایی معماری: رویدادها از موتور Pion می‌آیند؛ گیرندهٔ وب‌هوکی در بومی وجود ندارد | ⚙️ | — |
 | برآورد ظرفیت/تشخیص از دست رفتن مسیر | سیستم | `capacity.go`/`gateway` (بیرون از پورتال) | ✅ | `TestLoadCounters`, `TestHealthyProfile` |
 
