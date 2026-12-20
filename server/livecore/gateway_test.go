@@ -362,3 +362,68 @@ func TestAccessGrantParity(t *testing.T) {
 	}
 	c.Stop()
 }
+
+// Class42 cl_leave_lesson (L72): an announced exit removes only the
+// caller — the bell keeps its room and board, leaving is not a ban, and
+// even every staff member walking out does not end the class; only
+// pion-close (or the locked timetable) does.
+func TestLeaveContract(t *testing.T) {
+	c := Core{}
+	k := Key{"pion:bell-1-e", "e"}
+	r, e := c.Open(k, time.Now().Add(time.Hour))
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := &Gateway{}
+	host, _ := join(t, r, "teacher-7", "1", true)
+	other, _ := join(t, r, "admin-9", "2", true)
+	pupil, _ := join(t, r, "student-4", "3", false)
+
+	// The announced leave op walks the reference's leave path: only the
+	// caller steps out.
+	if e := g.execute(other, command{Op: "leave"}); e != nil {
+		t.Fatal(e)
+	}
+	_, snap := join(t, r, "student-5", "5", false)
+	has := func(user string) bool {
+		for _, m := range snap.People {
+			if m.User == user {
+				return true
+			}
+		}
+		return false
+	}
+	if has("admin-9") {
+		t.Fatal("leaver still in the room")
+	}
+	if !has("teacher-7") {
+		t.Fatal("host vanished")
+	}
+	if !has("student-4") {
+		t.Fatal("pupil vanished")
+	}
+	// The room is alive: grants still work.
+	if e := host.Grant("student-4", "3", Mic); e != nil {
+		t.Fatal("room dead", e)
+	}
+	// Leaving is not a ban — the same identity joins again.
+	again, _ := join(t, r, "admin-9", "2b", true)
+	// A second announced leave from the already-removed session is
+	// denied, never fatal, and never touches the reconnected member.
+	if e := g.execute(other, command{Op: "leave"}); e != ErrDenied {
+		t.Fatal("double leave", e)
+	}
+	// Even every staff member leaving keeps the bell alive — ending
+	// needs pion-close, not absence.
+	if e := g.execute(host, command{Op: "leave"}); e != nil {
+		t.Fatal(e)
+	}
+	if e := g.execute(again, command{Op: "leave"}); e != nil {
+		t.Fatal(e)
+	}
+	if e := g.execute(pupil, command{Op: "leave"}); e != nil {
+		t.Fatal(e)
+	}
+	join(t, r, "student-6", "6", false)
+	c.Stop()
+}

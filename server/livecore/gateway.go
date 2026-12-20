@@ -308,6 +308,13 @@ func (g *Gateway) execute(s *Session, c command) error {
 		}
 		g.closed[s.room.key] = s.room.deadline
 		return nil
+	case "leave":
+		// Class42 cl_leave_lesson: an announced exit. The member steps
+		// out on purpose while the bell keeps its room, board and film
+		// for everyone else; only pion-close (or the locked timetable)
+		// ends the class, never a leave — by the button or by a dying
+		// connection.
+		return s.Leave()
 	default:
 		return ErrInvalid
 	}

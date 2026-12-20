@@ -857,6 +857,12 @@ const button=(text,click)=>{const b=document.createElement('button');b.type='but
 // The old template contains an empty player. Attach controls to real tracks only.
 el('screen-video')?.remove();
 if(!staff)el('leave').querySelector('span')?.remove();
+// Class42 cl_leave_lesson: announce the exit over the wire before the
+// socket dies — the bell keeps its room for everyone else, so leaving
+// is a membership change, never a class end.
+const announceLeave=()=>{try{send({Op:'leave'})}catch{}};
+el('leave').addEventListener('click',announceLeave);
+window.addEventListener('pagehide',announceLeave);
 for(const b of root.querySelectorAll('.room-top .icon-button')){
     b.style.cssText='min-inline-size:34px;min-block-size:34px;padding:5px;border-radius:10px';
     for(const icon of b.querySelectorAll('svg'))icon.style.cssText='inline-size:17px;block-size:17px';
