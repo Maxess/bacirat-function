@@ -1,0 +1,287 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The portal brand is the synced school name — never the -title room name.
+// It shows on the login page, the portal header and the classroom header.
+func TestBrandIsSchoolName(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+
+	login := f.do(nil, "GET", "/", "", 200)
+	if !strings.Contains(login, "دبیرستان نمونه") {
+		t.Fatalf("login page misses the school brand: %s", login)
+	}
+	if strings.Contains(login, "کلاس ۴۵") {
+		t.Fatalf("login page still shows the room title as brand: %s", login)
+	}
+
+	portal := f.do(ids["teacher"], "GET", "/portal", "", 200)
+	if !strings.Contains(portal, "<bdi>دبیرستان نمونه</bdi>") {
+		t.Fatalf("portal header misses the school brand: %s", portal)
+	}
+
+	settings := f.do(ids["super"], "GET", "/admin/settings", "", 200)
+	if !strings.Contains(settings, "دبیرستان نمونه") {
+		t.Fatalf("settings page misses the school brand: %s", settings)
+	}
+
+	classroom := f.do(ids["teacher"], "GET", "/lesson?slot=28", "", 200)
+	if !strings.Contains(classroom, `class="school-name">دبیرستان نمونه<`) {
+		t.Fatalf("classroom header misses the school brand: %s", classroom)
+	}
+}
+
+// The teacher's weekly page exists to start today's class: bells from the
+// rest of the week stay hidden for teachers while admins keep the overview.
+func TestTeacherWeeklyShowsOnlyToday(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+
+	teacher := f.do(ids["teacher"], "GET", "/portal", "", 200)
+	if strings.Contains(teacher, "سایر زنگ‌های هفته") {
+		t.Fatalf("teacher sees the rest-of-the-week group: %s", teacher)
+	}
+	now := time.Now().In(tehran)
+	if sameDay("شنبه", now) {
+		// Today is the fixture's day: the bell must be startable.
+		if !strings.Contains(teacher, "slot=28") {
+			t.Fatalf("teacher cannot start today's bell: %s", teacher)
+		}
+		return
+	}
+	// Any other day: the other-day bell is out of the teacher's way but
+	// still listed for the admin.
+	if strings.Contains(teacher, "slot=28") {
+		t.Fatalf("teacher sees another day's bell: %s", teacher)
+	}
+	admin := f.do(ids["super"], "GET", "/portal", "", 200)
+	if !strings.Contains(admin, "سایر زنگ‌های هفته") || !strings.Contains(admin, "slot=28") {
+		t.Fatalf("admin lost the week overview: %s", admin)
+	}
+}
+
+// Attendance reports: one accordion per session with a people count chip —
+// a large history never dumps every name onto the page at once.
+func TestReportsAccordion(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+	h := historical{ID: "rep-acc", Subject: "ریاضی", Class: "۴/۱", Started: 1700000000, Minimum: 5,
+		Roster: map[string]string{"student-1": "علی", "student-2": "مریم"}, Seconds: map[string]int64{"student-1": 600, "student-2": 60}}
+	raw, e := json.Marshal(h)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.db.Exec(`INSERT INTO history(id,started,payload) VALUES(?,?,?)`, h.ID, h.Started, string(raw)); e != nil {
+		t.Fatal(e)
+	}
+	body := f.do(ids["super"], "GET", "/portal?view=reports", "", 200)
+	for _, want := range []string{`<details class="session"`, "۴/۱ · ریاضی", "2 نفر", "مریم", "چاپ گزارش‌ها"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("reports page missing %q in %s", want, body)
+		}
+	}
+	if strings.Contains(body, "سوابق Class42") {
+		t.Fatal("the duplicate Class42 archive title is back")
+	}
+}
+
+// The user list reads as class categories with counts, not one flat wall.
+func TestAccountsGrouped(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+	body := f.do(ids["super"], "GET", "/portal?view=students", "", 200)
+	if strings.Count(body, `class="group-head"`) < 2 {
+		t.Fatalf("students are not categorized by class: %s", body)
+	}
+	for _, want := range []string{`<bdi>A</bdi>`, `<bdi>B</bdi>`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing category %q in %s", want, body)
+		}
+	}
+	// Teachers have no classes: one unheaded list, still paginated.
+	body = f.do(ids["super"], "GET", "/portal?view=teachers", "", 200)
+	if !strings.Contains(body, "دانش‌آموزان") || !strings.Contains(body, "گزارش حضور") {
+		t.Fatalf("teacher list lost its navigation: %s", body)
+	}
+}
+
+// The book catalog is part of the new portal: categories per publisher
+// label with counts, open to admins and teachers.
+func TestBooksCatalogGroups(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+	year := f.p.loadSchool().Year
+	f.p.books = shelf{
+		"text-1": edition{File: "edition-" + strings.Repeat("a", 64) + ".pdf", Year: year, Name: "ریاضی هفتم", Code: "705", Label: "هفتم", Grade: 7},
+		"text-2": edition{File: "edition-" + strings.Repeat("b", 64) + ".pdf", Year: year, Name: "علوم تجربی هفتم", Code: "706", Label: "هفتم", Grade: 7},
+		"text-3": edition{File: "edition-" + strings.Repeat("c", 64) + ".pdf", Year: year, Name: "فارسی دوازدهم", Code: "743", Label: "دوازدهم", Grade: 12},
+	}
+	body := f.do(ids["super"], "GET", "/portal?view=books", "", 200)
+	for _, want := range []string{"عنوان کتاب در 2 دسته", "ریاضی هفتم", "فارسی دوازدهم", "دانش‌آموزان"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("books page missing %q in %s", want, body)
+		}
+	}
+	// Teachers get the catalog read-only through the rail link.
+	body = f.do(ids["teacher"], "GET", "/portal?view=books", "", 200)
+	if !strings.Contains(body, "ریاضی هفتم") {
+		t.Fatalf("teacher cannot read the catalog: %s", body)
+	}
+}
+
+// windowReason names the real obstacle instead of the old blanket refusal.
+func TestWindowReason(t *testing.T) {
+	slot := row{"day_of_week": "شنبه", "period_num": "زنگ اول"}
+	// No bell hours at all.
+	msg := windowReason(&school{}, slot, time.Date(2026, 1, 5, 9, 0, 0, 0, tehran))
+	if !strings.Contains(msg, "ثبت نشده") || !strings.Contains(msg, "شروع دستی") {
+		t.Fatalf("missing-hours message: %q", msg)
+	}
+	s := &school{Bells: json.RawMessage(`{"1":{"start":"08:00","end":"08:45"}}`)}
+	// Find a Saturday and a non-Saturday in tehran wall clock.
+	sat := time.Date(2026, 1, 3, 0, 0, 0, 0, tehran)
+	for sat.Weekday() != time.Saturday {
+		sat = sat.AddDate(0, 0, 1)
+	}
+	other := sat
+	for other.Weekday() == time.Saturday {
+		other = other.AddDate(0, 0, 1)
+	}
+	// Wrong weekday: the message names both days.
+	msg = windowReason(s, slot, other.Add(12*time.Hour))
+	if !strings.Contains(msg, "شنبه") || !strings.Contains(msg, persianDay(other)) {
+		t.Fatalf("wrong-day message: %q", msg)
+	}
+	// Right day, outside the window: the message carries the window and now.
+	noon := sat.Add(12 * time.Hour)
+	msg = windowReason(s, slot, noon)
+	if !strings.Contains(msg, "08:00 – 08:45") || !strings.Contains(msg, noon.Format("15:04")) {
+		t.Fatalf("outside-window message: %q", msg)
+	}
+	// Inside the window the caller must not block at all.
+	if got := windowReason(s, slot, sat.Add(8*time.Hour+15*time.Minute)); got != "" {
+		t.Fatalf("in-window message should be empty: %q", got)
+	}
+}
+
+// Enabling strict mode surfaces the informative reason, not the old
+// "شروع فقط در روز و ساعت زنگ مدرسه" dead end.
+func TestStrictStartShowsReason(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+	f.do(ids["super"], "POST", "/admin/options", "strict=yes&minimum=5&seats=40&recordDelay=180", 303)
+	body := f.do(ids["teacher"], "POST", "/lesson?slot=28", "", 409)
+	for _, want := range []string{"ثبت نشده", "شروع دستی"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("strict refusal missing %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "شروع فقط در روز و ساعت زنگ مدرسه") {
+		t.Fatalf("old dead-end message is back: %s", body)
+	}
+}
+
+// An overdue lesson that was never closed stays visible to the pulse and
+// can be stopped from the monitor — the "توقف کلاس" path.
+func TestCloseStuckLesson(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+	epoch := "deadbeefdeadbeefdeadbeef"
+	if _, e := f.db.Exec(`INSERT INTO lessons(epoch,slot,title,teacher,started,deadline,closed) VALUES(?,'28:stuck','کلاس گیرکرده','7',unixepoch()-7200,unixepoch()-600,0)`, epoch); e != nil {
+		t.Fatal(e)
+	}
+	pulse := f.do(ids["super"], "GET", "/admin/pulse", "", 200)
+	var d map[string]any
+	if e := json.Unmarshal([]byte(pulse), &d); e != nil {
+		t.Fatal(e)
+	}
+	stuck, _ := d["stuck"].(map[string]any)
+	if stuck[epoch] != "کلاس گیرکرده" {
+		t.Fatalf("stuck lesson missing from pulse: %s", pulse)
+	}
+	monitor := f.do(ids["super"], "GET", "/portal?view=monitor", "", 200)
+	if !strings.Contains(monitor, "توقف کلاس") {
+		t.Fatalf("monitor has no stop button: %s", monitor)
+	}
+	f.do(ids["super"], "POST", "/admin/close", "epoch="+epoch+"&confirm=yes", 303)
+	var closed int
+	if e := f.db.QueryRow(`SELECT closed FROM lessons WHERE epoch=?`, epoch).Scan(&closed); e != nil || closed != 1 {
+		t.Fatalf("stop did not close the lesson: %d %v", closed, e)
+	}
+	// Stopping twice is a clean refusal, not a crash.
+	f.do(ids["super"], "POST", "/admin/close", "epoch="+epoch+"&confirm=yes", 409)
+}
+
+// Only a confirmed successful delivery deletes the film and the session's
+// files; the report row and the delivery receipt survive.
+func TestDeliveredPurge(t *testing.T) {
+	f := newFixture(t, true)
+	t.Chdir(t.TempDir())
+	epoch := "cafebabecafebabecafebabe"
+	for _, path := range []string{filepath.Join("movies", epoch, "film.mp4"), filepath.Join("lessons", epoch, "page.png")} {
+		if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.WriteFile(path, []byte("x"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	stmts := []string{
+		`INSERT INTO films(epoch,state,delivery) VALUES('` + epoch + `','ready','ارسال تأیید شد · گروه')`,
+		`INSERT INTO lessons(epoch,slot,title,teacher,started,deadline,closed) VALUES('` + epoch + `','28:m','x','7',1,2,0)`,
+		`INSERT INTO docs(doc,epoch,name,mime,pages,bytes) VALUES('d1','` + epoch + `','page.png','image/png',1,1)`,
+		`INSERT INTO selected(epoch,book) VALUES('` + epoch + `','b1')`,
+		`INSERT INTO guest_links(epoch,code,expires) VALUES('` + epoch + `','c1',1)`,
+		`INSERT INTO guest_sessions(token,epoch,identity,expires) VALUES(x'01','` + epoch + `','u',1)`,
+	}
+	for _, q := range stmts {
+		if _, e := f.db.Exec(q); e != nil {
+			t.Fatal(e)
+		}
+	}
+	f.p.lessonDir = "lessons"
+	f.p.purgeDelivered(epoch)
+	for _, path := range []string{filepath.Join("movies", epoch), filepath.Join("lessons", epoch)} {
+		if _, e := os.Stat(path); !os.IsNotExist(e) {
+			t.Fatalf("%s survived the confirmed delivery", path)
+		}
+	}
+	for _, table := range []string{"docs", "selected", "guest_links", "guest_sessions"} {
+		var n int
+		if e := f.db.QueryRow(`SELECT count(*) FROM `+table+` WHERE epoch=?`, epoch).Scan(&n); e != nil || n != 0 {
+			t.Fatalf("%s rows survived: %d %v", table, n, e)
+		}
+	}
+	var n int
+	if e := f.db.QueryRow(`SELECT count(*) FROM films WHERE epoch=? AND delivery LIKE 'ارسال تأیید شد%'`, epoch).Scan(&n); e != nil || n != 1 {
+		t.Fatalf("delivery receipt lost: %d %v", n, e)
+	}
+	if e := f.db.QueryRow(`SELECT count(*) FROM lessons WHERE epoch=?`, epoch).Scan(&n); e != nil || n != 1 {
+		t.Fatalf("report row lost: %d %v", n, e)
+	}
+}
+
+// The duplicate «سوابق Class42» route is gone; the attendance report is the
+// single archive and old links land on the reports page instead of a dead end.
+func TestHistoryRouteRemoved(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+	f.do(ids["super"], "GET", "/admin/history", "", 404)
+	body := f.do(ids["super"], "GET", "/portal?view=reports", "", 200)
+	if !strings.Contains(body, "گزارش حضور") {
+		t.Fatalf("reports page missing: %s", body)
+	}
+	// The rail must not advertise the removed page.
+	portal := f.do(ids["super"], "GET", "/portal", "", 200)
+	if strings.Contains(portal, "/admin/history") || strings.Contains(portal, "سوابق") {
+		t.Fatalf("rail still links the removed archive: %s", portal)
+	}
+}

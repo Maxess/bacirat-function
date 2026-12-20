@@ -144,9 +144,12 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 func norm(s string) string {
 	return strings.NewReplacer(" ", "", "‌", "", "ي", "ی", "ك", "ک").Replace(digits(s))
 }
+var persianDays = [...]string{"یکشنبه", "دوشنبه", "سهشنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"}
+
+func persianDay(t time.Time) string { return persianDays[t.Weekday()] }
+
 func sameDay(s string, t time.Time) bool {
-	days := [...]string{"یکشنبه", "دوشنبه", "سهشنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"}
-	return schoolClassKey(s) == schoolClassKey(days[t.Weekday()])
+	return schoolClassKey(s) == schoolClassKey(persianDay(t))
 }
 
 // bellForPeriod accepts the object emitted by PHP for numbered bell hours and

@@ -84,6 +84,7 @@ type actor struct {
 	Guest         bool
 	CameraAllowed bool
 	ID, Title     string
+	School        string
 	Slot          string
 	Staff         bool
 }
@@ -242,7 +243,6 @@ func (p *portal) routes() http.Handler {
 	m.HandleFunc("POST /admin/send", p.room)
 	m.HandleFunc("GET /admin/pulse", p.room)
 	m.HandleFunc("POST /admin/close", p.room)
-	m.HandleFunc("GET /admin/history", p.room)
 	m.HandleFunc("GET /admin/films", p.room)
 	m.HandleFunc("POST /admin/films", p.room)
 	m.HandleFunc("POST /admin/options", p.room)
@@ -338,7 +338,7 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 	var uid int
 	var name string
 	var access int
-	a := actor{Title: p.title}
+	a := actor{Title: p.title, School: p.brand()}
 	if e == nil {
 		h := sha256.Sum256([]byte(c.Value))
 		e = p.db.QueryRow(`SELECT id,login,staff FROM users JOIN sessions ON uid=id WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&uid, &name, &access)
@@ -388,10 +388,6 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.URL.Path == "/admin/users" || r.URL.Path == "/admin/users/toggle" {
 			p.users(w, r)
-			return
-		}
-		if r.URL.Path == "/admin/history" {
-			p.history(w, r)
 			return
 		}
 		if r.URL.Path == "/admin/films" {

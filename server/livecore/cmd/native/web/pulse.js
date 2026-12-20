@@ -178,13 +178,21 @@
             if(res.redirected||res.status===401||res.status===403){location.replace('/');return;}if(!res.ok)throw Error();
             const d=await res.json();
             if(!d.connected)throw Error('partial');
-            document.querySelector('#queues').textContent=`${fmt(Object.keys(d.active).length)} زنگ باز · ${fmt(d.movies)} فیلم در صف یا ضبط · ${fmt(d.failed)} ساخت ناموفق · ${fmt(d.review)} ارسال نیازمند بررسی · ${fmt(d.notices)} گزارش ارسال‌نشده`;
+            const stuck=d.stuck||{};
+            document.querySelector('#queues').textContent=`${fmt(Object.keys(d.active).length)} زنگ باز · ${fmt(Object.keys(stuck).length)} کلاس مهلت‌گذشته نیاز به توقف · ${fmt(d.movies)} فیلم در صف یا ضبط · ${fmt(d.failed)} ساخت ناموفق · ${fmt(d.review)} ارسال نیازمند بررسی · ${fmt(d.notices)} گزارش ارسال‌نشده`;
             const sessions=document.querySelector('#sessions');
-            if(sessions.dataset.ids!==JSON.stringify(d.active)){
-                sessions.dataset.ids=JSON.stringify(d.active); sessions.replaceChildren();
+            const frame=JSON.stringify([d.active,stuck]);
+            if(sessions.dataset.ids!==frame){
+                sessions.dataset.ids=frame; sessions.replaceChildren();
                 for(const [epoch,name] of Object.entries(d.active)){
                     const form=document.getElementById('close-form').content.cloneNode(true);
                     form.querySelector('bdi').textContent=name;
+                    form.querySelector('[name=epoch]').value=epoch;
+                    sessions.append(form);
+                }
+                for(const [epoch,name] of Object.entries(stuck)){
+                    const form=document.getElementById('close-form').content.cloneNode(true);
+                    form.querySelector('bdi').textContent=name+' · مهلت گذشته';
                     form.querySelector('[name=epoch]').value=epoch;
                     sessions.append(form);
                 }

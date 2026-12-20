@@ -20,7 +20,7 @@
 
 <h2>عملیات و صف‌ها</h2>
 <section><p id="queues" role="status">در حال بررسی…</p><div id="sessions"></div>
-<template id="close-form"><form method="post" action="/admin/close" class="line"><bdi></bdi><input type="hidden" name="epoch"><label><input type="checkbox" required name="confirm" value="yes"> پایان این زنگ را تأیید می‌کنم</label><button class="danger">پایان کلاس و ثبت گزارش</button></form></template>
+<template id="close-form"><form method="post" action="/admin/close" class="line"><bdi></bdi><input type="hidden" name="epoch"><label><input type="checkbox" required name="confirm" value="yes"> پایان این زنگ و ثبت گزارش را تأیید می‌کنم</label><button class="danger">توقف کلاس</button></form></template>
 <div class="actions"><a href="/admin/films">صف ساخت، تلاش مجدد و رسید فیلم‌ها ←</a><a href="/portal?view=reports">بررسی و ارسال گزارش‌ها ←</a></div></section>
 <h2>گروه‌های دریافتی از مدرسه</h2><div class="grid">{{range $provider,$count:=.Bots}}<section><strong>{{$provider}}</strong><p>{{$count}} گروه در دسترس</p></section>{{end}}</div>
 <script defer src="/web/pulse.js"></script>

@@ -78,7 +78,7 @@ func (p *portal) guest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
-		pages.ExecuteTemplate(w, "student.html", actor{Guest: true, ID: q.User, Title: title})
+		pages.ExecuteTemplate(w, "student.html", actor{Guest: true, ID: q.User, Title: title, School: p.brand()})
 		return
 	}
 	var b lessonInput

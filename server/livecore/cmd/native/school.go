@@ -281,7 +281,7 @@ func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
 		}
 		stamp = time.Unix(at, 0).In(time.FixedZone("Tehran", 12600)).Format("2006/01/02 15:04")
 	}
-	pages.ExecuteTemplate(w, "settings.html", response{"Enabled": enabled, "EnabledAdmin": true, "BridgeURL": effective.URL, "Options": p.options(), "Stamp": stamp, "Stats": s})
+	pages.ExecuteTemplate(w, "settings.html", response{"Enabled": enabled, "EnabledAdmin": true, "BridgeURL": effective.URL, "Options": p.options(), "Stamp": stamp, "Stats": s, "School": p.brand(), "Brand": p.brand()})
 }
 
 var errActive = errors.New("active lessons")

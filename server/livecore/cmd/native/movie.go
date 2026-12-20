@@ -230,9 +230,9 @@ func (p *portal) films(w http.ResponseWriter, r *http.Request) {
 		if rows.Scan(&epoch, &title, &at, &state, &delivery) != nil {
 			continue
 		}
-		items = append(items, response{"ID": epoch, "Title": title, "Date": time.Unix(at, 0).In(tehran).Format("2006/01/02 15:04"), "State": state, "Delivery": delivery, "Review": strings.HasPrefix(delivery, "نیازمند بررسی")})
+		items = append(items, response{"ID": epoch, "Title": title, "Date": time.Unix(at, 0).In(tehran).Format("2006/01/02 15:04"), "State": state, "Delivery": delivery, "Review": strings.HasPrefix(delivery, "نیازمند بررسی"), "Delivered": strings.HasPrefix(delivery, "ارسال تأیید شد")})
 	}
-	pages.ExecuteTemplate(w, "films.html", response{"EnabledAdmin": true, "Items": items, "Groups": groups})
+	pages.ExecuteTemplate(w, "films.html", response{"EnabledAdmin": true, "Items": items, "Groups": groups, "School": p.brand(), "Brand": p.brand()})
 }
 
 // Changes are conditional on the current job state. Unlocking a missing receipt

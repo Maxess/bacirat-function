@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,41 @@ type school struct {
 	Books                                                   map[string]json.RawMessage
 	Year, Version                                           string `json:"-"`
 	accounts                                                map[string]row
+}
+
+// brand is the school-facing site name: the synced school_name whenever the
+// snapshot carries one, otherwise the generic product name. The -title flag
+// stays the room name — it never becomes the brand shown to people.
+func (p *portal) brand() string {
+	if s := p.loadSchool(); s != nil {
+		for _, v := range s.Settings {
+			if v.S("key_name") == "school_name" {
+				if n := v.S("key_value"); n != "" {
+					return n
+				}
+			}
+		}
+	}
+	return "دفتر کلاس"
+}
+
+// windowReason replaces the old blanket "زمان این زنگ نیست" with the actual
+// obstacle: missing bell hours, the wrong weekday, or the current clock —
+// plus the two settings that would allow a manual start.
+func windowReason(s *school, slot row, now time.Time) string {
+	label, _, ok := s.window(slot, now)
+	remedy := "برای شروع در زمان دیگر، «شروع دستی زنگ‌های برنامهٔ امروز» یا «شروع دستی هر زنگ مجاز از برنامهٔ هفتگی» را در تنظیمات مدیر فعال کنید."
+	if label == "" {
+		return "ساعت شروع و پایان این زنگ در برنامهٔ هفتگی مدرسه ثبت نشده است؛ در تنظیمات مدرسه ساعت زنگ را کامل کنید. " + remedy
+	}
+	if ok {
+		return ""
+	}
+	day := slot.S("day_of_week")
+	if !sameDay(day, now) {
+		return "این زنگ مربوط به " + day + " است؛ امروز " + persianDay(now) + " است و این درس در روز خودش برگزار می‌شود (بازهٔ " + day + ": " + label + "). " + remedy
+	}
+	return "امروز " + day + " است و بازهٔ این زنگ ساعت " + label + " است؛ اکنون " + now.Format("15:04") + " است و کلاس فقط داخل همین بازه قابل شروع است. " + remedy
 }
 
 // loadSchool caches the parsed snapshot by its durable revision. Sync updates
@@ -510,7 +546,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opt := p.options()
-	a := actor{ID: u.Role + "-" + u.ID, Staff: u.Role == "teacher" || u.Role == "admin", CameraAllowed: opt.CameraShare, Title: slot.S("class_name") + " · " + slot.S("subject_name"), Slot: id}
+	a := actor{ID: u.Role + "-" + u.ID, Staff: u.Role == "teacher" || u.Role == "admin", CameraAllowed: opt.CameraShare, Title: slot.S("class_name") + " · " + slot.S("subject_name"), School: p.brand(), Slot: id}
 	friday := time.Now().In(tehran).Weekday() == time.Friday && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
 	if r.Method == "POST" && r.URL.Query().Get("slot") != "" {
 		if friday && ((u.Role == "student" && !opt.FridayStudents) || (u.Role != "student" && !opt.FridayClasses)) {
@@ -524,7 +560,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 				daily := opt.ManualBells && u.Role != "student" && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
 				weekly := opt.WeeklyBells && u.Role != "student"
 				if !daily && !weekly {
-					http.Error(w, "زمان این زنگ نیست یا ساعت آن تنظیم نشده است.", 409)
+					http.Error(w, windowReason(u.School, slot, time.Now().In(tehran)), 409)
 					return
 				}
 			}
@@ -608,7 +644,7 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			_, end, valid := u.School.window(slot, now)
 			if !valid && !(opt.ManualBells && sameDay(slot.S("day_of_week"), now)) && !(opt.WeeklyBells && u.Role != "student") {
 				w.WriteHeader(409)
-				out.Encode(response{"message": "زمان این زنگ نیست یا ساعت زنگ تنظیم نشده است."})
+				out.Encode(response{"message": windowReason(u.School, slot, now)})
 				return
 			}
 			if valid {
@@ -731,7 +767,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	// CanJoin drives the «ورود/مشاهدهٔ کلاس» links on every schedule card.
 	// Local staff-2 (u == nil, admin == true) must get them too — otherwise
 	// the admin who set the school up sees the timetable as dead text.
-	data := response{"Manager": u != nil && u.Role == "admin", "CanJoin": u != nil || admin, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher"}
+	data := response{"Manager": u != nil && u.Role == "admin", "CanJoin": u != nil || admin, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher", "Brand": p.brand(), "School": p.brand()}
 	var items []response
 	active := map[string]string{}
 	titles := map[string]string{}
@@ -754,11 +790,6 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	data["Head"] = map[string]string{"students": "دانش‌آموزان", "teachers": "دبیران", "classes": "کلاس‌ها", "subjects": "درس‌ها", "books": "فهرست‌های کتاب"}[view]
 	if s != nil {
 		data["Year"] = s.Year
-		for _, v := range s.Settings {
-			if v.S("key_name") == "school_name" {
-				data["School"] = v.S("key_value")
-			}
-		}
 		for _, v := range s.Slots {
 			if v.S("academic_year") != s.Year || !admin && !u.allows(v) {
 				continue
@@ -770,6 +801,12 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 			if active[s.Version+":"+v.S("id")] != "" {
 				group = 0
+			}
+			// The teacher's weekly page exists to start today's class:
+			// other days of the week stay out of the way (admins keep the
+			// full-week overview).
+			if u != nil && u.Role == "teacher" && group == 2 && v.S("day_of_week") != "" {
+				continue
 			}
 			items = append(items, response{"Group": group, "Label": label, "Available": available, "ID": v.S("id"), "Day": v.S("day_of_week"), "Period": v.S("period_num"), "Class": v.S("class_name"), "Subject": v.S("subject_name")})
 		}
@@ -842,21 +879,52 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 				for _, v := range s.Subjects {
 					people = append(people, v.S("name")+" · "+v.S("grade_level"))
 				}
-			case "books":
-				for _, v := range p.books {
-					if v.Year == s.Year {
-						people = append(people, v.Label+" · "+v.Name+" · "+v.Code)
-					}
-				}
 			}
 			data["People"] = people
 		}
 	}
-	if admin && s != nil && (view == "students" || view == "teachers") {
-		selected := s.Students
-		if view == "teachers" {
-			selected = s.Teachers
+	// فهرست کتاب: one accordion category per publisher label, current year
+	// only — the catalog page of the new portal, open to admins and teachers.
+	if s != nil && view == "books" && (admin || (u != nil && u.Role == "teacher")) {
+		var order []string
+		byLabel := map[string][]response{}
+		total := 0
+		for _, v := range p.books {
+			if v.Year != s.Year {
+				continue
+			}
+			label := v.Label
+			if label == "" {
+				label = "سایر"
+			}
+			if _, ok := byLabel[label]; !ok {
+				order = append(order, label)
+			}
+			byLabel[label] = append(byLabel[label], response{"Name": v.Name, "Code": v.Code})
+			total++
 		}
+		sort.Strings(order)
+		var groups []response
+		for _, label := range order {
+			groups = append(groups, response{"Name": label, "List": byLabel[label]})
+		}
+		data["BookGroups"] = groups
+		data["BookCount"] = total
+	}
+	if admin && s != nil && (view == "students" || view == "teachers") {
+		selected := append([]row(nil), s.Students...)
+		if view == "teachers" {
+			selected = append([]row(nil), s.Teachers...)
+		}
+		// Categories first: students group under their class so a large
+		// school reads as sections, not one endless list.
+		sort.SliceStable(selected, func(i, j int) bool {
+			ci, cj := selected[i].S("class_name"), selected[j].S("class_name")
+			if ci != cj {
+				return ci < cj
+			}
+			return selected[i].Name() < selected[j].Name()
+		})
 		offset, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		if offset < 0 {
 			offset = 0
@@ -872,6 +940,25 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			p.db.QueryRow(`SELECT 1 FROM blocked WHERE identity=?`, identity).Scan(&blocked)
 			list = append(list, response{"Identity": identity, "Name": v.Name(), "Class": v.S("class_name"), "Blocked": blocked == 1})
 		}
+		var groups []response
+		cur := "\x00"
+		var bucket []response
+		flush := func() {
+			if len(bucket) > 0 {
+				groups = append(groups, response{"Name": map[bool]string{true: "", false: cur}[cur == "\x00"], "List": bucket})
+				bucket = nil
+			}
+		}
+		for _, item := range list {
+			cls := item["Class"].(string)
+			if cls != cur {
+				flush()
+				cur = cls
+			}
+			bucket = append(bucket, item)
+		}
+		flush()
+		data["AccountGroups"] = groups
 		data["Accounts"] = list
 		data["Page"] = offset
 		data["More"] = end < len(selected)

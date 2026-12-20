@@ -6,7 +6,7 @@
   data-pdf-data="/pdf?name=">
     <header class="room-top">
         <h1 class="room-name" title="{{.Title}}">
-            <bdi class="school-name">{{.Title}}</bdi>            <bdi class="class-name" dir="auto">{{.Title}}</bdi>
+            <bdi class="school-name">{{or .School .Title}}</bdi>            <bdi class="class-name" dir="auto">{{.Title}}</bdi>
         </h1>
         <div class="room-controls" role="group" aria-label="کنترل‌های اتاق">
             <button type="button" id="microphone" class="icon-button mic-toggle" aria-pressed="false" aria-label="روشن‌کردن میکروفون" title="روشن‌کردن میکروفون" disabled>

@@ -194,3 +194,18 @@ main table tbody tr:hover { background:var(--well); }
 .panel header .my-classes { margin-inline-start:auto; padding:9px 16px; background:var(--accent-well); border-radius:11px; text-decoration:none; }
 .panel header .my-classes:hover { text-decoration:underline; }
 @media(max-width:600px){.panel header:has(.my-classes) strong { flex-basis:100%; }.panel header .my-classes { margin-inline-start:0; margin-inline-end:auto; }}
+
+
+/* Attendance reports & catalogs: accordion sessions, class categories. */
+details.session>summary, details.book-group>summary { align-items:center; flex-wrap:wrap; gap:8px 12px; }
+details.session .session-body, details.book-group .session-body { display:grid; gap:8px; }
+details.session>summary .s-title { font-weight:700; }
+details.session>summary .s-date { opacity:.75; font-size:.9rem; }
+.chip { background:var(--accent-well,#e7f2ef); border-radius:999px; padding:2px 10px; font-size:.8rem; white-space:nowrap; }
+.chip.ok { background:#e3f4e8; color:#1c7a44; }
+.group-head { position:sticky; top:0; z-index:1; background:var(--bg,#fff); padding:12px 4px 6px; margin:20px 0 4px; border-bottom:2px solid var(--edge,#e2e8e6); display:flex; justify-content:space-between; gap:10px; }
+.group-head small { opacity:.7; font-weight:400; }
+.count-line { opacity:.75; margin-bottom:10px; }
+.page-tools { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
+.book-row { display:flex; justify-content:space-between; gap:10px; padding:8px 4px; border-bottom:1px dashed var(--edge,#e6ecea); }
+.book-row:last-child { border-bottom:none; }

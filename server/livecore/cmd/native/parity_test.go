@@ -59,10 +59,6 @@ func TestRouteAuthorizationMatrix(t *testing.T) {
 			"anon": 401, "student": 403, "studentOther": 403, "blocked": 403, "teacher": 403,
 			"super": 400, "manager": 403, "local0": 403, "local1": 403, "local2": 400,
 		}},
-		{"GET", "/admin/history", "", map[string]int{
-			"anon": 200, "student": 403, "studentOther": 403, "blocked": 403, "teacher": 403,
-			"super": 200, "manager": 403, "local0": 403, "local1": 403, "local2": 200,
-		}},
 		// Blocking is idempotent: student-8 starts blocked in the fixture.
 		{"POST", "/admin/users/toggle", "identity=student-8&action=block", map[string]int{
 			"anon": 401, "student": 403, "studentOther": 403, "blocked": 403, "teacher": 403,

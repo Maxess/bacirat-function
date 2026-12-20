@@ -24,6 +24,21 @@ func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
+	// Overdue rows that were never closed are invisible to the live pulse —
+	// exactly the classes an admin must be able to stop.
+	stuckRows, e := p.db.Query(`SELECT epoch,title FROM lessons WHERE closed=0 AND deadline<=unixepoch()`)
+	if e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	stuck := map[string]string{}
+	for stuckRows.Next() {
+		var id, name string
+		if stuckRows.Scan(&id, &name) == nil {
+			stuck[id] = name
+		}
+	}
+	stuckRows.Close()
 	d := p.g.NativePulse(ctx, names)
 	var movies, notices, failed, review int
 	if p.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE recording=1 AND state IS NULL),count(*) FILTER(WHERE state IN ('failed','working')),count(*) FILTER(WHERE delivery LIKE 'نیازمند بررسی%') FROM lessons LEFT JOIN films USING(epoch)`).Scan(&movies, &failed, &review) != nil || p.db.QueryRowContext(ctx, `SELECT count(*) FROM roll JOIN lessons USING(epoch) WHERE sent=0 AND (closed=1 OR deadline<=unixepoch())`).Scan(&notices) != nil {
@@ -36,6 +51,7 @@ func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
 	d["review"] = review
 	d["seatLimit"] = p.seats()
 	d["active"] = names
+	d["stuck"] = stuck
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(d)
 }
@@ -55,11 +71,13 @@ func (p *portal) closeLesson(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var n int
-	if p.db.QueryRow(`SELECT 1 FROM lessons WHERE epoch=? AND closed=0 AND deadline>unixepoch()`, id).Scan(&n) != nil {
-		http.Error(w, "این جلسه دیگر فعال نیست.", 409)
+	if p.db.QueryRow(`SELECT 1 FROM lessons WHERE epoch=? AND closed=0`, id).Scan(&n) != nil {
+		http.Error(w, "این جلسه قبلاً بسته شده است.", 409)
 		return
 	}
-	if p.g.EndNative(livecore.Key{Lesson: "pion:bell-1-" + id, Epoch: id}) != nil {
+	// توقف کلاس: end the room even past its deadline — a stuck bell must
+	// still be closable; a room that already ended is success, not an error.
+	if err := p.g.EndNative(livecore.Key{Lesson: "pion:bell-1-" + id, Epoch: id}); err != nil && err != livecore.ErrClosed {
 		w.WriteHeader(503)
 		return
 	}

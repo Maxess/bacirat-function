@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -182,6 +183,22 @@ func (p *portal) deliver(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if d.send(f, fmt.Sprintf("فیلم کلاس %s", title)) {
 		p.db.Exec(`UPDATE films SET delivery=? WHERE epoch=?`, "ارسال تأیید شد · "+d.Label, id)
+		// Only a confirmed successful send may delete anything: the film and
+		// the session's live-room leftovers leave the disk; the report row
+		// and the delivery receipt stay.
+		p.purgeDelivered(id)
 	}
 	http.Redirect(w, r, "/admin/films", 303)
+}
+
+// purgeDelivered mirrors keepSweep's file set plus the film itself. Called
+// only from the confirmed-delivery path — a failed or ambiguous send never
+// removes evidence.
+func (p *portal) purgeDelivered(id string) {
+	os.RemoveAll(filepath.Join("movies", id))
+	os.RemoveAll(filepath.Join(p.lessonDir, id))
+	p.db.Exec(`DELETE FROM docs WHERE epoch=?`, id)
+	p.db.Exec(`DELETE FROM selected WHERE epoch=?`, id)
+	p.db.Exec(`DELETE FROM guest_links WHERE epoch=?`, id)
+	p.db.Exec(`DELETE FROM guest_sessions WHERE epoch=?`, id)
 }

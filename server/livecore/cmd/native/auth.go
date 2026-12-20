@@ -80,7 +80,7 @@ func (p *portal) loginPage(w http.ResponseWriter, r *http.Request, code int, mes
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(code)
-	pages.ExecuteTemplate(w, "login.html", response{"Role": role, "User": r.PostForm.Get("user"), "Error": message, "School": p.loadSchool() != nil})
+	pages.ExecuteTemplate(w, "login.html", response{"Role": role, "User": r.PostForm.Get("user"), "Error": message, "School": p.loadSchool() != nil, "Brand": p.brand()})
 }
 
 // School logins may have been stored by PHP htmlspecialchars(ENT_QUOTES).
