@@ -22,13 +22,13 @@
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
 | ۱. پورتال و authentication | 16 | 2 | 0 | 2 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 16 | 6 | 0 | 1 | 23 |
+| ۲. کلاس زنده (api.php و دوستان) | 17 | 4 | 0 | 2 | 23 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 2 | 0 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 0 | 3 | 6 |
 | ۵. کتاب‌ها و منابع | 5 | 2 | 1 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 3 | 1 | 0 | 1 | 5 |
-| **جمع** | **53** | **15** | **1** | **7** | **76** |
+| **جمع** | **54** | **13** | **1** | **8** | **76** |
 
 ---
 
@@ -76,8 +76,8 @@
 | `board-page` تغییر صفحه/فایل | ارائه‌دهنده | WS `Op:page` | ✅ | `TestBoardWire` |
 | `board-clear` پاک‌کردن صفحه | ارائه‌دهنده | WS `Op:clear` | ✅ | `TestBoardWire` |
 | `chat` پیام متنی | حاضران | WS `Op:post` | ✅ | `TestBoardWire` |
-| `screen-access` دسترسی اشتراک صفحه | دبیر/مدیر | WS `Op:grant` و `Op:group-grant` (Rights) | 🟡 | `TestPilotLimitsAndMediaRevocation` (نیاز به برابری کامل bitmask در Phase 3) |
-| `set-access` اجازهٔ میکروفون/دوربین | دبیر/مدیر | WS `Op:grant` | 🟡 | همان بالا |
+| `screen-access` دسترسی اشتراک صفحه | دبیر/مدیر | جابه‌جایی معماری: «چه کسی مجاز به اشتراک است» با بیت `Screen` در `Op:grant` (به‌ازای هر نفر) و بازپس‌گیری فوری، کنترل می‌شود — برخلاف lease تک‌ارائه‌دهندهٔ Class42، اتاق native چند لایهٔ اشتراک هم‌زمان دارد (`screenLayers`) و میزبانِ فعال بازبینی می‌شود | ⚙️ | `TestAccessGrantParity` (بیت Screen در ماسک)، `TestPilotLimitsAndMediaRevocation` |
+| `set-access` اجازهٔ میکروفون/دوربین/قلم | دبیر/مدیر | WS `Op:grant` (ماسک چهاربیتی به‌ازای هر نفر با تطابق SID) + `Op:group-grant` (mic/camera/write)؛ **مهمان هرگز قلم نمی‌گیرد**؛ فعال‌سازی قلم فقط با «ارائه‌دهندهٔ فعلی تخته» (باز کردنِ زنگ، وگرنه اولین دبیر وصل) و بازپس‌گیری با هر دبیر؛ گیت دوربین در لایهٔ admission (`CameraAllowed`) | ✅ | `TestAccessGrantParity` |
 | `set-quality` کیفیت هر منبع | دبیر/مدیر | WS `Op:quality` + پیش‌فرض‌های `POST /admin/options` | 🟡 | `TestDiagnosticQuality` (جدول وضوح هر منبع Phase 3) |
 | `set-wake` قفل بیداری دستگاه | دبیر | WS `Op:wake` با حالت‌های `live/idle/system` → وضعیت اتاق در `Snapshot.Wake` + پخش `{"Wake":...}` برای همه؛ کلاینت `attention` در `pion-room.js` (پورت `room-attention.js` با idle پنج‌دقیقه‌ای) | ✅ | `TestWakeMode` |
 | `start-recording` شروع ضبط | دبیر/مدیر | `POST /lesson` با `Record:true` → `NativeRecord` | ✅ | `TestFilmControl` |
