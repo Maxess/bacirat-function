@@ -22,13 +22,13 @@
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
 | ۱. پورتال و authentication | 16 | 2 | 0 | 2 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 19 | 1 | 0 | 3 | 23 |
+| ۲. کلاس زنده (api.php و دوستان) | 20 | 0 | 0 | 3 | 23 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 2 | 0 | 0 | 7 |
 | ۴. ضبط و تحویل | 1 | 2 | 0 | 3 | 6 |
 | ۵. کتاب‌ها و منابع | 5 | 2 | 1 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 4 | 0 | 0 | 1 | 5 |
-| **جمع** | **57** | **9** | **1** | **9** | **76** |
+| **جمع** | **58** | **8** | **1** | **9** | **76** |
 
 ---
 
@@ -65,11 +65,11 @@
 
 | اکشن مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
 |---|---|---|---|---|
-| `status` وضعیت یکپارچهٔ اتاق | همه | hello سمت WS + `pion-ticket` (`waiting:true` در صف؛ `keep:true` + snapshot فقط‌خواندنی تخته در پنجرهٔ ۲۰ دقیقهٔ پس از پایان، ریپلای journal تا `Ended`) + زنگ زنده در `GET /portal` + `keepSweep` (پاک‌سازی فایل‌ها/scratch بعد از پنجره)؛ پالس HTTP ندارد چون presence بومی WS است؛ فازهای `waiting-teacher` و eviction غایب | 🟡 | `TestRolesAndEpoch`, `TestWindowAndRoll`, `TestFinishedBoard`, `TestFinishedBoardKeep`, `TestKeepSweepPurges` |
+| `status` وضعیت یکپارچهٔ اتاق | همه | hello سمت WS + `pion-ticket` (`waiting:true` در صف؛ `keep:true` + snapshot فقط‌خواندنی تخته در پنجرهٔ ۲۰ دقیقهٔ پس از پایان، ریپلای journal تا `Ended`) + زنگ زنده در `GET /portal` + `keepSweep` (پاک‌سازی فایل‌ها/scratch بعد از پنجره)؛ پالس HTTP ندارد چون presence بومی WS است؛ فاز `waiting-teacher` (ثبت outage هنگام نبودِ هر staff + بازگشت خودکار به live با دبیر) + تخلیهٔ خودکار ۱۵ دقیقه‌ای `CL_TEACHER_ABANDON` (بستن زنگ از شمارندهٔ اتاق؛ پنجرهٔ keep ۲۰ دقیقه‌ای دست‌نخورده) | ✅ | `TestRolesAndEpoch`, `TestWindowAndRoll`, `TestFinishedBoard`, `TestFinishedBoardKeep`, `TestKeepSweepPurges`, `TestTeacherOutageEviction`, `TestTeacherOutageRestores` |
 | `open` باز کردن زنگ (محدودیت تکرار با `repeat_bells`) | دبیر/مدیر | `POST /lesson` با `pion-open` + محدودیت `RepeatBells` | ✅ | `TestSchoolRoles` |
 | `ticket` بلیط ورود به رسانه | همه | `POST /lesson` و `POST /` با `pion-ticket`؛ `POST /ticket` | ✅ | `TestRouteAuthorizationMatrix`, `TestRolesAndEpoch` |
 | `close` بستن زنگ | دبیر/مدیر | `pion-close` → `EndNative` + بستن زنگ | ✅ | `TestRolesAndEpoch` |
-| `leave` خروج اعلام‌شده | همه | `Op:leave` صریح (اعلام‌شده) + قطع WS ضمنی — هر دو فقط عضوِ خروجی را حذف می‌کنند؛ زنگ و تخته زنده می‌ماند، خروج ممنوعیت نیست (بازپیوستن آزاد) و حتی خروج همهٔ دبیران کلاس را تمام نمی‌کند — فقط `pion-close` پایان می‌دهد؛ دکمهٔ خروج UI پیش از قطع، `Op:leave` را می‌فرستد | ✅ | `TestLeaveContract` + `TestRolesAndEpoch` |
+| `leave` خروج اعلام‌شده | همه | `Op:leave` صریح (اعلام‌شده) + قطع WS ضمنی — هر دو فقط عضوِ خروجی را حذف می‌کنند؛ زنگ و تخته زنده می‌ماند، خروج ممنوعیت نیست (بازپیوستن آزاد) و خروج همهٔ دبیران کلاس را فوراً تمام نمی‌کند — دبیرِ غایب فاز `waiting-teacher` می‌گیرد و پس از ۱۵ دقیقه (یا با `pion-close`) کلاس پایان می‌یابد؛ دکمهٔ خروج UI پیش از قطع، `Op:leave` را می‌فرستد | ✅ | `TestLeaveContract` + `TestRolesAndEpoch` |
 | `board-sync` همگام‌سازی صفحه | ارائه‌دهنده | WS `Op:view` | ✅ | `TestBoardWire` |
 | `board-ink` نوشتن/واگرد | ارائه‌دهنده/دانش‌آموز با مجوز | WS `Op:draw` و `Op:undo` | ✅ | `TestBoardWire` |
 | `board-preview` پیش‌نمایش و لیزر | ارائه‌دهنده | WS `Op:preview` | ✅ | `TestBoardWire` |
