@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,11 +72,15 @@ func TestXClass(t *testing.T) {
 		}
 	}
 
-	// The schedule admits the general class for everyone and the grade class
-	// only for a pupil whose class name carries that grade ("A" carries none).
+	// The pupil keeps her own class on the board, while the staff-built
+	// virtual rooms stay off it until a lesson runs there (the grade room
+	// additionally requires a matching grade — "A" carries none).
 	stuPage := f.do(id["student"], http.MethodGet, "/portal", "", 200)
-	if !strings.Contains(stuPage, "کلاس کلی") {
-		t.Fatal("general class missing from the pupil schedule")
+	if !strings.Contains(stuPage, "ریاضی") {
+		t.Fatal("pupil lost her own class schedule")
+	}
+	if strings.Contains(stuPage, "کلاس کلی") {
+		t.Fatal("general class visible to a pupil before it runs")
 	}
 	if strings.Contains(stuPage, "کلاس پایه‌ای دهم") {
 		t.Fatal("grade class leaked to a pupil of another grade")
@@ -85,12 +90,60 @@ func TestXClass(t *testing.T) {
 		t.Fatal("staff schedule missing the virtual classes")
 	}
 
+	// A running lesson opens the room on the pupil's board; closing it
+	// takes the room away again. The slot key embeds the school version,
+	// so read it fresh at insert time — the grade promotion below rewrites
+	// the staged payload and with it the version.
+	openLesson := func(kind string, grade int, epoch string) {
+		t.Helper()
+		slot := f.p.loadSchool().Version + ":x-" + strconv.FormatInt(xclassID(kind, grade), 10)
+		if _, e := f.db.Exec(`INSERT INTO lessons(epoch,slot,title,teacher,started,deadline,closed) VALUES(?,?,'کلاس تجمیعی','7',unixepoch(),unixepoch()+600,0)`, epoch, slot); e != nil {
+			t.Fatal(e)
+		}
+	}
+	closeLesson := func(epoch string) {
+		t.Helper()
+		if _, e := f.db.Exec(`UPDATE lessons SET closed=1 WHERE epoch=?`, epoch); e != nil {
+			t.Fatal(e)
+		}
+	}
+	openLesson("general", 0, "e-general")
+	stuPage = f.do(id["student"], http.MethodGet, "/portal", "", 200)
+	if !strings.Contains(stuPage, "کلاس کلی") {
+		t.Fatal("running general class missing from the pupil schedule")
+	}
+	if strings.Contains(stuPage, "کلاس پایه‌ای دهم") {
+		t.Fatal("grade class leaked to a pupil of another grade while live")
+	}
+	closeLesson("e-general")
+	stuPage = f.do(id["student"], http.MethodGet, "/portal", "", 200)
+	if strings.Contains(stuPage, "کلاس کلی") {
+		t.Fatal("finished general class still on the pupil schedule")
+	}
+
 	// Lesson admission mirrors cl_access_class through /lesson.
 	f.do(id["teacher"], http.MethodGet, "/lesson?slot=x-2000000010", "", 200)
 	f.do(id["student"], http.MethodGet, "/lesson?slot=x-2000000010", "", 403)
 	f.do(id["student"], http.MethodGet, "/lesson?slot=x-2000000020", "", 200)
 	f.do(id["studentOther"], http.MethodGet, "/lesson?slot=x-2000000020", "", 200)
 	f.do(id["anon"], http.MethodGet, "/lesson?slot=x-2000000020", "", 401)
+
+	// A pupil of the right grade meets her grade room the same way: only
+	// while it runs. Promote pupil 321 to tenth grade in the staged school
+	// (payload edit + revision bump reloads the cache).
+	if _, e := f.db.Exec(`UPDATE school_stage SET payload=replace(payload,'"class_name": "A", "serial_proofs"','"class_name": "دهم-الف", "serial_proofs"'),revision=revision+1 WHERE singleton=1`); e != nil {
+		t.Fatal(e)
+	}
+	stuPage = f.do(id["student"], http.MethodGet, "/portal", "", 200)
+	if strings.Contains(stuPage, "کلاس پایه‌ای دهم") {
+		t.Fatal("grade class visible before it runs")
+	}
+	openLesson("grade", 10, "e-grade")
+	stuPage = f.do(id["student"], http.MethodGet, "/portal", "", 200)
+	if !strings.Contains(stuPage, "کلاس پایه‌ای دهم") {
+		t.Fatal("running grade class missing from the pupil schedule")
+	}
+	closeLesson("e-grade")
 
 	// Switching the gates off hides the classes everywhere (cl_virtual_classes).
 	setXClassFeatures(t, f, false, false)

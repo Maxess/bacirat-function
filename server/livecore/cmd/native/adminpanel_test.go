@@ -164,19 +164,20 @@ func TestAccountsGrouped(t *testing.T) {
 	}
 }
 
-// The book catalog is part of the new portal: categories per publisher
-// label with counts, open to admins and teachers.
+// The book catalog is part of the new portal: categories per grade —
+// the textbooks.php grade:slug era — with counts, open to admins and
+// teachers, and the name dropdown fed by the weekly program.
 func TestBooksCatalogGroups(t *testing.T) {
 	f := newFixture(t, true)
 	ids := f.identities()
 	year := f.p.loadSchool().Year
 	f.p.books = shelf{
-		"text-1": edition{File: "edition-" + strings.Repeat("a", 64) + ".pdf", Year: year, Name: "ریاضی هفتم", Code: "705", Label: "هفتم", Grade: 7},
-		"text-2": edition{File: "edition-" + strings.Repeat("b", 64) + ".pdf", Year: year, Name: "علوم تجربی هفتم", Code: "706", Label: "هفتم", Grade: 7},
-		"text-3": edition{File: "edition-" + strings.Repeat("c", 64) + ".pdf", Year: year, Name: "فارسی دوازدهم", Code: "743", Label: "دوازدهم", Grade: 12},
+		"text-1": edition{File: "edition-" + strings.Repeat("a", 64) + ".pdf", Year: year, Name: "ریاضی هفتم", Code: "705", Grade: 7},
+		"text-2": edition{File: "edition-" + strings.Repeat("b", 64) + ".pdf", Year: year, Name: "علوم تجربی هفتم", Code: "706", Grade: 7},
+		"text-3": edition{File: "edition-" + strings.Repeat("c", 64) + ".pdf", Year: year, Name: "فارسی دوازدهم", Code: "743", Grade: 12},
 	}
 	body := f.do(ids["super"], "GET", "/portal?view=books", "", 200)
-	for _, want := range []string{"عنوان کتاب در 2 دسته", "ریاضی هفتم", "فارسی دوازدهم", "دانش‌آموزان"} {
+	for _, want := range []string{"عنوان کتاب در 2 پایه", "پایهٔ هفتم", "پایهٔ دوازدهم", "ریاضی هفتم", "فارسی دوازدهم", "دانش‌آموزان", `list="book-subjects"`, `<option value="ریاضی">`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("books page missing %q in %s", want, body)
 		}
@@ -353,20 +354,22 @@ func TestBooksCatalogCRUD(t *testing.T) {
 	// The CRUD writes books/index.json and PDFs — keep the repo clean.
 	t.Chdir(t.TempDir())
 	ids := f.identities()
+	year := f.p.loadSchool().Year
 
 	pdf := "%PDF-1.4 crud-test"
 	file := fmt.Sprintf("edition-%x.pdf", sha256.Sum256([]byte(pdf)))
 	wantID := fmt.Sprintf("text-%x", sha256.Sum256([]byte(file)))
 
-	// Add a book with its PDF (multipart form).
+	// Add a book with its PDF (multipart form): پایه and شناسه are the
+	// identity fields — publisher and author are gone.
 	body, ct := multipartForm(t, map[string]string{
-		"action": "add-book", "name": "ریاضی آزمون", "label": "دستهٔ آزمون",
-		"author": "نگارنده", "code": "999", "grade": "7", "pages": "120",
+		"action": "add-book", "name": "ریاضی آزمون",
+		"code": "999", "grade": "7", "pages": "120",
 	}, file, pdf)
 	f.doCT(ids["super"], "POST", "/admin/books", body, ct, 303)
 
 	page := f.do(ids["super"], "GET", "/portal?view=books", "", 200)
-	for _, want := range []string{"دستهٔ آزمون", "ریاضی آزمون", "نگارنده", "120 صفحه", "دریافت PDF"} {
+	for _, want := range []string{"پایهٔ هفتم", "ریاضی آزمون", "پایه 7", "120 صفحه", "دریافت PDF"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("catalog missing %q after add: %s", want, page)
 		}
@@ -385,49 +388,94 @@ func TestBooksCatalogCRUD(t *testing.T) {
 	f.do(ids["student"], "GET", "/books/pdf?book="+wantID, "", 403)
 	f.do(nil, "GET", "/books/pdf?book="+wantID, "", 401)
 
-	// Editing moves the book into a new category.
+	// Editing moves the book to another grade — and its شناسه with it.
 	form := url.Values{"action": {"edit-book"}, "book": {wantID}, "name": {"ریاضی ویرایش‌شده"},
-		"label": {"دستهٔ نو"}, "author": {"نگارندهٔ نو"}, "code": {"888"}, "grade": {"8"}, "pages": {"130"}}
+		"code": {"888"}, "grade": {"8"}, "pages": {"130"}}
 	f.do(ids["super"], "POST", "/admin/books", form.Encode(), 303)
 	page = f.do(ids["super"], "GET", "/portal?view=books", "", 200)
-	if !strings.Contains(page, "ریاضی ویرایش‌شده") || !strings.Contains(page, "دستهٔ نو") {
+	if !strings.Contains(page, "ریاضی ویرایش‌شده") || !strings.Contains(page, "پایهٔ هشتم") {
 		t.Fatalf("edit not visible: %s", page)
 	}
-	if strings.Contains(page, "دستهٔ آزمون") {
-		t.Fatalf("old category should be gone after the move: %s", page)
+	if strings.Contains(page, "پایهٔ هفتم") {
+		t.Fatalf("old grade group should be gone after the move: %s", page)
 	}
 
-	// A second book joins; renaming the category moves both.
-	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"علوم آزمون"}, "label": {"دستهٔ نو"}}.Encode(), 303)
-	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"edit-group"}, "label": {"دستهٔ نو"}, "newlabel": {"دستهٔ بازنویسی"}}.Encode(), 303)
+	// A second book joins the same grade group.
+	otherID := fmt.Sprintf("text-%x", sha256.Sum256([]byte("علوم آزمون\x00707\x00"+year+"\x008")))
+	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"علوم آزمون"}, "code": {"707"}, "grade": {"8"}}.Encode(), 303)
 	page = f.do(ids["super"], "GET", "/portal?view=books", "", 200)
-	if !strings.Contains(page, "دستهٔ بازنویسی") || !strings.Contains(page, "علوم آزمون") || strings.Contains(page, "دستهٔ نو") {
-		t.Fatalf("group rename failed: %s", page)
+	if !strings.Contains(page, "علوم آزمون") || !strings.Contains(page, "پایهٔ هشتم") {
+		t.Fatalf("second book not grouped by grade: %s", page)
 	}
 
-	// Removing the book takes its file off the disk; removing the
-	// category clears whatever is left.
+	// A book without its identity fields is refused — پایه و شناسه
+	// are mandatory (cl_book_key's contract).
+	got := f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"بدون پایه"}}.Encode(), 400)
+	if !strings.Contains(got, "پایه") {
+		t.Fatalf("missing grade message: %s", got)
+	}
+	got = f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"بدون شناسه"}, "grade": {"7"}}.Encode(), 400)
+	if !strings.Contains(got, "شناسه") {
+		t.Fatalf("missing code message: %s", got)
+	}
+
+	// Removing the book takes its file off the disk; removing the last
+	// book of a grade clears the group.
 	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"remove-book"}, "book": {wantID}}.Encode(), 303)
 	if _, e := os.Stat(filepath.Join("books", file)); !os.IsNotExist(e) {
 		t.Fatalf("pdf still on disk after remove: %v", e)
 	}
-	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"remove-group"}, "label": {"دستهٔ بازنویسی"}}.Encode(), 303)
+	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"remove-book"}, "book": {otherID}}.Encode(), 303)
 	page = f.do(ids["super"], "GET", "/portal?view=books", "", 200)
-	if strings.Contains(page, "علوم آزمون") || strings.Contains(page, "دستهٔ بازنویسی") {
-		t.Fatalf("category not removed: %s", page)
+	if strings.Contains(page, "علوم آزمون") || strings.Contains(page, "پایهٔ هشتم") {
+		t.Fatalf("grade group not removed: %s", page)
 	}
 
 	// A school admin who is not super_admin still manages the catalog.
-	f.do(ids["manager"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"کتاب مدیر کلاس"}, "label": {"دستهٔ مدیر"}}.Encode(), 303)
+	managerID := fmt.Sprintf("text-%x", sha256.Sum256([]byte("کتاب مدیر کلاس\x00708\x00"+year+"\x009")))
+	f.do(ids["manager"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"کتاب مدیر کلاس"}, "code": {"708"}, "grade": {"9"}}.Encode(), 303)
 	page = f.do(ids["manager"], "GET", "/portal?view=books", "", 200)
 	if !strings.Contains(page, "کتاب مدیر کلاس") {
 		t.Fatalf("manager cannot see the catalog: %s", page)
 	}
-	f.do(ids["manager"], "POST", "/admin/books", url.Values{"action": {"remove-group"}, "label": {"دستهٔ مدیر"}}.Encode(), 303)
+	f.do(ids["manager"], "POST", "/admin/books", url.Values{"action": {"remove-book"}, "book": {managerID}}.Encode(), 303)
 
 	// Gates: only managers mutate the catalog.
-	f.do(ids["teacher"], "POST", "/admin/books", "action=remove-group&label=x", 403)
-	f.do(nil, "POST", "/admin/books", "action=remove-group&label=x", 401)
+	f.do(ids["teacher"], "POST", "/admin/books", "action=remove-book&book=x", 403)
+	f.do(nil, "POST", "/admin/books", "action=remove-book&book=x", 401)
+}
+
+// textbooksForSlot ports cl_book_for_slot: the room shelf carries only
+// the class's grade books, fails closed without a grade, and links the
+// lesson's subject when a title matches.
+func TestTextbooksForSlot(t *testing.T) {
+	year := "1405/1406"
+	books := shelf{
+		"text-7":   edition{Year: year, Name: "ریاضی", Code: "705", Grade: 7},
+		"text-8":   edition{Year: year, Name: "علوم", Code: "706", Grade: 8},
+		"text-10":  edition{Year: year, Name: "ریاضی", Code: "707", Grade: 10},
+		"text-old": edition{Year: "1404/1405", Name: "ریاضی", Code: "705", Grade: 7},
+		"text-0":   edition{Year: year, Name: "عمومی", Code: "100", Grade: 0},
+	}
+	// The seventh-grade class sees its own grade only, with the lesson
+	// subject linked when the title matches.
+	items, linked := textbooksForSlot(row{"class_name": "هفتم ۱", "subject_name": "ریاضی"}, books, year)
+	if len(items) != 1 || items[0]["id"] != "text-7" || linked != "text-7" {
+		t.Fatalf("grade-7 shelf = %v linked=%q, want only text-7 linked", items, linked)
+	}
+	// A subject without a matching book stays unlinked.
+	if _, linked := textbooksForSlot(row{"class_name": "هفتم ۱", "subject_name": "ادبیات"}, books, year); linked != "" {
+		t.Fatalf("linked = %q, want none", linked)
+	}
+	// A class whose name carries no grade fails closed (cl_book_grade).
+	if items, _ := textbooksForSlot(row{"class_name": "A", "subject_name": "ریاضی"}, books, year); len(items) != 0 {
+		t.Fatalf("gradeless class shelf = %v, want empty", items)
+	}
+	// The grade xclass names carry their grade too.
+	items, _ = textbooksForSlot(row{"class_name": "کلاس پایه‌ای دهم", "subject_name": "ریاضی"}, books, year)
+	if len(items) != 1 || items[0]["id"] != "text-10" {
+		t.Fatalf("tenth-grade xclass shelf = %v, want only text-10", items)
+	}
 }
 
 // The chap.sch.ir mechanism from the reference: a book is registered by
@@ -449,7 +497,7 @@ func TestOfficialBookImport(t *testing.T) {
 	// Register a book by شناسه code + official link, assigned to grade 7.
 	official := "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/555/C705.pdf"
 	detail := "http://chap.sch.ir/books/14199"
-	form := url.Values{"action": {"add-book"}, "name": {"ریاضی هفتم"}, "label": {"هفتم"},
+	form := url.Values{"action": {"add-book"}, "name": {"ریاضی هفتم"},
 		"code": {"705"}, "grade": {"7"}, "pdfurl": {official}, "detail": {detail}}
 	f.do(ids["super"], "POST", "/admin/books", form.Encode(), 303)
 

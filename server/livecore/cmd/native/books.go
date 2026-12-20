@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -24,10 +25,9 @@ var resource = regexp.MustCompile(`^(runtime/pdf(\.worker)?\.min\.mjs|(cmaps|sta
 var editionFile = regexp.MustCompile(`^edition-[0-9a-f]{64}\.pdf$`)
 
 type edition struct {
-	File, Year, Name, Code, Label string
-	Grade                         int
-	Author                        string
-	Pages                         int
+	File, Year, Name, Code string
+	Grade                  int
+	Pages                  int
 	// Official chap.sch.ir provenance: the direct publisher PDF link, the
 	// catalogue detail page and the optional approved-edition fingerprint.
 	PDF, Detail, SHA256 string
@@ -41,6 +41,36 @@ func bookKey(v edition) string {
 		return fmt.Sprintf("text-%x", sha256.Sum256([]byte(v.File)))
 	}
 	return fmt.Sprintf("text-%x", sha256.Sum256([]byte(v.Name+"\x00"+v.Code+"\x00"+v.Year+"\x00"+strconv.Itoa(v.Grade))))
+}
+
+// textbooksForSlot ports cl_book_for_slot's grade scoping: the room shelf
+// carries only the books bound to the class's grade, and a class whose
+// name carries no grade fails closed (cl_book_grade's rule). The lesson's
+// subject marks the linked book when a title matches, and only editions
+// of the given school year are eligible.
+func textbooksForSlot(slot row, books shelf, year string) ([]response, string) {
+	items := []response{}
+	grade, ok := gradeNumber(slot.S("class_name"))
+	if !ok {
+		return items, ""
+	}
+	ids := make([]string, 0, len(books))
+	for id := range books {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return books[ids[i]].Name < books[ids[j]].Name })
+	linked := ""
+	for _, id := range ids {
+		v := books[id]
+		if v.Year != year || v.Grade != grade {
+			continue
+		}
+		items = append(items, response{"id": id, "name": v.Name, "grade": v.Grade, "code": v.Code})
+		if norm(v.Name) == norm(slot.S("subject_name")) {
+			linked = id
+		}
+	}
+	return items, linked
 }
 
 func shelfFromList(list []edition) shelf {
@@ -132,18 +162,8 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 	w.Header().Set("Content-Type", "application/json")
 	out := json.NewEncoder(w)
 	if b.Action == "pion-books" {
-		items := []response{}
-		linked := ""
 		p.booksMu.RLock()
-		for id, v := range p.books {
-			if v.Year != u.School.Year {
-				continue
-			}
-			items = append(items, response{"id": id, "name": v.Name, "grade": v.Grade, "label": v.Label, "code": v.Code})
-			if norm(v.Name) == norm(slot.S("subject_name")) {
-				linked = id
-			}
-		}
+		items, linked := textbooksForSlot(slot, p.books, u.School.Year)
 		p.booksMu.RUnlock()
 		out.Encode(response{"ok": true, "items": items, "linked": linked, "subject": slot.S("subject_name")})
 		return
@@ -464,16 +484,23 @@ func (p *portal) doc(w http.ResponseWriter, b lessonInput, epoch string, u *pers
 // --- catalog CRUD (textbooks.php parity) ---
 //
 // The manager edits books/index.json through view=books: add/edit/remove
-// books and categories, plus PDF upload. Categories stay derived from the
-// label field — a rename is a bulk relabel — so the classroom shelf
-// contract (pion-books, ranged document reads) is untouched.
+// books, plus PDF upload. The catalog groups by grade — the textbooks.php
+// grade:slug era — so the classroom shelf contract (pion-books, ranged
+// document reads) is untouched.
 
-// normLabel maps the derived «سایر» category back to the empty label.
-func normLabel(s string) string {
-	if s == "سایر" {
-		return ""
+// editionIdentity is the grade:slug contract of cl_book_key: every book
+// belongs to exactly one grade and carries its شناسه code — the two
+// fields the reference form offers instead of publisher and author.
+var bookCode = regexp.MustCompile(`^[0-9]{1,10}$`)
+
+func editionIdentity(grade int, code string) string {
+	if grade < 1 || grade > 12 {
+		return "پایهٔ کتاب را از ۱ تا ۱۲ انتخاب کنید."
 	}
-	return s
+	if !bookCode.MatchString(strings.TrimSpace(code)) {
+		return "شناسهٔ کتاب لازم است؛ رقم انگلیسی ۱ تا ۱۰ رقم وارد کنید."
+	}
+	return ""
 }
 
 func (p *portal) saveBookList(list []edition) error {
@@ -602,8 +629,8 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 	switch r.PostForm.Get("action") {
 	case "add-book":
 		name := strings.TrimSpace(r.PostForm.Get("name"))
-		if name == "" {
-			fail("نام کتاب لازم است.", 400)
+		if name == "" || len(name) > 105 {
+			fail("نام کتاب لازم است (حداکثر ۱۰۵ نویسه).", 400)
 			return
 		}
 		year := r.PostForm.Get("year")
@@ -617,14 +644,18 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 			fail(errMsg, 400)
 			return
 		}
+		if msg := editionIdentity(grade, r.PostForm.Get("code")); msg != "" {
+			fail(msg, 400)
+			return
+		}
 		file, e := writePDF()
 		if e != nil {
 			fail("ذخیرهٔ فایل PDF انجام نشد.", 500)
 			return
 		}
 		list = append(list, edition{File: file, Year: year, Name: name,
-			Code: strings.TrimSpace(r.PostForm.Get("code")), Label: strings.TrimSpace(r.PostForm.Get("label")),
-			Grade: grade, Author: strings.TrimSpace(r.PostForm.Get("author")), Pages: pages,
+			Code:  strings.TrimSpace(r.PostForm.Get("code")),
+			Grade: grade, Pages: pages,
 			PDF: pdfURL, Detail: detail, SHA256: sha})
 	case "edit-book":
 		i := find(r.PostForm.Get("book"))
@@ -638,6 +669,10 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v := list[i]
+		if len(name) > 105 {
+			fail("نام کتاب لازم است (حداکثر ۱۰۵ نویسه).", 400)
+			return
+		}
 		year := v.Year
 		if y := r.PostForm.Get("year"); y != "" {
 			year = y
@@ -647,10 +682,12 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 			fail(errMsg, 400)
 			return
 		}
+		if msg := editionIdentity(grade, r.PostForm.Get("code")); msg != "" {
+			fail(msg, 400)
+			return
+		}
 		v.Name = name
-		v.Label = strings.TrimSpace(r.PostForm.Get("label"))
 		v.Code = strings.TrimSpace(r.PostForm.Get("code"))
-		v.Author = strings.TrimSpace(r.PostForm.Get("author"))
 		v.Grade = grade
 		v.Pages = pages
 		v.Year = year
@@ -694,48 +731,6 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		list = append(list[:i], list[i+1:]...)
-	case "edit-group", "remove-group":
-		raw, ok := r.PostForm["label"]
-		if !ok {
-			fail("دسته مشخص نیست.", 400)
-			return
-		}
-		old := normLabel(raw[0])
-		action := r.PostForm.Get("action")
-		if action == "edit-group" {
-			newRaw, ok := r.PostForm["newlabel"]
-			if !ok {
-				fail("نام جدید دسته لازم است.", 400)
-				return
-			}
-			neu := normLabel(newRaw[0])
-			n := 0
-			for i := range list {
-				if normLabel(list[i].Label) == old {
-					list[i].Label = neu
-					n++
-				}
-			}
-			if n == 0 {
-				fail("دسته پیدا نشد.", 404)
-				return
-			}
-		} else {
-			kept := list[:0]
-			n := 0
-			for _, v := range list {
-				if normLabel(v.Label) == old {
-					n++
-					continue
-				}
-				kept = append(kept, v)
-			}
-			if n == 0 {
-				fail("دسته پیدا نشد.", 404)
-				return
-			}
-			list = kept
-		}
 	default:
 		fail("عملیات نامعتبر است.", 400)
 		return

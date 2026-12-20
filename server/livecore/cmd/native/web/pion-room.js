@@ -1493,10 +1493,10 @@ async function chooseTextbook(){
         }
         function grades(){
             title.textContent='پایه تحصیلی';list.replaceChildren();
-            const groups=new Map(items.map(i=>[i.grade,i.label]));
+            const groups=new Set(items.map(i=>i.grade));
             if(!groups.size)list.textContent='هنوز کتابی روی سرور همگام نشده است.';
-            for(const [grade,label] of [...groups].sort(([a],[b])=>a-b))option('پایه '+label,()=>{
-                title.textContent='کتاب‌های پایه '+label;list.replaceChildren();
+            for(const grade of [...groups].sort((a,b)=>a-b))option('پایه '+grade,()=>{
+                title.textContent='کتاب‌های پایه '+grade;list.replaceChildren();
                 for(const item of items.filter(i=>i.grade===grade))option(item.name+' · '+item.code,()=>select(item));
                 option('بازگشت به پایه‌ها',grades);
             });

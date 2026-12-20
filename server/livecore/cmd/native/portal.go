@@ -810,9 +810,17 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			if !admin && !u.allows(v) {
 				continue
 			}
+			key := s.Version + ":" + v.S("id")
 			group := 1
-			if active[s.Version+":"+v.S("id")] != "" {
+			if active[key] != "" {
 				group = 0
+			}
+			// A pupil meets a virtual class only while it runs: the grade
+			// and general rooms are staff-built, so a student's dashboard
+			// lists them solely under «در حال برگزاری» — their own class
+			// schedule above is untouched and staff keep the full list.
+			if u != nil && u.Role == "student" && active[key] == "" {
+				continue
 			}
 			items = append(items, response{"Group": group, "Label": "", "Available": true, "ID": v.S("id"), "Day": "", "Period": "", "Class": v.S("class_name"), "Subject": v.S("subject_name")})
 		}
@@ -877,40 +885,65 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			data["People"] = people
 		}
 	}
-	// فهرست کتاب: one accordion category per publisher label, current year
-	// only — the catalog page of the new portal, open to admins and teachers.
-	// Managers get the full textbooks.php CRUD on top of this listing.
+	// فهرست کتاب: one accordion per grade — the textbooks.php grade:slug
+	// era — current year only, open to admins and teachers. Managers get
+	// the full CRUD on top of this listing, and the weekly program feeds
+	// the name dropdown of the book forms.
 	if s != nil && view == "books" && (admin || (u != nil && (u.Role == "teacher" || u.Role == "admin"))) {
-		var order []string
-		byLabel := map[string][]response{}
+		var order []int
+		byGrade := map[int][]response{}
 		total := 0
 		p.booksMu.RLock()
 		for id, v := range p.books {
 			if v.Year != s.Year {
 				continue
 			}
-			label := v.Label
-			if label == "" {
-				label = "سایر"
+			g := v.Grade
+			if _, ok := byGrade[g]; !ok {
+				order = append(order, g)
 			}
-			if _, ok := byLabel[label]; !ok {
-				order = append(order, label)
-			}
-			byLabel[label] = append(byLabel[label], response{
-				"ID": id, "Name": v.Name, "Author": v.Author, "Code": v.Code,
-				"Grade": v.Grade, "Pages": v.Pages, "Label": label, "HasPDF": v.File != "",
+			byGrade[g] = append(byGrade[g], response{
+				"ID": id, "Name": v.Name, "Code": v.Code,
+				"Grade": v.Grade, "Pages": v.Pages, "HasPDF": v.File != "",
 				"PDF": v.PDF, "Detail": v.Detail, "SHA256": v.SHA256,
 			})
 			total++
 		}
 		p.booksMu.RUnlock()
-		sort.Strings(order)
+		sort.Slice(order, func(i, j int) bool {
+			if order[i] == 0 {
+				return false
+			}
+			if order[j] == 0 {
+				return true
+			}
+			return order[i] < order[j]
+		})
 		var groups []response
-		for _, label := range order {
-			groups = append(groups, response{"Name": label, "List": byLabel[label]})
+		for _, g := range order {
+			name := "سایر"
+			if g >= 1 && g <= 12 {
+				name = "پایهٔ " + gradeWord(g)
+			}
+			groups = append(groups, response{"Name": name, "List": byGrade[g]})
 		}
 		data["BookGroups"] = groups
 		data["BookCount"] = total
+		// The weekly program (distinct subjects of this year) populates
+		// the آبشاری name list of the add/edit book forms.
+		seen := map[string]bool{}
+		var subjects []string
+		for _, v := range s.Slots {
+			if v.S("academic_year") != s.Year {
+				continue
+			}
+			if t := strings.TrimSpace(v.S("subject_name")); t != "" && !seen[t] {
+				seen[t] = true
+				subjects = append(subjects, t)
+			}
+		}
+		sort.Strings(subjects)
+		data["BookSubjects"] = subjects
 		// BookAdmin gates the CRUD forms: super, local staff-2 and any
 		// school admin (not only super_admin) manage the catalog.
 		data["BookAdmin"] = admin || (u != nil && u.Role == "admin")
