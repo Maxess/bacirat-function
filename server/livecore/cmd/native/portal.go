@@ -554,18 +554,11 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "برگزاری جمعه در تنظیمات مدیر فعال نیست.", 403)
 			return
 		}
-		// Virtual classes have no timetable: they open and join at any hour.
-		if opt.Strict && !friday && slot.S("xclass_kind") == "" {
-			_, _, ok := u.School.window(slot, time.Now().In(tehran))
-			if !ok {
-				daily := opt.ManualBells && u.Role != "student" && sameDay(slot.S("day_of_week"), time.Now().In(tehran))
-				weekly := opt.WeeklyBells && u.Role != "student"
-				if !daily && !weekly {
-					http.Error(w, windowReason(u.School, slot, time.Now().In(tehran)), 409)
-					return
-				}
-			}
-		}
+		// Entry used to be gated here for strict schools, but that blocked
+		// pupils from a class the teacher already started (and answered
+		// text where the client expects JSON). Strict now lives only on
+		// the start path below (pion-open), which carries the reason as
+		// JSON; joining and waiting are always allowed.
 	}
 	if r.Method == "GET" {
 		tmpl := "student.html"

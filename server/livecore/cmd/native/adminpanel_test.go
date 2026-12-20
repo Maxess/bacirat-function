@@ -229,7 +229,9 @@ func TestStrictStartShowsReason(t *testing.T) {
 	f := newFixture(t, true)
 	ids := f.identities()
 	f.do(ids["super"], "POST", "/admin/options", "strict=yes&minimum=5&seats=40&recordDelay=180", 303)
-	body := f.do(ids["teacher"], "POST", "/lesson?slot=28", "", 409)
+	// The refusal lives on the start path: pion-open answers JSON with the
+	// real reason; plain entry (ticket/waiting) is never blocked.
+	body := f.do(ids["teacher"], "POST", "/lesson?slot=28", `{"action":"pion-open"}`, 409)
 	for _, want := range []string{"ثبت نشده", "شروع دستی"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("strict refusal missing %q: %s", want, body)
@@ -237,6 +239,13 @@ func TestStrictStartShowsReason(t *testing.T) {
 	}
 	if strings.Contains(body, "شروع فقط در روز و ساعت زنگ مدرسه") {
 		t.Fatalf("old dead-end message is back: %s", body)
+	}
+	// Regression: a pupil's ticket is never blocked by the window — even
+	// strict and even outside it. Without a started lesson the answer is
+	// the graceful waiting JSON, not a text refusal.
+	waiting := f.do(ids["student"], "POST", "/lesson?slot=28", `{"action":"pion-ticket"}`, 200)
+	if !strings.Contains(waiting, "waiting") {
+		t.Fatalf("student entry must wait, not refuse: %s", waiting)
 	}
 }
 
