@@ -21,14 +21,14 @@
 
 | بخش | ✅ | 🟡 | ❌ | ⚙️ | جمع |
 |---|---|---|---|---|---|
-| ۱. پورتال و authentication | 16 | 2 | 0 | 2 | 20 |
-| ۲. کلاس زنده (api.php و دوستان) | 20 | 0 | 0 | 3 | 23 |
+| ۱. پورتال و authentication | 17 | 1 | 0 | 2 | 20 |
+| ۲. کلاس زنده (api.php و دوستان) | 18 | 0 | 0 | 3 | 21 |
 | ۳. گزارش‌ها، حضور و اعلان | 5 | 2 | 0 | 0 | 7 |
-| ۴. ضبط و تحویل | 1 | 2 | 0 | 3 | 6 |
-| ۵. کتاب‌ها و منابع | 5 | 2 | 1 | 0 | 8 |
+| ۴. ضبط و تحویل | 0 | 2 | 0 | 3 | 5 |
+| ۵. کتاب‌ها و منابع | 7 | 0 | 1 | 0 | 8 |
 | ۶. مدل مدرسه و ذخیره‌سازی | 7 | 0 | 0 | 0 | 7 |
 | ۷. رسانه، کیفیت و ظرفیت | 4 | 0 | 0 | 1 | 5 |
-| **جمع** | **58** | **8** | **1** | **9** | **76** |
+| **جمع** | **58** | **5** | **1** | **9** | **73** |
 
 ---
 
@@ -48,7 +48,7 @@
 | `GET /` — داشبورد با برنامهٔ امروز و زنگ زنده | همه | `GET /portal`؛ `GET /` برای session مدرسه‌ای ۳۰۳ به `/portal`؛ کارت‌های برنامه لینک «ورود/مشاهدهٔ کلاس» را برای هر بیننده‌ای که اجازهٔ ورود دارد نشان می‌دهند (نشست مدرسه‌ای و staff-2 محلی)؛ برند سایت = نام مدرسهٔ همگام‌شده (`school_name`، بدون `-title`)؛ دبیر فقط زنگ‌های در حال برگزاری/امروز را می‌بیند (مدیر کل هفته را) | ✅ | `TestRouteAuthorizationMatrix`, `TestLocalAdminOpensClass`, `TestBrandIsSchoolName`, `TestTeacherWeeklyShowsOnlyToday` |
 | `?app=room&view=classes` + `action=create-xclass` ساخت کلاس تجمیعی | دبیر/مدیر | فرم POST روی دفتر کلاس + روت `POST /xclass`؛ جدول `xclasses` با id از `2000000000`، دروازه‌های `generalClass`/`gradeClasses` در تنظیمات، idempotent برای (نوع، پایه) و سال؛ ردیف‌های مجازی `x-<id>` ماشین زنگ را تغذیه می‌کنند | ✅ | `TestXClass`, `TestGradeNumber` |
 | `?view=reports` فهرست و جزئیات با صفحه‌بندی `before` | دبیر (bucket خودش) | `GET /portal?view=reports` — دبیر زنگ‌های خودش (`history.teacher`)، مدیر کل/محلی همه، مدیر کلاس همه بدون ارسال، دانش‌آموز ۴۰۳؛ زنگ‌های بستهٔ بایگانی‌نشده همین‌جا بایگانی می‌شوند؛ فرم ارسال برای ردیف‌های `Ready` | ✅ | `TestDashboardReportsAccess`, `TestRouteAuthorizationMatrix` |
-| `?view=textbooks` مدیریت کتاب‌ها | مدیر کلاس | داشبورد `view=books`: فهرست shelf از snapshot، دسته‌بندی‌شده با آکاردئون بر اساس ناشر/پایه + شمارش، برای مدیر و دبیر (ویرایش/افزودن نسخه هنوز 🟡) | 🟡 | `TestScheduledSchool` (لیست), `TestBooksCatalogGroups` |
+| `?view=textbooks` مدیریت کتاب‌ها | مدیر کلاس | داشبورد `view=books`: دسته‌بندی از labelهای shelf (سال جاری) با آکاردئون + شمارش؛ مدیر: افزودن/ویرایش/حذف کتاب و دسته + بارگذاری PDF تا ۸MB؛ دریافت PDF برای مدیر و دبیر | ✅ | `TestScheduledSchool` (لیست), `TestBooksCatalogGroups`, `TestBooksCatalogCRUD` |
 | `?view=recordings` تخصیص گروه‌ها و ضبط | مدیر کل | `GET /admin/films` + گروه‌ها از `groupBox` رمزنگاری‌شده | 🟡 | `TestFilmControl`, `TestBotInventory` |
 | `?users=student\|teacher&offset=` فهرست صفحه‌بندی‌شده | مدیر | `GET /admin/users` → داشبورد `?view=students\|teachers&page=` | ✅ | `TestRouteAuthorizationMatrix` |
 | `POST sync` دریافت اطلاعات جدید (فقط super_admin، حفظ نشست آغازگر) | مدیر کل | `POST /admin/settings action=sync` — bridge امضاشده، قفل هم‌زمانی، حفظ دادهٔ قبلی در خطا؛ **اتصال خودِ از فرم صفحهٔ تنظیمات** (`action=bridge`/`bridge-clear` → جدول `bridge_cfg`، بدون restart، کلید هرگز در پاسخ/لاگ) | ✅ | `TestSchoolBridge`, `TestSchoolSnapshotLifecycle`, `TestBridgeSettingsForm` |
@@ -122,14 +122,14 @@
 
 | مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
 |---|---|---|---|---|
-| فهرست/ویرایش فهرست‌های کتاب (`textbooks.php`) | مدیر کلاس | shelf از `books/index.json` + داشبورد `view=books` (فهرست دسته‌بندی‌شدهٔ آکاردئونی برای مدیر و دبیر؛ افزودن/ویرایش نسخه و دریافت PDF هنوز نیست) | 🟡 | `TestScheduledSchool`, `TestBooksCatalogGroups` |
+| فهرست/ویرایش فهرست‌های کتاب (`textbooks.php`) | مدیر کلاس | CRUD کامل روی `books/index.json` از `view=books`: کتاب (نام/نویسنده/ناشر/کد/پایه/صفحات + PDF) و دسته (تغییر نام/حذف) از `POST /admin/books`؛ دانلود PDF با `GET /books/pdf` (دبیر/مدیر)؛ دسته‌ها از label مشتق‌اند | ✅ | `TestScheduledSchool`, `TestBooksCatalogGroups`, `TestBooksCatalogCRUD` |
 | مشاهدهٔ کتاب (`textbooks-view&book=`) | کلاس | `pion-document`/`pion-select` + WS `Op:page` | ✅ | `TestBookSelection` |
 | انتخاب/بازکردن/بستن فایل در کلاس | حاضران | `pion-books`, `pion-select`, `pion-document` در `book()` | ✅ | `TestBookSelection` |
 | سرویس PDF.js و منابع (`route=pdf`) | همه | `GET /pdf` | ✅ | — |
 | `book-hold/book-retry/book-reject` (ورود نسخهٔ اسکن‌شده) | مدیر | — | ❌ | — |
 | `class-files`: `resources/resource-save/resource-remove` فایل‌های کلاس | دبیر/مدیر | جدول `classdocs` + `resources/<classKey>/`؛ `pion-resources`/`pion-resource-save` (فقط آپلودهای همان زنگ، ایدمپوتنت، سقف ۱۲)، `pion-resource-use` (کپی به زنگ جاری با dedupe)، `pion-resource-remove` (مالک یا admin)؛ UI پنل «فایل‌های کلاس» سیم‌کشی‌شده | ✅ | `TestClassResources` |
 | `upload` سند جدید به اتاق | حاضران | `POST /upload` + `pion-docinfo`/`pion-docs` و نمایش همگانی با `Op:page` | ✅ | `TestBoardUpload` |
-| صفحهٔ مدیریت کتاب در اتاق (`room-view` لینک books) | bookAdmin | انتخاب‌گر درون‌اتاق `chooseTextbook` («کتاب این زنگ» با پایه و فهرست)؛ صفحهٔ مستقل bookAdmin با مدیریت فهرست‌ها نیست (وابسته به `view=books` 🟡) | 🟡 | `TestBookSelection` |
+| صفحهٔ مدیریت کتاب در اتاق (`room-view` لینک books) | bookAdmin | انتخاب‌گر درون‌اتاق `chooseTextbook` («کتاب این زنگ» با پایه و فهرست)؛ مدیریت فهرست‌ها (CRUD + PDF) از `view=books` در پورتال | ✅ | `TestBookSelection`, `TestBooksCatalogCRUD` |
 
 ## ۶. مدل مدرسه و ذخیره‌سازی
 
