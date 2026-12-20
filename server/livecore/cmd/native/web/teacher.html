@@ -58,6 +58,7 @@
                     </div>
                     <div class="access-actions">
                         <button type="button" id="record-start" class="icon-button" aria-haspopup="dialog" aria-controls="record-start-dialog" hidden><svg class="room-icon icon-record" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg><span>ضبط کلاس</span></button>
+                        <button type="button" id="quality-open" class="icon-button" aria-haspopup="dialog" aria-controls="quality-dialog"><svg class="room-icon icon-quality" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>کیفیت تصویر</span></button>
                                                 <a id="leave" class="icon-button leave-button" href="/" title="بازگشت به پنل بدون بستن کلاس برای دیگران"><svg class="room-icon icon-exit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m-1-8h12m-4-4 4 4-4 4"/></svg><span>خروج از اتاق</span></a>
                         <button type="button" id="close" class="icon-button finish-button" hidden><svg class="room-icon icon-finish" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="2"/></svg><span id="close-label">بستن کلاس برای همه</span></button>
                     </div>
@@ -78,8 +79,33 @@
     <dialog class="quality-dialog" id="record-close-dialog" aria-labelledby="record-close-title" aria-describedby="record-close-help">
         <h2 id="record-close-title">فیلم کلاس بعداً ساخته و در پیام‌رسان ارسال شود؟</h2>
         <p id="record-close-help"></p>
-        <div class="actions"><button type="button" id="record-close-yes">بله</button><button type="button" class="secondary" id="record-close-no">خیر</button>
-            <button type="button" class="secondary" id="record-close-cancel" autofocus>انصراف از بستن کلاس</button></div>
+            <div class="actions"><button type="button" id="record-close-yes">بله</button><button type="button" class="secondary" id="record-close-no">خیر</button>
+                <button type="button" class="secondary" id="record-close-cancel" autofocus>انصراف از بستن کلاس</button></div>
+    </dialog>
+    <dialog class="quality-dialog" id="quality-dialog" aria-labelledby="quality-title" aria-describedby="quality-help">
+        <form id="quality-form">
+            <h2 id="quality-title">تنظیمات کیفیت تصویر</h2>
+            <p id="quality-help">«پیش‌فرض افزونه» از تنظیمات مدیر استفاده می‌کند. انتخاب‌ها برای همین اتاق می‌مانند و مجوز ارسال نمی‌دهند. اگر تصویری در حال ارسال باشد و کیفیتش تغییر کند، فرستنده باید آن را دوباره روشن کند.</p>
+            <div class="quality-fields">
+                <label for="quality-teacherCamera">دوربین دبیر
+                    <select id="quality-teacherCamera" name="teacherCamera" required></select>
+                </label>
+                <label for="quality-studentCamera">دوربین دانش‌آموز
+                    <select id="quality-studentCamera" name="studentCamera" required></select>
+                </label>
+                <label for="quality-teacherScreen">اشتراک صفحهٔ دبیر
+                    <select id="quality-teacherScreen" name="teacherScreen" required></select>
+                </label>
+                <label for="quality-studentScreen">اشتراک صفحهٔ دانش‌آموز
+                    <select id="quality-studentScreen" name="studentScreen" required></select>
+                </label>
+            </div>
+            <p id="quality-message" role="status" hidden></p>
+            <div class="actions">
+                <button type="submit" id="quality-save">ذخیره برای این کلاس</button>
+                <button type="button" id="quality-cancel" class="secondary">بستن</button>
+            </div>
+        </form>
     </dialog>
                 <div class="staff-actions actions" id="staff-start">
         <label for="slot" class="sr-only">انتخاب زنگ</label>

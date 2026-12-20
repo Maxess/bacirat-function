@@ -427,3 +427,47 @@ func TestLeaveContract(t *testing.T) {
 	join(t, r, "student-6", "6", false)
 	c.Stop()
 }
+
+// Class42 cl_set_quality (L81): staff pick the four CL_QUALITY_FIELDS
+// levels — a partial, extra or unknown set never reaches the room — and
+// every member (including the next joiner through the snapshot) follows.
+func TestSetQualityParity(t *testing.T) {
+	c := Core{}
+	k := Key{"pion:bell-1-e", "e"}
+	r, e := c.Open(k, time.Now().Add(time.Hour))
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := &Gateway{}
+	teacher, _ := join(t, r, "teacher-7", "1", true)
+	pupil, _ := join(t, r, "student-4", "2", false)
+	good := map[string]string{"teacherCamera": "high", "studentCamera": "low", "teacherScreen": "medium", "studentScreen": "default"}
+
+	// Only staff may set the quality of the class.
+	if e := g.execute(pupil, command{Op: "set-quality", Levels: good}); e != ErrDenied {
+		t.Fatal("pupil set", e)
+	}
+	// Exactly the four fields — a partial set is rejected.
+	if e := g.execute(teacher, command{Op: "set-quality", Levels: map[string]string{"teacherCamera": "high"}}); e != ErrInvalid {
+		t.Fatal("partial", e)
+	}
+	// An extra field is rejected too.
+	extra := map[string]string{"teacherCamera": "high", "studentCamera": "low", "teacherScreen": "medium", "studentScreen": "default", "guestCamera": "low"}
+	if e := g.execute(teacher, command{Op: "set-quality", Levels: extra}); e != ErrInvalid {
+		t.Fatal("extra", e)
+	}
+	// Every value must be a known level.
+	bad := map[string]string{"teacherCamera": "ultra", "studentCamera": "low", "teacherScreen": "medium", "studentScreen": "default"}
+	if e := g.execute(teacher, command{Op: "set-quality", Levels: bad}); e != ErrInvalid {
+		t.Fatal("value", e)
+	}
+	// The valid set lands and reaches a fresh joiner through the snapshot.
+	if e := g.execute(teacher, command{Op: "set-quality", Levels: good}); e != nil {
+		t.Fatal(e)
+	}
+	_, snap := join(t, r, "student-5", "3", false)
+	if len(snap.Levels) != 4 || snap.Levels["teacherCamera"] != "high" || snap.Levels["studentScreen"] != "default" {
+		t.Fatal(snap.Levels)
+	}
+	c.Stop()
+}

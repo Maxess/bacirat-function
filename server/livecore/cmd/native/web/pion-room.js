@@ -329,6 +329,13 @@ export class ClassroomMedia {
         encoding.maxBitrate=({mic:32000,screenAudio:24000,cameraLow:[96000,64000,32000][level],screenLow:[260000,200000,140000][level],archive:900000,
             camera:[350000,180000,50000][level],screen:[1500000,850000,420000][level]})[source];
         if (!audio) encoding.maxFramerate=source==='screen'?[12,10,8][level]:['cameraLow','screenLow'].includes(source)?8:source==='camera'?[15,12,8][level]:15;
+        if (!audio && this.levels) {
+            // Class42 cl_video_profile: the chosen per-source level caps
+            // the encoder below whatever the link-adaptive level allows.
+            const qp=qualityProfile(source==='camera'||source==='cameraLow'?'camera':'screen',this.levels);
+            encoding.maxBitrate=Math.min(encoding.maxBitrate,qp.bitrate);
+            encoding.maxFramerate=Math.min(encoding.maxFramerate,qp.frameRate);
+        }
         if(['screen','cameraLow','screenLow'].includes(source)){
             const width=sender.track?.getSettings?.().width||0;
             encoding.scaleResolutionDownBy=Math.max(1,width/(source==='screen'?[960,840,720][level]:source==='screenLow'?640:256));
@@ -483,6 +490,7 @@ export class PionRoom {
                 }
                 this.media.reportHealth=packet.linkHealth===true;
                 this.media.screenLayers=packet.screenLayers===true;
+                if(s.Levels){this.levels=s.Levels;this.media.levels=s.Levels;this.onLevels?.(s.Levels);}
                 for (const m of s.People) this.sync(m.User);
                 this.onEvent(packet);
                 return;
@@ -496,6 +504,14 @@ export class PionRoom {
             }
             if (!e || e.Seq!==this.seq+1) return this.ws.close();
             this.seq=e.Seq;
+            if (e.Kind===18) {
+                // Class42 cl_set_quality broadcast: the four per-source
+                // levels changed; everyone re-applies capture quality.
+                this.levels=e.Levels||{};
+                if(this.media)this.media.levels=this.levels;
+                this.onLevels?.(this.levels);
+                return;
+            }
             if ([1,2,3,12].includes(e.Kind)) {
                 if (e.Kind===2) this.people.delete(e.Member.User);
                 else this.people.set(e.Member.User,e.Member);
@@ -957,14 +973,39 @@ function stop(source){
     display({User:identity},source,null);
     el(entry.id).setAttribute('aria-pressed','false');
 }
+let qualityLevels=null;
+// Class42 video-presets.json + cl_video_profile: the four per-source
+// picks resolve to capture size, frame rate and an encoder cap. The
+// plugin default resolves to the low preset (admin defaults not yet
+// carried over); without any set-quality the classic caps stay in force.
+function qualityProfile(kind,levels){
+    const role=staff?'teacher':'student';
+    const pick=(levels||{})[role+(kind==='camera'?'Camera':'Screen')]||'default';
+    const presets=kind==='camera'?{low:[128,128,8],medium:[256,256,12],high:[480,480,18]}:{low:[640,360,5],medium:[960,540,10],high:[1280,720,15]};
+    const [width,height,frameRate]=presets[pick]||presets.low;
+    const base=kind==='camera'?[25,128*128*8,12,350]:[70,640*360*5,20,500];
+    const bitrate=1000*Math.round(Math.max(base[2],Math.min(base[3],base[0]*width*height*frameRate/base[1])));
+    return {width,height,frameRate,bitrate};
+}
+async function applyQuality(){
+    if(!qualityLevels)return;
+    for(const source of ['camera','screen']){
+        const entry=local.get(source);if(!entry?.stream)continue;
+        const p=qualityProfile(source,qualityLevels);
+        for(const t of entry.stream.getVideoTracks()){
+            try{await t.applyConstraints({width:{exact:p.width},height:{exact:p.height},frameRate:{max:p.frameRate}});}catch{}
+        }
+    }
+}
 async function toggle(source,id,bit){
     if(source==='screen'&&deck)return closeDeck();
     if(local.has(source))return stop(source);
     if(!ready||!(rights&bit))return;
     const entry={id,stops:[]};local.set(source,entry);
     try{
-        const stream=source==='screen'?await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:960,max:1280},height:{ideal:540,max:720},frameRate:{ideal:12,max:12}},audio:true}):
-            await navigator.mediaDevices.getUserMedia(source==='mic'?{audio:true}:{video:{width:{ideal:480},frameRate:{ideal:15}}});
+        const cam=qualityLevels&&qualityProfile('camera',qualityLevels),scr=qualityLevels&&qualityProfile('screen',qualityLevels);
+        const stream=source==='screen'?await navigator.mediaDevices.getDisplayMedia(scr?{video:{width:{ideal:scr.width,max:scr.width},height:{ideal:scr.height,max:scr.height},frameRate:{ideal:scr.frameRate,max:scr.frameRate}},audio:true}:{video:{width:{ideal:960,max:1280},height:{ideal:540,max:720},frameRate:{ideal:12,max:12}},audio:true}):
+            await navigator.mediaDevices.getUserMedia(source==='mic'?{audio:true}:cam?{video:{width:{ideal:cam.width},height:{ideal:cam.height},aspectRatio:{ideal:1},frameRate:{ideal:cam.frameRate,max:cam.frameRate}}}:{video:{width:{ideal:480},frameRate:{ideal:15}}});
         if(closed||local.get(source)!==entry||!(rights&bit)){stream.getTracks().forEach(t=>t.stop());return;}
         entry.stream=stream;
         if(source==='mic'){level(identity,stream.getAudioTracks()[0]);unlockSound();}
@@ -2122,6 +2163,34 @@ function watch(){
 }
 document.addEventListener('visibilitychange',watch);
 const room=new PionRoom(identity,display,event);
+// Class42 set-quality: the four per-source picks arrive by snapshot or
+// broadcast; remember them and re-apply capture quality right away.
+room.onLevels=levels=>{qualityLevels=levels;applyQuality();};
+if(staff&&el('quality-open')){
+    const qFields=['teacherCamera','studentCamera','teacherScreen','studentScreen'];
+    const qOptions={default:'پیش‌فرض افزونه',low:'پایین',medium:'متوسط',high:'بالا'};
+    for(const f of qFields){
+        const sel=el('quality-'+f);
+        for(const [value,name] of Object.entries(qOptions)){
+            const o=document.createElement('option');o.value=value;o.textContent=name;sel.append(o);
+        }
+    }
+    el('quality-open').onclick=()=>{
+        if(!ready){info('اتاق هنوز آماده نیست.');return;}
+        for(const f of qFields)el('quality-'+f).value=qualityLevels?.[f]||'default';
+        el('quality-message').hidden=true;
+        el('quality-dialog').showModal();
+    };
+    el('quality-cancel').onclick=()=>el('quality-dialog').close();
+    el('quality-form').onsubmit=ev=>{
+        ev.preventDefault();
+        if(!ready){info('اتاق هنوز آماده نیست.');return;}
+        const Levels=Object.fromEntries(qFields.map(f=>[f,el('quality-'+f).value]));
+        send({Op:'set-quality',Levels});
+        el('quality-dialog').close();
+        info('کیفیت تصویر برای این کلاس ذخیره شد.');
+    };
+}
 // Never start capture, switch devices or change the recording on a demand
 // message. Only reuse an already shared track, with a bounded renewable lease.
 room.onScreenDemand=()=>{

@@ -68,6 +68,7 @@ type Message struct{ User, Text string }
 type Snapshot struct {
 	GroupRights Rights              `json:",omitempty"`
 	Recording   bool                `json:",omitempty"`
+	Levels      map[string]string   `json:",omitempty"`
 	Presence    map[string]Presence `json:",omitempty"`
 	Supervised  bool                `json:",omitempty"`
 	View        View
@@ -105,14 +106,16 @@ const (
 	ViewChanged
 	RecordingStarted
 	GroupGranted
+	QualityLevels
 )
 
 type Event struct {
-	SessionClock bool `json:",omitempty"`
+	SessionClock bool              `json:",omitempty"`
 	boardFrame   []byte
-	wire         []byte    // immutable standard JSON, shared across WebSocket writers
-	Supervised   *bool     `json:",omitempty"`
-	Presence     *Presence `json:",omitempty"`
+	wire         []byte // immutable standard JSON, shared across WebSocket writers
+	Supervised   *bool             `json:",omitempty"`
+	Levels       map[string]string `json:",omitempty"`
+	Presence     *Presence         `json:",omitempty"`
 	View         *View     `json:",omitempty"`
 	Enabled      bool      `json:",omitempty"`
 	Ink          uint8     `json:",omitempty"`
@@ -166,6 +169,7 @@ type state struct {
 	refreshMinutes bool
 	groupRights    Rights
 	movie          *Capture
+	levels         map[string]string
 	exclusions     map[string]Rights
 	lanes          [voiceSlots]audioLane
 	view           View
@@ -517,7 +521,7 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 		if s.until.Before(st.next) {
 			st.next = s.until
 		}
-		snap = Snapshot{GroupRights: st.groupRights, Recording: st.movie != nil, View: st.view, Teaching: st.teaching, Wake: st.wake, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
+		snap = Snapshot{GroupRights: st.groupRights, Recording: st.movie != nil, Levels: st.levels, View: st.view, Teaching: st.teaching, Wake: st.wake, Page: st.page, Room: r.key, Seq: st.seq, Chat: append([]Message(nil), st.chat...)}
 		snap.Supervised = st.attendance.staff > 0
 		snap.Presence = map[string]Presence{}
 		for _, p := range st.people {

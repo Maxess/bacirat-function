@@ -205,6 +205,7 @@ type command struct {
 	Op, User, SID, Text   string
 	Mode                  string
 	Rights                Rights
+	Levels                map[string]string
 	Points                []Point
 }
 
@@ -315,6 +316,10 @@ func (g *Gateway) execute(s *Session, c command) error {
 		// ends the class, never a leave — by the button or by a dying
 		// connection.
 		return s.Leave()
+	case "set-quality":
+		// Class42 cl_set_quality: staff pick the four per-source levels
+		// (CL_QUALITY_FIELDS) and the whole room follows.
+		return s.setQuality(c.Levels)
 	default:
 		return ErrInvalid
 	}

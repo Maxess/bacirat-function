@@ -110,6 +110,11 @@ func (st *state) load(dir string) error {
 				st.exclusions = make(map[string]Rights)
 			}
 			st.exclusions[e.Member.User] = e.Member.Excluded & (Camera | Screen | ArchiveBoard)
+		case QualityLevels: // The class's per-source picks are room state, like the view.
+			if err := validateLevels(e.Levels); err != nil {
+				return err
+			}
+			st.levels = e.Levels
 		case GroupGranted, RecordingStarted, Joined, Left, Granted, Restarted, MediaUp, MediaDown: // Never restore membership or grants from disk.
 		default:
 			return ErrInvalid
