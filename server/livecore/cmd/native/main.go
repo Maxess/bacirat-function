@@ -17,6 +17,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -68,6 +69,7 @@ type portal struct {
 	books               shelf
 	bookList            []edition
 	booksMu             sync.RWMutex
+	bookDial            func(network, addr string) (net.Conn, error)
 	db                  *sql.DB
 	g                   *livecore.Gateway
 	title               string

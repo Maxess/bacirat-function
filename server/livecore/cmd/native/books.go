@@ -2,11 +2,14 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +28,9 @@ type edition struct {
 	Grade                         int
 	Author                        string
 	Pages                         int
+	// Official chap.sch.ir provenance: the direct publisher PDF link, the
+	// catalogue detail page and the optional approved-edition fingerprint.
+	PDF, Detail, SHA256 string
 }
 type shelf map[string]edition
 
@@ -534,6 +540,10 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "فرم نامعتبر است.", 400)
 		return
 	}
+	if r.PostForm.Get("action") == "fetch-pdf" {
+		p.fetchBookPDF(w, r)
+		return
+	}
 	grade, _ := strconv.Atoi(r.PostForm.Get("grade"))
 	pages, _ := strconv.Atoi(r.PostForm.Get("pages"))
 	if grade < 0 {
@@ -584,25 +594,7 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 		if pdfData == nil {
 			return "", nil
 		}
-		name := fmt.Sprintf("edition-%x.pdf", sha256.Sum256(pdfData))
-		path := filepath.Join("books", name)
-		if e := os.MkdirAll("books", 0700); e != nil {
-			return "", e
-		}
-		f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if e != nil {
-			if os.IsExist(e) {
-				return name, nil
-			}
-			return "", e
-		}
-		_, e = f.Write(pdfData)
-		f.Close()
-		if e != nil {
-			os.Remove(path)
-			return "", e
-		}
-		return name, nil
+		return storePDFBytes(pdfData)
 	}
 	fail := func(msg string, code int) {
 		http.Error(w, msg, code)
@@ -620,6 +612,11 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 				year = s.Year
 			}
 		}
+		pdfURL, detail, sha, errMsg := officialLinks(r, year)
+		if errMsg != "" {
+			fail(errMsg, 400)
+			return
+		}
 		file, e := writePDF()
 		if e != nil {
 			fail("ذخیرهٔ فایل PDF انجام نشد.", 500)
@@ -627,7 +624,8 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 		}
 		list = append(list, edition{File: file, Year: year, Name: name,
 			Code: strings.TrimSpace(r.PostForm.Get("code")), Label: strings.TrimSpace(r.PostForm.Get("label")),
-			Grade: grade, Author: strings.TrimSpace(r.PostForm.Get("author")), Pages: pages})
+			Grade: grade, Author: strings.TrimSpace(r.PostForm.Get("author")), Pages: pages,
+			PDF: pdfURL, Detail: detail, SHA256: sha})
 	case "edit-book":
 		i := find(r.PostForm.Get("book"))
 		if i < 0 {
@@ -640,15 +638,30 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v := list[i]
+		year := v.Year
+		if y := r.PostForm.Get("year"); y != "" {
+			year = y
+		}
+		pdfURL, detail, sha, errMsg := officialLinks(r, year)
+		if errMsg != "" {
+			fail(errMsg, 400)
+			return
+		}
 		v.Name = name
 		v.Label = strings.TrimSpace(r.PostForm.Get("label"))
 		v.Code = strings.TrimSpace(r.PostForm.Get("code"))
 		v.Author = strings.TrimSpace(r.PostForm.Get("author"))
 		v.Grade = grade
 		v.Pages = pages
-		if y := r.PostForm.Get("year"); y != "" {
-			v.Year = y
+		v.Year = year
+		// A different official link makes the local copy stale — the
+		// manager must fetch the new edition before the class can read it.
+		if pdfURL != "" && pdfURL != v.PDF {
+			v.File = ""
 		}
+		v.PDF = pdfURL
+		v.Detail = detail
+		v.SHA256 = sha
 		if pdfData != nil {
 			file, e := writePDF()
 			if e != nil {
@@ -733,7 +746,282 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 	}
 	p.bookList = list
 	p.books = shelfFromList(list)
-	// PDFs no longer referenced by any entry leave the disk.
+	dropUnreferenced(before, list)
+	http.Redirect(w, r, "/portal?view=books", 303)
+}
+
+// --- official chap.sch.ir provenance (reference textbooks.php) ---
+//
+// A catalog entry may carry the publisher's direct PDF link and detail
+// page plus an optional approved-edition fingerprint; the manager then
+// fetches the file once into the local shelf. Validation mirrors
+// cl_book_url / cl_book_edition_input / cl_book_download.
+
+const (
+	bookPDFLimit     = 64 << 20
+	bookFetchTimeout = 28 * time.Second
+)
+
+var (
+	bookPDFPath    = regexp.MustCompile(`(?i)^/sites/default/files/(?:[A-Za-z0-9._-]+/){0,10}[A-Za-z0-9_.-]{1,140}\.pdf$`)
+	bookDetailPath = regexp.MustCompile(`^/books/[1-9][0-9]{0,8}$`)
+	bookDotSeg     = regexp.MustCompile(`(?:^|/)\.{1,2}(?:/|$)`)
+	bookYearSeg    = regexp.MustCompile(`/(1[34][0-9]{2})-(1[34][0-9]{2})/`)
+	sha256Field    = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
+
+// bookURL validates an official chap.sch.ir link: exact host without
+// port or credentials, no query/fragment, no dot-segments, and the path
+// pattern for its kind. Returns the canonical URL or "".
+func bookURL(value, kind string) string {
+	if value == "" || len(value) > 1200 {
+		return ""
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c <= 0x20 || c == 0x7f || c == '\\' {
+			return ""
+		}
+	}
+	u, e := url.Parse(value)
+	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" || u.User != nil {
+		return ""
+	}
+	if u.Port() != "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "chap.sch.ir" && host != "www.chap.sch.ir" {
+		return ""
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	esc := u.EscapedPath()
+	if esc == "" {
+		return ""
+	}
+	decoded, e := url.PathUnescape(esc)
+	if e != nil || bookDotSeg.MatchString(decoded) {
+		return ""
+	}
+	switch kind {
+	case "detail":
+		if !bookDetailPath.MatchString(decoded) {
+			return ""
+		}
+	case "pdf":
+		if !bookPDFPath.MatchString(decoded) {
+			return ""
+		}
+	default:
+		return ""
+	}
+	return u.Scheme + "://" + host + esc
+}
+
+// pdfYearOK refuses a clearly wrong edition when the publisher link
+// carries a school year (port of the cl_book_edition_input check).
+func pdfYearOK(pdfURL, year string) bool {
+	u, e := url.Parse(pdfURL)
+	if e != nil {
+		return false
+	}
+	decoded, e := url.PathUnescape(u.EscapedPath())
+	if e != nil {
+		return false
+	}
+	m := bookYearSeg.FindStringSubmatch(decoded)
+	if m == nil {
+		return true
+	}
+	return m[1]+"-"+m[2] == strings.ReplaceAll(year, "/", "-")
+}
+
+// officialLinks validates the chap.sch.ir provenance form fields.
+func officialLinks(r *http.Request, year string) (pdf, detail, sha, errMsg string) {
+	if raw := strings.TrimSpace(r.PostForm.Get("pdfurl")); raw != "" {
+		pdf = bookURL(raw, "pdf")
+		if pdf == "" {
+			return "", "", "", "لینک PDF باید مستقیم و رسمی chap.sch.ir باشد (بدون پرسوجو یا مسیر نامعتبر)."
+		}
+		if !pdfYearOK(pdf, year) {
+			return "", "", "", "سال داخل لینک PDF با سال انتخاب‌شده هم‌خوانی ندارد."
+		}
+	}
+	if raw := strings.TrimSpace(r.PostForm.Get("detail")); raw != "" {
+		detail = bookURL(raw, "detail")
+		if detail == "" {
+			return "", "", "", "لینک صفحهٔ کتاب معتبر نیست (الگو: chap.sch.ir/books/…)."
+		}
+	}
+	sha = strings.ToLower(strings.TrimSpace(r.PostForm.Get("sha256")))
+	if sha != "" && !sha256Field.MatchString(sha) {
+		return "", "", "", "اثرانگشت sha256 باید ۶۴ رقم هگزادسیم باشد."
+	}
+	return pdf, detail, sha, ""
+}
+
+// bookPublicIP rejects DNS answers in local/special-use space (port of
+// cl_book_public_ip): the publisher host must resolve globally.
+func bookPublicIP(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil || !ip4.IsGlobalUnicast() || ip4.IsPrivate() {
+		return false
+	}
+	a, b, c := int(ip4[0]), int(ip4[1]), int(ip4[2])
+	if a >= 224 {
+		return false
+	}
+	if a == 100 && b >= 64 && b <= 127 {
+		return false
+	}
+	if a == 192 && b == 0 && c <= 2 {
+		return false
+	}
+	if a == 198 && (b == 18 || b == 19) {
+		return false
+	}
+	if a == 198 && b == 51 && c == 100 {
+		return false
+	}
+	if a == 203 && b == 0 && c == 113 {
+		return false
+	}
+	return true
+}
+
+// bookDialer pins every connection to a public IPv4 of the publisher
+// host (the CURLOPT_RESOLVE contract). Tests inject portal.bookDial to
+// redirect the pinned address to a local server.
+func (p *portal) bookDialer() func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if p.bookDial != nil {
+			return p.bookDial(network, addr)
+		}
+		host, port, e := net.SplitHostPort(addr)
+		if e != nil {
+			return nil, e
+		}
+		ips, e := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if e != nil {
+			return nil, e
+		}
+		var last error
+		for _, ipa := range ips {
+			if !bookPublicIP(ipa.IP) {
+				continue
+			}
+			d := net.Dialer{Timeout: 4 * time.Second}
+			c, e := d.DialContext(ctx, network, net.JoinHostPort(ipa.IP.String(), port))
+			if e == nil {
+				return c, nil
+			}
+			last = e
+		}
+		if last == nil {
+			last = fmt.Errorf("no public address for %s", host)
+		}
+		return nil, last
+	}
+}
+
+func validOfficialPDF(data []byte) bool {
+	if len(data) < 128 || len(data) > bookPDFLimit {
+		return false
+	}
+	if len(data) < 8 || string(data[:5]) != "%PDF-" {
+		return false
+	}
+	if data[5] < '1' || data[5] > '2' || data[6] != '.' || data[7] < '0' || data[7] > '9' {
+		return false
+	}
+	tail := data[max(0, len(data)-2048):]
+	return strings.HasSuffix(strings.TrimRight(string(tail), " \t\r\n"), "%%EOF")
+}
+
+// downloadOfficial streams a bounded, complete PDF — port of
+// cl_book_download: official host only, no redirects, identity
+// encoding, structure and fingerprint checks.
+func (p *portal) downloadOfficial(v edition) ([]byte, string, int) {
+	if bookURL(v.PDF, "pdf") != v.PDF {
+		return nil, "لینک رسمی ثبت‌شده معتبر نیست.", 400
+	}
+	tr := &http.Transport{
+		DialContext:           p.bookDialer(),
+		DisableCompression:    true,
+		ResponseHeaderTimeout: 10 * time.Second,
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   bookFetchTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, e := http.NewRequest(http.MethodGet, v.PDF, nil)
+	if e != nil {
+		return nil, "لینک رسمی قابل استفاده نیست.", 400
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, e := client.Do(req)
+	if e != nil {
+		return nil, "دریافت PDF از پایگاه کتاب انجام نشد (خطای شبکه یا مهلت ۲۸ ثانیه).", 502
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, "نشانی رسمی تغییرمسیر می‌دهد؛ مدیر باید لینک مستقیم جدید ثبت کند.", 502
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "PDF رسمی از پایگاه کتاب کامل دریافت نشد.", 502
+	}
+	if resp.ContentLength > bookPDFLimit {
+		return nil, "حجم PDF رسمی بیش از ۶۴ مگابایت است.", 413
+	}
+	data, e := io.ReadAll(io.LimitReader(resp.Body, bookPDFLimit+1))
+	if e != nil {
+		return nil, "دریافت PDF ناتمام ماند.", 502
+	}
+	if len(data) > bookPDFLimit {
+		return nil, "حجم PDF رسمی بیش از ۶۴ مگابایت است.", 413
+	}
+	if !validOfficialPDF(data) {
+		return nil, "پاسخ پایگاه یک PDF کامل نیست.", 422
+	}
+	if v.SHA256 != "" && fmt.Sprintf("%x", sha256.Sum256(data)) != v.SHA256 {
+		return nil, "محتوای دریافت‌شده با اثرانگشت نسخهٔ مصوب یکسان نیست.", 422
+	}
+	return data, "", 0
+}
+
+// storePDFBytes writes a content-addressed edition file; identical
+// content already on disk is reused.
+func storePDFBytes(data []byte) (string, error) {
+	name := fmt.Sprintf("edition-%x.pdf", sha256.Sum256(data))
+	path := filepath.Join("books", name)
+	if e := os.MkdirAll("books", 0700); e != nil {
+		return "", e
+	}
+	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		if os.IsExist(e) {
+			return name, nil
+		}
+		return "", e
+	}
+	_, e = f.Write(data)
+	f.Close()
+	if e != nil {
+		os.Remove(path)
+		return "", e
+	}
+	return name, nil
+}
+
+// dropUnreferenced removes PDFs that `before` referenced and `list` does
+// not — content-addressed files vanish with their last entry.
+func dropUnreferenced(before, list []edition) {
 	after := map[string]bool{}
 	for _, v := range list {
 		if v.File != "" {
@@ -745,5 +1033,66 @@ func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
 			os.Remove(filepath.Join("books", v.File))
 		}
 	}
+}
+
+// fetchBookPDF downloads the official PDF for one entry and commits it
+// content-addressed. The transfer runs outside booksMu so a slow
+// publisher never blocks classroom reads.
+func (p *portal) fetchBookPDF(w http.ResponseWriter, r *http.Request) {
+	id := r.PostForm.Get("book")
+	p.booksMu.RLock()
+	var v edition
+	found := false
+	for _, e := range p.bookList {
+		if bookKey(e) == id {
+			v, found = e, true
+			break
+		}
+	}
+	p.booksMu.RUnlock()
+	if !found {
+		http.Error(w, "کتاب پیدا نشد.", 404)
+		return
+	}
+	if v.PDF == "" {
+		http.Error(w, "لینک رسمی chap.sch.ir برای این کتاب ثبت نشده است.", 400)
+		return
+	}
+	data, msg, code := p.downloadOfficial(v)
+	if msg != "" {
+		http.Error(w, msg, code)
+		return
+	}
+	file, e := storePDFBytes(data)
+	if e != nil {
+		http.Error(w, "ذخیرهٔ فایل PDF انجام نشد.", 500)
+		return
+	}
+	p.booksMu.Lock()
+	defer p.booksMu.Unlock()
+	before := append([]edition(nil), p.bookList...)
+	list := append([]edition(nil), p.bookList...)
+	if list == nil {
+		list = []edition{}
+	}
+	committed := false
+	for i := range list {
+		if bookKey(list[i]) == id {
+			list[i].File = file
+			committed = true
+			break
+		}
+	}
+	if !committed {
+		http.Error(w, "کتاب پیدا نشد.", 404)
+		return
+	}
+	if e := p.saveBookList(list); e != nil {
+		http.Error(w, "ذخیرهٔ فهرست کتاب انجام نشد.", 500)
+		return
+	}
+	p.bookList = list
+	p.books = shelfFromList(list)
+	dropUnreferenced(before, list)
 	http.Redirect(w, r, "/portal?view=books", 303)
 }

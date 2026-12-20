@@ -906,6 +906,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			byLabel[label] = append(byLabel[label], response{
 				"ID": id, "Name": v.Name, "Author": v.Author, "Code": v.Code,
 				"Grade": v.Grade, "Pages": v.Pages, "Label": label, "HasPDF": v.File != "",
+				"PDF": v.PDF, "Detail": v.Detail, "SHA256": v.SHA256,
 			})
 			total++
 		}

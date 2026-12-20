@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -418,4 +419,138 @@ func TestBooksCatalogCRUD(t *testing.T) {
 	// Gates: only managers mutate the catalog.
 	f.do(ids["teacher"], "POST", "/admin/books", "action=remove-group&label=x", 403)
 	f.do(nil, "POST", "/admin/books", "action=remove-group&label=x", 401)
+}
+
+// The chap.sch.ir mechanism from the reference: a book is registered by
+// its identification code plus the official publisher link, assigned to
+// a grade, and the PDF is fetched once into the local shelf.
+func TestOfficialBookImport(t *testing.T) {
+	f := newFixture(t, true)
+	t.Chdir(t.TempDir())
+	ids := f.identities()
+	year := f.p.loadSchool().Year
+
+	// An empty catalog still offers the official add form — the page the
+	// manager actually lands on after a fresh install.
+	page := f.do(ids["super"], "GET", "/portal?view=books", "", 200)
+	if !strings.Contains(page, "هنوز کتابی ثبت نشده") || !strings.Contains(page, `name="pdfurl"`) {
+		t.Fatalf("empty catalog must offer the official add form: %s", page)
+	}
+
+	// Register a book by شناسه code + official link, assigned to grade 7.
+	official := "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/555/C705.pdf"
+	detail := "http://chap.sch.ir/books/14199"
+	form := url.Values{"action": {"add-book"}, "name": {"ریاضی هفتم"}, "label": {"هفتم"},
+		"code": {"705"}, "grade": {"7"}, "pdfurl": {official}, "detail": {detail}}
+	f.do(ids["super"], "POST", "/admin/books", form.Encode(), 303)
+
+	page = f.do(ids["super"], "GET", "/portal?view=books", "", 200)
+	for _, want := range []string{"ریاضی هفتم", "پایه 7", "فایل PDF ندارد", "دریافت PDF از chap.sch.ir", "صفحهٔ کتاب در chap.sch.ir"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("catalog missing %q: %s", want, page)
+		}
+	}
+
+	// Non-official hosts and mismatched years are refused.
+	bad := url.Values{"action": {"add-book"}, "name": {"کتاب خارجی"}, "pdfurl": {"http://evil.test/x.pdf"}}
+	if got := f.do(ids["super"], "POST", "/admin/books", bad.Encode(), 400); !strings.Contains(got, "رسمی") {
+		t.Fatalf("foreign host message: %s", got)
+	}
+	wrongYear := url.Values{"action": {"add-book"}, "name": {"کتاب قدیمی"}, "year": {year},
+		"pdfurl": {"http://chap.sch.ir/sites/default/files/lbooks/1404-1405/555/C705.pdf"}}
+	if got := f.do(ids["super"], "POST", "/admin/books", wrongYear.Encode(), 400); !strings.Contains(got, "هم‌خوانی") {
+		t.Fatalf("year mismatch message: %s", got)
+	}
+
+	// Fetch: a local server stands in for chap.sch.ir (the dial is pinned
+	// in production; tests redirect it, exactly like CURLOPT_RESOLVE).
+	wantID := fmt.Sprintf("text-%x", sha256.Sum256([]byte("ریاضی هفتم\x00705\x00"+year+"\x007")))
+	data := "%PDF-1.4\n" + strings.Repeat("a", 200) + "\n%%EOF"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sites/default/files/lbooks/1405-1406/555/C705.pdf" {
+			w.WriteHeader(404)
+			return
+		}
+		w.Write([]byte(data))
+	}))
+	defer srv.Close()
+	f.p.bookDial = func(network, addr string) (net.Conn, error) {
+		return net.Dial("tcp", srv.Listener.Addr().String())
+	}
+	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"fetch-pdf"}, "book": {wantID}}.Encode(), 303)
+
+	file := fmt.Sprintf("edition-%x.pdf", sha256.Sum256([]byte(data)))
+	fetchedID := fmt.Sprintf("text-%x", sha256.Sum256([]byte(file)))
+	if _, e := os.Stat(filepath.Join("books", file)); e != nil {
+		t.Fatalf("fetched pdf not stored: %v", e)
+	}
+	page = f.do(ids["super"], "GET", "/portal?view=books", "", 200)
+	if !strings.Contains(page, "دریافت PDF</a>") || strings.Contains(page, "فایل PDF ندارد") {
+		t.Fatalf("fetched book must offer the local pdf: %s", page)
+	}
+	if got := f.do(ids["super"], "GET", "/books/pdf?book="+fetchedID, "", 200); got != data {
+		t.Fatalf("local pdf = %q, want %q", got, data)
+	}
+
+	// A redirecting link is refused with the reference message.
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://chap.sch.ir/next.pdf")
+		w.WriteHeader(302)
+	}))
+	defer srv2.Close()
+	f.p.bookDial = func(network, addr string) (net.Conn, error) {
+		return net.Dial("tcp", srv2.Listener.Addr().String())
+	}
+	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"علوم هفتم"},
+		"code": {"706"}, "grade": {"7"}, "pdfurl": {"http://chap.sch.ir/sites/default/files/lbooks/1405-1406/555/C706.pdf"}}.Encode(), 303)
+	otherID := fmt.Sprintf("text-%x", sha256.Sum256([]byte("علوم هفتم\x00706\x00"+year+"\x007")))
+	got := f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"fetch-pdf"}, "book": {otherID}}.Encode(), 502)
+	if !strings.Contains(got, "تغییرمسیر") {
+		t.Fatalf("redirect message: %s", got)
+	}
+
+	// Teachers may read but never fetch or mutate.
+	f.do(ids["teacher"], "POST", "/admin/books", "action=fetch-pdf&book=x", 403)
+
+	// Port of cl_book_url: only clean, direct, official links.
+	for _, ok := range []string{
+		"http://chap.sch.ir/sites/default/files/lbooks/1405-1406/555/C705.pdf",
+		"https://www.chap.sch.ir/sites/default/files/new/book.pdf",
+		"http://chap.sch.ir/books/14199",
+	} {
+		kind := "pdf"
+		if strings.Contains(ok, "/books/") {
+			kind = "detail"
+		}
+		if bookURL(ok, kind) == "" {
+			t.Errorf("bookURL rejected official %q", ok)
+		}
+	}
+	for _, bad := range []string{
+		"http://evil.test/x.pdf",
+		"http://chap.sch.ir@evil.test/a.pdf",
+		"http://chap.sch.ir:80/sites/default/files/a.pdf",
+		"http://chap.sch.ir/sites/default/files/../a.pdf",
+		"http://chap.sch.ir/sites/default/files/%2E%2E/a.pdf",
+		"http://chap.sch.ir/sites/default/files/a.pdf?proxy=1",
+		"http://chap.sch.ir/sites/default/files/a.html",
+		"http://chap.sch.ir/books/abc",
+	} {
+		if bookURL(bad, "pdf") != "" {
+			t.Errorf("bookURL accepted hostile %q", bad)
+		}
+	}
+
+	// Port of cl_book_public_ip: only global unicast answers.
+	for _, s := range []string{"8.8.8.8", "2.16.1.1"} {
+		if !bookPublicIP(net.ParseIP(s)) {
+			t.Errorf("bookPublicIP rejected %s", s)
+		}
+	}
+	for _, s := range []string{"10.0.0.1", "192.168.1.1", "127.0.0.1", "169.254.1.1",
+		"100.64.0.1", "198.18.0.1", "192.0.2.1", "198.51.100.7", "203.0.113.9", "0.0.0.0", "224.0.0.1"} {
+		if bookPublicIP(net.ParseIP(s)) {
+			t.Errorf("bookPublicIP accepted %s", s)
+		}
+	}
 }
