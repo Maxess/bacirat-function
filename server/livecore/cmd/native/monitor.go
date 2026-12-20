@@ -85,5 +85,7 @@ func (p *portal) closeLesson(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
+	// The monitor closed the class: dim the pupils' join buttons too.
+	p.joinWake()
 	http.Redirect(w, r, "/portal?view=monitor", 303)
 }

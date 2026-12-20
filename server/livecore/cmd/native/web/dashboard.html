@@ -1,8 +1,8 @@
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{or .Brand "دفتر کلاس"}} · {{.Name}}</title><link rel="stylesheet" href="/web/portal.css?v=20261220"><link rel="stylesheet" href="/web/desk.css"><script defer src="/web/desk.js"></script>
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{or .Brand "دفتر کلاس"}} · {{.Name}}</title><link rel="stylesheet" href="/web/portal.css?v=20261221"><link rel="stylesheet" href="/web/desk.css"><script defer src="/web/desk.js"></script><script defer src="/web/join.js?v=1"></script>
 <main class="panel native">{{template "shell" .}}
 {{if not .View}}<h1>{{if .Name}}{{.Name}}، خوش آمدید{{else}}خوش آمدید{{end}}</h1>
 {{if .Pupil}}<section class="join-card">
-{{if .JoinSlot}}<a class="join-now" href="/lesson?slot={{.JoinSlot}}">ورود به کلاس</a><small class="join-hint">الان <bdi>{{.JoinTitle}}</bdi> برقرار است؛ با یک کلیک مستقیم وارد همان کلاس می‌شوید.</small>
+{{if .JoinSlot}}<a class="join-now join-live" href="/lesson?slot={{.JoinSlot}}">ورود به کلاس</a><small class="join-hint">الان <bdi>{{.JoinTitle}}</bdi> برقرار است؛ با یک کلیک مستقیم وارد همان کلاس می‌شوید.</small>
 {{else}}<span class="join-now join-off" aria-disabled="true">ورود به کلاس</span><small class="join-hint">فعلاً کلاسی در حال برگزاری نیست؛ به‌محض شروع زنگ کلاس شما دکمه فعال می‌شود.</small>{{end}}
 </section>{{else}}
 {{range .Groups}}<div class="daybook" data-group="{{.Index}}"><h2>{{.Name}} <small>{{len .List}} زنگ</small></h2>

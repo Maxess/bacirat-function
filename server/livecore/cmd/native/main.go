@@ -83,6 +83,12 @@ type portal struct {
 	schoolCacheValid    bool
 	lessonDir           string
 	resourceDir         string
+	// joinSubs wakes the pupils' «ورود به کلاس» streams the moment a
+	// class opens or closes; joinTick is their recheck period (tests
+	// shrink it).
+	joinMu   sync.Mutex
+	joinSubs map[chan struct{}]struct{}
+	joinTick time.Duration
 }
 type actor struct {
 	Guest         bool
@@ -91,6 +97,9 @@ type actor struct {
 	School        string
 	Slot          string
 	Staff         bool
+	// Veil marks a dashboard-driven entry: the classroom lifts the join
+	// transition's veil on its first paint.
+	Veil bool
 }
 
 func token(n int) string { b := make([]byte, n); rand.Read(b); return hex.EncodeToString(b) }
@@ -240,6 +249,7 @@ func (p *portal) routes() http.Handler {
 	m.Handle("GET /web/", http.FileServerFS(web))
 	m.HandleFunc("POST /login", p.login)
 	m.HandleFunc("GET /portal", p.dashboard)
+	m.HandleFunc("GET /portal/join-events", p.joinEvents)
 	m.HandleFunc("POST /xclass", p.xclass)
 	m.HandleFunc("GET /lesson", p.lesson)
 	m.HandleFunc("POST /lesson", p.lesson)

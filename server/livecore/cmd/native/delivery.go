@@ -8,14 +8,17 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -144,6 +147,108 @@ func (d destination) send(f *os.File, caption string) bool {
 	info := object(res["result"])
 	return res["ok"] == true && receiptID.MatchString(info.S("message_id")) && object(info["chat"]).S("id") == d.chat
 }
+
+// botSendLimit is the bots' 50 MB file ceiling with headroom for the
+// multipart envelope; anything larger travels in numbered parts below it.
+const botSendLimit = 45000000
+
+// mediaDuration reads the container's own duration — a probe, nothing is
+// decoded.
+func mediaDuration(path string) (float64, error) {
+	out, _ := exec.Command("ffmpeg", "-hide_banner", "-i", path).CombinedOutput()
+	m := ffmpegDuration.FindSubmatch(out)
+	if m == nil {
+		return 0, errors.New("no duration")
+	}
+	secs, _ := strconv.ParseFloat(string(m[1]), 64)
+	mins, _ := strconv.ParseFloat(string(m[2]), 64)
+	frac, _ := strconv.ParseFloat(string(m[3]), 64)
+	return secs*3600 + mins*60 + frac, nil
+}
+
+var ffmpegDuration = regexp.MustCompile(`Duration: (\d+):(\d{2}):(\d{2}(?:\.\d+)?)`)
+
+// splitFilm cuts the film into parts of at most limit bytes with a stream
+// copy — no re-encode, so even a long lesson splits in seconds. The cut
+// lands on the first keyframe at or after the ideal boundary (the segment
+// muxer refuses to start a part mid-GOP); the target leaves that keyframe
+// spacing (~17 s at the film's bitrate) as headroom, and every finished
+// part is measured again before it is trusted.
+func splitFilm(src string, limit int64) ([]string, func(), error) {
+	dur, e := mediaDuration(src)
+	if e != nil {
+		return nil, nil, e
+	}
+	st, e := os.Stat(src)
+	if e != nil || st.Size() <= 0 {
+		return nil, nil, errors.New("film")
+	}
+	seg := dur * float64(limit) * 0.92 / float64(st.Size())
+	if seg < 15 {
+		seg = 15
+	}
+	dir, e := os.MkdirTemp("", "baci-parts-")
+	if e != nil {
+		return nil, nil, e
+	}
+	cleanup := func() { os.RemoveAll(dir) }
+	out := filepath.Join(dir, "part%02d.mp4")
+	cmd := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src,
+		"-c", "copy", "-f", "segment", "-segment_time", strconv.FormatFloat(seg, 'f', 1, 64),
+		"-reset_timestamps", "1", "-segment_start_number", "1", out)
+	if b, e := cmd.CombinedOutput(); e != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("split: %v: %s", e, b)
+	}
+	parts, _ := filepath.Glob(filepath.Join(dir, "part*.mp4"))
+	if len(parts) == 0 {
+		cleanup()
+		return nil, nil, errors.New("split produced nothing")
+	}
+	for _, part := range parts {
+		if st, e := os.Stat(part); e != nil || st.Size() <= 0 || st.Size() > limit {
+			cleanup()
+			return nil, nil, errors.New("part over the limit")
+		}
+	}
+	return parts, cleanup, nil
+}
+
+// sendFilm ships the film as one message. Past the bots' ceiling it is
+// cut into numbered parts and every part must land before the delivery
+// may be confirmed.
+func (d destination) sendFilm(path, caption string, size int64) bool {
+	if size <= botSendLimit {
+		f, e := os.Open(path)
+		if e != nil {
+			return false
+		}
+		defer f.Close()
+		return d.send(f, caption)
+	}
+	parts, cleanup, e := splitFilm(path, botSendLimit)
+	if e != nil {
+		return false
+	}
+	defer cleanup()
+	for i, part := range parts {
+		f, e := os.Open(part)
+		if e != nil {
+			return false
+		}
+		text := caption
+		if len(parts) > 1 {
+			text = fmt.Sprintf("%s — بخش %d از %d", caption, i+1, len(parts))
+		}
+		ok := d.send(f, text)
+		f.Close()
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *portal) deliver(w http.ResponseWriter, r *http.Request, id string) {
 	d, ok := p.groups()[r.PostFormValue("target")]
 	if !ok || r.PostFormValue("confirm") != "send" || r.PostFormValue("action") != "send" {
@@ -155,15 +260,9 @@ func (p *portal) deliver(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	defer p.shipping.Unlock()
-	f, e := os.Open(filmPath(id))
-	if e != nil {
+	st, e := os.Stat(filmPath(id))
+	if e != nil || st.Size() <= 0 {
 		w.WriteHeader(404)
-		return
-	}
-	defer f.Close()
-	st, e := f.Stat()
-	if e != nil || st.Size() <= 0 || st.Size() > 45000000 {
-		http.Error(w, "حجم فیلم برای ارسال مستقیم مناسب نیست؛ فایل را دانلود کنید.", 413)
 		return
 	}
 	var title string
@@ -181,7 +280,7 @@ func (p *portal) deliver(w http.ResponseWriter, r *http.Request, id string) {
 		w.WriteHeader(409)
 		return
 	}
-	if d.send(f, fmt.Sprintf("فیلم کلاس %s", title)) {
+	if d.sendFilm(filmPath(id), fmt.Sprintf("فیلم کلاس %s", title), st.Size()) {
 		p.db.Exec(`UPDATE films SET delivery=? WHERE epoch=?`, "ارسال تأیید شد · "+d.Label, id)
 		// Only a confirmed successful send may delete anything: the film and
 		// the session's live-room leftovers leave the disk; the report row

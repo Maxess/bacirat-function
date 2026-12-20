@@ -565,6 +565,13 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		if a.Staff {
 			tmpl = "teacher.html"
 		}
+		// The dashboard's join transition sets a five-second cookie so
+		// the classroom can lift the same veil on its first paint — one
+		// continuous move, consumed here so a later visit stays plain.
+		if _, e := r.Cookie("baci_join_veil"); e == nil && !a.Staff {
+			a.Veil = true
+			http.SetCookie(w, &http.Cookie{Name: "baci_join_veil", Path: "/", MaxAge: -1, Secure: true, SameSite: http.SameSiteLaxMode})
+		}
 		pages.ExecuteTemplate(w, tmpl, a)
 		return
 	}
@@ -668,6 +675,8 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
+	// The class is open: light up every pupil's join button right now.
+	p.joinWake()
 	if b.Epoch != "" && b.Epoch != q.Epoch || (b.Action == "pion-close" || b.Record) && b.Epoch == "" {
 		w.WriteHeader(410)
 		return
@@ -682,6 +691,8 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
 			return
 		}
+		// The class is over: the join button dims on its own again.
+		p.joinWake()
 		// Best-effort archive for the report views; attendanceLoop retries
 		// while the engine journal is still settling.
 		_, _ = p.archiveLesson(q.Epoch)
@@ -729,6 +740,151 @@ func (p *portal) users(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/portal?view=students", 303)
+}
+
+// joinTitle is the JoinSlot caption: subject and class joined, «کلاس شما»
+// when the school provides neither. The dashboard template and the live
+// push share it so the two can never word it differently.
+func joinTitle(subject, class any) string {
+	var parts []string
+	for _, v := range []any{subject, class} {
+		if s, ok := v.(string); ok && s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if len(parts) == 0 {
+		return "کلاس شما"
+	}
+	return strings.Join(parts, " · ")
+}
+
+// joinWake nudges every open «ورود به کلاس» stream; lesson open/close
+// hooks call it so a starting class reaches the pupils' panels without
+// them refreshing anything.
+func (p *portal) joinWake() {
+	p.joinMu.Lock()
+	defer p.joinMu.Unlock()
+	for ch := range p.joinSubs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (p *portal) joinSubscribe() chan struct{} {
+	ch := make(chan struct{}, 1)
+	p.joinMu.Lock()
+	if p.joinSubs == nil {
+		p.joinSubs = map[chan struct{}]struct{}{}
+	}
+	p.joinSubs[ch] = struct{}{}
+	p.joinMu.Unlock()
+	return ch
+}
+
+func (p *portal) joinUnsubscribe(ch chan struct{}) {
+	p.joinMu.Lock()
+	delete(p.joinSubs, ch)
+	p.joinMu.Unlock()
+}
+
+// pupilJoin recomputes the dashboard's JoinSlot target for this session —
+// the same walk the template renders — so the pushed state and a fresh
+// page load can never disagree.
+func (p *portal) pupilJoin(r *http.Request) (slot, title string, pupil bool) {
+	u := p.requestSchoolSession(r)
+	if u == nil || u.Role != "student" || u.School == nil {
+		return "", "", false
+	}
+	s := u.School
+	active := map[string]bool{}
+	rs, e := p.db.Query(`SELECT slot FROM lessons WHERE closed=0 AND deadline>unixepoch()`)
+	if e != nil {
+		return "", "", true
+	}
+	for rs.Next() {
+		var key string
+		if rs.Scan(&key) == nil {
+			active[key] = true
+		}
+	}
+	rs.Close()
+	for _, v := range s.Slots {
+		if v.S("academic_year") != s.Year || !u.allows(v) {
+			continue
+		}
+		if active[s.Version+":"+v.S("id")] {
+			return v.S("id"), joinTitle(v.S("subject_name"), v.S("class_name")), true
+		}
+	}
+	for _, v := range p.virtualSlots(s) {
+		if !u.allows(v) {
+			continue
+		}
+		if active[s.Version+":"+v.S("id")] {
+			return v.S("id"), joinTitle(v.S("subject_name"), v.S("class_name")), true
+		}
+	}
+	return "", "", true
+}
+
+// joinEvents is the pupil panel's live join button: one server-sent
+// stream per open dashboard. The page never polls — it reacts to a push
+// from the class the moment a lesson opens or closes, and a slow recheck
+// only covers deadlines that pass on their own.
+func (p *portal) joinEvents(w http.ResponseWriter, r *http.Request) {
+	flush, ok := w.(http.Flusher)
+	if !ok {
+		w.WriteHeader(503)
+		return
+	}
+	if _, _, pupil := p.pupilJoin(r); !pupil {
+		w.WriteHeader(403)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Write([]byte("retry: 3000\n\n"))
+	emit := func(slot, title string) {
+		b, _ := json.Marshal(response{"slot": slot, "title": title})
+		fmt.Fprintf(w, "data: %s\n\n", b)
+		flush.Flush()
+	}
+	slot, title, _ := p.pupilJoin(r)
+	last := slot + "\x00" + title
+	emit(slot, title)
+	tick := p.joinTick
+	if tick <= 0 {
+		tick = 5 * time.Second
+	}
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	sub := p.joinSubscribe()
+	defer p.joinUnsubscribe(sub)
+	ping := 0
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-t.C:
+		case <-sub:
+		}
+		slot, title, pupil := p.pupilJoin(r)
+		if !pupil {
+			return
+		}
+		if cur := slot + "\x00" + title; cur != last {
+			last = cur
+			emit(slot, title)
+		}
+		if ping++; ping%6 == 0 {
+			w.Write([]byte(":_ping\n\n"))
+			flush.Flush()
+		}
+	}
 }
 
 func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -835,17 +991,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			for _, item := range items {
 				if item["Group"] == 0 {
 					data["JoinSlot"] = item["ID"]
-					var parts []string
-					for _, key := range []string{"Subject", "Class"} {
-						if s, ok := item[key].(string); ok && s != "" {
-							parts = append(parts, s)
-						}
-					}
-					title := strings.Join(parts, " · ")
-					if title == "" {
-						title = "کلاس شما"
-					}
-					data["JoinTitle"] = title
+					data["JoinTitle"] = joinTitle(item["Subject"], item["Class"])
 					break
 				}
 			}
