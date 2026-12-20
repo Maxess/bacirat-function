@@ -308,6 +308,21 @@ func TestFinishedBoardKeep(t *testing.T) {
 	if !strings.Contains(body, `"keep":true`) {
 		t.Fatalf("teacher got no keep snapshot: %s", body)
 	}
+	// With repeat enabled the staff seat must get the waiting state so the
+	// class page offers the centered «شروع زنگ» button again — the bell
+	// can be held again instead of only read.
+	var origFeatures string
+	f.db.QueryRow(`SELECT coalesce(features,'{}') FROM preferences WHERE id=1`).Scan(&origFeatures)
+	if _, e := f.db.Exec(`UPDATE preferences SET features='{"repeatBells":true}' WHERE id=1`); e != nil {
+		t.Fatal(e)
+	}
+	body = f.do(teacher, "POST", "/lesson?slot=28", `{"action":"pion-ticket"}`, 200)
+	if !strings.Contains(body, `"waiting":true`) || strings.Contains(body, `"keep":true`) {
+		t.Fatalf("repeat-enabled teacher got no start path: %s", body)
+	}
+	if _, e := f.db.Exec(`UPDATE preferences SET features=? WHERE id=1`, origFeatures); e != nil {
+		t.Fatal(e)
+	}
 	// Pupils keep waiting — the board is supervision-side reading only.
 	student := ids["student"]
 	body = f.do(student, "POST", "/lesson?slot=28", `{"action":"pion-ticket"}`, 200)

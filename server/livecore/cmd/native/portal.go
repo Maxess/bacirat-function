@@ -622,7 +622,10 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			// readable for 20 minutes so a disconnected teacher can reopen
 			// the class and see what was written. Pupils keep waiting — this
 			// is supervision-side reading, not a way back into the room.
-			if a.Staff && !b.Record {
+			// With repeat enabled the staff seat must instead get the
+			// waiting state, so the class page shows the centered start
+			// button and the bell can be held again.
+			if a.Staff && !b.Record && !opt.RepeatBells {
 				if snap, ok := p.finishedBoard(key); ok {
 					out.Encode(response{"ok": true, "keep": true, "snapshot": snap})
 					return
@@ -761,7 +764,7 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	// CanJoin drives the «ورود/مشاهدهٔ کلاس» links on every schedule card.
 	// Local staff-2 (u == nil, admin == true) must get them too — otherwise
 	// the admin who set the school up sees the timetable as dead text.
-	data := response{"Manager": u != nil && u.Role == "admin", "CanJoin": u != nil || admin, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher", "Brand": p.brand(), "School": p.brand()}
+	data := response{"Manager": u != nil && u.Role == "admin", "CanJoin": u != nil || admin, "Name": name, "Admin": admin, "View": view, "Teacher": u != nil && u.Role == "teacher", "Pupil": u != nil && u.Role == "student", "Brand": p.brand(), "School": p.brand()}
 	var items []response
 	active := map[string]string{}
 	titles := map[string]string{}
@@ -825,6 +828,28 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			items = append(items, response{"Group": group, "Label": "", "Available": true, "ID": v.S("id"), "Day": "", "Period": "", "Class": v.S("class_name"), "Subject": v.S("subject_name")})
 		}
 		data["Slots"] = items
+		// A pupil's board is one «ورود به کلاس» button — no timetable to
+		// mis-tap. It targets the room running right now among the slots
+		// allows() already restricted to this pupil's own class and grade.
+		if u != nil && u.Role == "student" {
+			for _, item := range items {
+				if item["Group"] == 0 {
+					data["JoinSlot"] = item["ID"]
+					var parts []string
+					for _, key := range []string{"Subject", "Class"} {
+						if s, ok := item[key].(string); ok && s != "" {
+							parts = append(parts, s)
+						}
+					}
+					title := strings.Join(parts, " · ")
+					if title == "" {
+						title = "کلاس شما"
+					}
+					data["JoinTitle"] = title
+					break
+				}
+			}
+		}
 		var groups []response
 		for i, title := range []string{"در حال برگزاری", "برنامهٔ امروز", "سایر زنگ‌های هفته"} {
 			var list []response

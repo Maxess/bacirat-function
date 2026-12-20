@@ -236,3 +236,11 @@ main .grid section:has(>a:last-child):hover{box-shadow:0 8px 24px #153b3517;bord
 .chip.warn{background:#fdf1de;color:#8a5a12}
 .chip.bad{background:#fbe9e8;color:#9c3540}
 .chip.wrap{white-space:normal}
+
+/* Pupil board: one «ورود به کلاس» button into the class running right now. */
+.join-card{display:grid;place-items:center;gap:16px;text-align:center;margin-block:7vh 40px;padding:clamp(30px,7vw,72px) clamp(20px,4vw,44px);background:var(--surface);border:1px solid var(--edge);border-radius:22px;box-shadow:var(--soft)}
+.join-now{display:inline-flex;align-items:center;justify-content:center;min-height:66px;padding:14px 48px;font-size:1.3rem;font-weight:700;border-radius:18px;background:var(--accent);color:#fff;text-decoration:none;box-shadow:0 14px 34px #12635636;transition:filter .16s,transform .16s}
+.join-now:hover{filter:brightness(1.09);transform:translateY(-2px)}
+.join-now.join-off{background:var(--panel);color:var(--muted);border:1px dashed var(--edge);box-shadow:none;cursor:not-allowed}
+.join-hint{color:var(--muted);font-size:.95rem;max-width:34rem}
+.join-hint bdi{color:var(--accent);font-weight:700}

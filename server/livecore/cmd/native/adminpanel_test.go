@@ -123,22 +123,24 @@ func TestTeacherWeeklyShowsOnlyToday(t *testing.T) {
 			t.Fatalf("%s sees the rest-of-the-week group: %s", role, page)
 		}
 	}
+	// The pupil's board is the single «ورود به کلاس» button — no
+	// timetable at all, so no bell can be tapped by mistake (nothing is
+	// running in this fixture, so no join link either).
+	if !strings.Contains(student, "ورود به کلاس") || strings.Contains(student, "slot=28") {
+		t.Fatalf("pupil board must be the single join button: %s", student)
+	}
 	now := time.Now().In(tehran)
 	if sameDay("شنبه", now) {
-		// Today is the fixture's day: the bell must be startable/joinable.
-		for role, page := range map[string]string{"teacher": teacher, "student": student} {
-			if !strings.Contains(page, "slot=28") {
-				t.Fatalf("%s cannot reach today's bell: %s", role, page)
-			}
+		// Today is the fixture's day: the teacher must reach the bell.
+		if !strings.Contains(teacher, "slot=28") {
+			t.Fatalf("teacher cannot reach today's bell: %s", teacher)
 		}
 		return
 	}
-	// Any other day: the other-day bell is out of the teacher's and the
-	// pupil's way but still listed for the admin.
-	for role, page := range map[string]string{"teacher": teacher, "student": student} {
-		if strings.Contains(page, "slot=28") {
-			t.Fatalf("%s sees another day's bell: %s", role, page)
-		}
+	// Any other day: the other-day bell is out of the teacher's way but
+	// still listed for the admin.
+	if strings.Contains(teacher, "slot=28") {
+		t.Fatalf("teacher sees another day's bell: %s", teacher)
 	}
 	admin := f.do(ids["super"], "GET", "/portal", "", 200)
 	if !strings.Contains(admin, "سایر زنگ‌های هفته") || !strings.Contains(admin, "slot=28") {

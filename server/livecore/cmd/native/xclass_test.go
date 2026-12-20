@@ -77,9 +77,11 @@ func TestXClass(t *testing.T) {
 	// virtual rooms stay off it until a lesson runs there (the grade room
 	// additionally requires a matching grade — "A" carries none).
 	stuPage := f.do(id["student"], http.MethodGet, "/portal", "", 200)
-	onSaturday := sameDay("شنبه", time.Now().In(tehran))
-	if strings.Contains(stuPage, "ریاضی") != onSaturday {
-		t.Fatal("pupil's board does not follow the today-only rule")
+	if !strings.Contains(stuPage, "ورود به کلاس") {
+		t.Fatal("pupil board misses the join button")
+	}
+	if strings.Contains(stuPage, "ریاضی") || strings.Contains(stuPage, "slot=28") {
+		t.Fatal("pupil must not get a timetable to mis-tap")
 	}
 	if strings.Contains(stuPage, "کلاس کلی") {
 		t.Fatal("general class visible to a pupil before it runs")

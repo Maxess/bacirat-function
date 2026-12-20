@@ -1,10 +1,15 @@
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{or .Brand "دفتر کلاس"}} · {{.Name}}</title><link rel="stylesheet" href="/web/portal.css?v=20261220"><link rel="stylesheet" href="/web/desk.css"><script defer src="/web/desk.js"></script>
 <main class="panel native">{{template "shell" .}}
 {{if not .View}}<h1>{{if .Name}}{{.Name}}، خوش آمدید{{else}}خوش آمدید{{end}}</h1>
+{{if .Pupil}}<section class="join-card">
+{{if .JoinSlot}}<a class="join-now" href="/lesson?slot={{.JoinSlot}}">ورود به کلاس</a><small class="join-hint">الان <bdi>{{.JoinTitle}}</bdi> برقرار است؛ با یک کلیک مستقیم وارد همان کلاس می‌شوید.</small>
+{{else}}<span class="join-now join-off" aria-disabled="true">ورود به کلاس</span><small class="join-hint">فعلاً کلاسی در حال برگزاری نیست؛ به‌محض شروع زنگ کلاس شما دکمه فعال می‌شود.</small>{{end}}
+</section>{{else}}
 {{range .Groups}}<div class="daybook" data-group="{{.Index}}"><h2>{{.Name}} <small>{{len .List}} زنگ</small></h2>
 {{range .List}}<article><h3><bdi>{{.Class}}</bdi></h3><div class="periods"><p>{{if .Day}}<span>{{.Day}} · زنگ {{.Period}}</span>{{end}} <bdi>{{.Subject}}</bdi></p>{{if .Label}}<small><bdi dir="ltr">{{.Label}}</bdi></small>{{end}}</div>
 {{if $.CanJoin}}<a href="/lesson?slot={{.ID}}">{{if eq .Group 0}}ورود به کلاس{{else}}مشاهدهٔ کلاس{{end}} <span aria-hidden="true">←</span></a>{{end}}</article>{{end}}</div>
 {{else}}<section>برنامه‌ای پیدا نشد. {{if .Admin}}<a href="/admin/settings">دریافت اطلاعات از مدرسه ←</a>{{end}}</section>{{end}}
+{{end}}
 {{else if and .Admin (eq .View "monitor")}}{{template "monitor.html" .}}
 {{else if eq .View "reports"}}<h1>گزارش حضور</h1><div class="page-tools">{{if .Back}}<a href="?page={{.Prev}}">صفحه قبل</a>{{end}} {{if .More}}<a href="?page={{.Next}}">صفحه بعد</a>{{end}}<button id="print">چاپ گزارش‌ها</button></div>{{range .Reports}}<details class="session"><summary><span class="s-title">{{.Title}}</span><bdi class="s-date">{{.Date}}</bdi>{{if not .Pending}}<span class="chip">{{len .People}} نفر</span>{{end}}{{if .Recorded}}<span class="chip">درخواست ضبط</span>{{end}}{{if .Sent}}<span class="chip ok">ارسال تأیید شد</span>{{end}}</summary><div class="session-body"><p class="meta">{{if .Recorded}}درخواست ضبط خام · {{end}}حداقل حضور: {{.Min}} دقیقه</p>{{if .Pending}}<p>گزارش آماده نیست.</p>{{else}}{{range .People}}<div class="line"><b>{{.Name}}</b><span>{{.Min}} دقیقه</span>{{if .Present}}حاضر{{else}}<em>غایب</em>{{end}}</div>{{else}}<p>فهرست دانش‌آموزان در دسترس نیست.</p>{{end}}{{end}}
 {{if .Sent}}<p>{{if .Virtual}}گزارش در پورتال ثبت شد؛ به مدرسه ارسال نمی‌شود.{{else}}دریافت گزارش توسط مدرسه تأیید شد.{{end}}</p>{{else if and $.Admin .Ready}}<form action="/admin/send" method="post"><input type="hidden" name="epoch" value="{{.Epoch}}"><label><input type="checkbox" required name="confirm" value="send"> گزارش بررسی شد. ممکن است ربات مدرسه برای گروه‌ها پیام واقعی بفرستد.</label><button>ارسال گزارش به مدرسه</button></form>{{end}}</div></details>{{else}}<p>گزارشی وجود ندارد.</p>{{end}}

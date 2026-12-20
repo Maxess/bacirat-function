@@ -89,6 +89,7 @@ type filmPane struct {
 	cell  filmRect
 	matte filmRect // region the video is fitted into
 	title bool     // stage chrome carries the title rule above the matte
+	label string   // pane title text drawn above the matte
 }
 
 type filmLayout struct {
@@ -96,39 +97,111 @@ type filmLayout struct {
 	gallery []filmPane // bottom webcam strip, only beside stage content
 }
 
-// planFilm classifies the recorded tracks into the old format's regions.
+// planFilm classifies the recorded tracks into the old format's regions,
+// following frame.js's presentation rules: a board or shared screen alone
+// fills the stage, the two sit as halves (screen left, board right), the
+// teacher-like camera joins the board as halves or fills the stage alone,
+// and every remaining webcam keeps a fixed seat in the bottom gallery.
+// Without role metadata the archive reads "teacher-like" as the camera
+// covering nearly the whole lesson — student cams come and go.
 func planFilm(list []segment) filmLayout {
-	var stageIdx, camIdx []int
+	var screenIdx, boardIdx, camIdx []int
+	var first, last int64
 	for i, t := range list {
+		if i == 0 || t.start < first {
+			first = t.start
+		}
+		last = max(last, t.end)
 		switch t.kind {
-		case 4, 64: // Screen, ArchiveBoard
-			stageIdx = append(stageIdx, i)
+		case 4: // Screen
+			screenIdx = append(screenIdx, i)
+		case 64: // ArchiveBoard
+			boardIdx = append(boardIdx, i)
 		case 2: // Camera
 			camIdx = append(camIdx, i)
 		}
 	}
 	var l filmLayout
-	if len(stageIdx) == 0 && len(camIdx) == 0 {
+	if len(screenIdx) == 0 && len(boardIdx) == 0 && len(camIdx) == 0 {
 		return l
 	}
-	withGallery := len(stageIdx) > 0 && len(camIdx) > 0
+	primaryCam := -1
+	if span := last - first; span > 0 {
+		bestCov := int64(-1)
+		for _, i := range camIdx {
+			cov := min(list[i].end, last) - max(list[i].start, first)
+			if cov*10 >= span*7 && cov > bestCov {
+				bestCov, primaryCam = cov, i
+			}
+		}
+	}
+	stageSet := map[int]bool{}
+	switch {
+	case len(screenIdx) == 0 && len(boardIdx) == 0:
+		// Cameras only: the teacher-like one goes large, the rest to the
+		// gallery; with no candidate every camera grids on the stage.
+		if primaryCam >= 0 {
+			stageSet[primaryCam] = true
+		} else {
+			for _, i := range camIdx {
+				stageSet[i] = true
+			}
+		}
+	case len(screenIdx) == 0 && primaryCam >= 0:
+		// Camera + board, no shared screen: halves, camera left.
+		stageSet[primaryCam] = true
+		fallthrough
+	default:
+		for _, i := range screenIdx {
+			stageSet[i] = true
+		}
+		for _, i := range boardIdx {
+			stageSet[i] = true
+		}
+	}
+	var stageIdx, galleryIdx []int
+	for i := range list {
+		if stageSet[i] {
+			stageIdx = append(stageIdx, i)
+		}
+	}
+	for _, i := range camIdx {
+		if !stageSet[i] {
+			galleryIdx = append(galleryIdx, i)
+		}
+	}
 	stage := filmRect{filmMargin, filmTop, filmW - 2*filmMargin, filmH - filmFooter - filmTop}
-	if withGallery {
+	if len(galleryIdx) > 0 {
 		stage.h = filmH - filmFooter - filmGalleryH - filmGap - filmTop
 	}
 	if len(stageIdx) > 0 {
 		laneOf, n := filmLanes(stageIdx, list)
-		l.stage = filmPanes(stageIdx, laneOf, stageLaneOrder(stageIdx, laneOf, n, list), stageCells(stage, n), true)
-	} else {
-		laneOf, n := filmLanes(camIdx, list)
-		l.stage = filmPanes(camIdx, laneOf, laneSeq(n), cameraCells(stage, n), false)
+		cells := stageCells(stage, n)
+		title := true
+		if len(screenIdx) == 0 && len(boardIdx) == 0 && primaryCam < 0 {
+			// The camera grid keeps tile chrome, like the gallery.
+			cells, title = cameraCells(stage, n), false
+		}
+		l.stage = filmPanes(stageIdx, laneOf, stageLaneOrder(stageIdx, laneOf, n, list), cells, title, list)
 	}
-	if withGallery {
+	if len(galleryIdx) > 0 {
 		gal := filmRect{filmMargin + 12, filmH - filmFooter - filmGalleryH + 12, filmW - 2*filmMargin - 178, filmGalleryH - 24}
-		laneOf, n := filmLanes(camIdx, list)
-		l.gallery = filmPanes(camIdx, laneOf, laneSeq(n), cameraCells(gal, n), false)
+		laneOf, n := filmLanes(galleryIdx, list)
+		l.gallery = filmPanes(galleryIdx, laneOf, laneSeq(n), cameraCells(gal, n), false, list)
 	}
 	return l
+}
+
+// paneLabel is the old frame's title for each source kind.
+func paneLabel(kind int) string {
+	switch kind {
+	case 4:
+		return "صفحهٔ مشترک"
+	case 2:
+		return "دوربین دبیر"
+	default:
+		return "تختهٔ کلاس"
+	}
 }
 
 // filmLanes gives each track the first lane whose previous occupant ended
@@ -159,20 +232,23 @@ func laneSeq(n int) []int {
 	return order
 }
 
-// stageLaneOrder puts a lane that ever carried the shared screen on the
-// left, like the old format's primary pane, then keeps start order.
+// stageLaneOrder places lanes like the old format's halves: shared screens
+// leftmost, then the teacher-like camera, then boards; start order breaks
+// ties inside each group.
 func stageLaneOrder(idxs []int, laneOf map[int]int, n int, list []segment) []int {
-	hasScreen := map[int]bool{}
+	prio := map[int]int{4: 0, 2: 1, 64: 2}
+	lanePrio := map[int]int{}
 	for _, i := range idxs {
-		if list[i].kind == 4 {
-			hasScreen[laneOf[i]] = true
+		p, ok := lanePrio[laneOf[i]]
+		if !ok || prio[list[i].kind] < p {
+			lanePrio[laneOf[i]] = prio[list[i].kind]
 		}
 	}
 	order := laneSeq(n)
 	sort.SliceStable(order, func(a, b int) bool {
 		la, lb := order[a], order[b]
-		if hasScreen[la] != hasScreen[lb] {
-			return hasScreen[la]
+		if lanePrio[la] != lanePrio[lb] {
+			return lanePrio[la] < lanePrio[lb]
 		}
 		return la < lb
 	})
@@ -181,7 +257,7 @@ func stageLaneOrder(idxs []int, laneOf map[int]int, n int, list []segment) []int
 
 // filmPanes places every track of every lane into that lane's cell; tracks
 // sharing a lane share the cell but keep their own enable window.
-func filmPanes(idxs []int, laneOf map[int]int, order []int, cells []filmRect, title bool) []filmPane {
+func filmPanes(idxs []int, laneOf map[int]int, order []int, cells []filmRect, title bool, list []segment) []filmPane {
 	var out []filmPane
 	for pos, lane := range order {
 		if pos >= len(cells) {
@@ -193,10 +269,12 @@ func filmPanes(idxs []int, laneOf map[int]int, order []int, cells []filmRect, ti
 			}
 			cell := cells[pos]
 			matte := cell
+			label := ""
 			if title {
 				matte = filmRect{cell.x + 10, cell.y + 46, max(1, cell.w-20), max(1, cell.h-56)}
+				label = paneLabel(list[i].kind)
 			}
-			out = append(out, filmPane{in: i, cell: cell, matte: matte, title: title})
+			out = append(out, filmPane{in: i, cell: cell, matte: matte, title: title, label: label})
 		}
 	}
 	return out
@@ -266,10 +344,21 @@ func filmBox(r filmRect, color string, fill bool) string {
 	return fmt.Sprintf("drawbox=x=%d:y=%d:w=%d:h=%d:color=%s:t=2", r.x, r.y, r.w, r.h, color)
 }
 
-// filmChrome draws the old format's static chrome: header rule and logo
-// mark, stage panes with title rule and matte, the gallery shell with its
-// label divider, and one fixed tile per lane (empty lanes keep their seat).
-func filmChrome(l filmLayout) []string {
+// filmTexts carries the old frame's wording into drawtext: fonts and a
+// scratch directory for text files (empty = chrome without wording).
+type filmTexts struct {
+	scratch     string
+	fontRegular string
+	fontBold    string
+	school      string
+	subject     string
+}
+
+// filmChrome draws the old format's static chrome: header rule, logo mark
+// and wording (credit pill, school · brand · subject), stage panes with
+// title, rule and matte, the gallery shell with its «وب‌کم‌ها» labels, and
+// one fixed tile per lane (empty lanes keep their seat).
+func filmChrome(l filmLayout, tx filmTexts) []string {
 	boxes := []string{
 		filmBox(filmRect{filmMargin, 55, filmW - 2*filmMargin, 1}, "0x304460", true),
 		filmBox(filmRect{filmW - filmMargin - 34, 12, 34, 34}, "0x1d4a53", true),
@@ -301,15 +390,98 @@ func filmChrome(l filmLayout) []string {
 		seen[p.cell] = true
 		boxes = append(boxes, filmBox(p.cell, "0x0b1527", true), filmBox(p.cell, "0x314563", false))
 	}
+	// Wording: everything frame.js wrote in text, as drawtext over the
+	// chrome. Each string lives in a scratch file so no quoting reaches
+	// the filter graph, and text_w right-aligns RTL like the canvas did.
+	write := func(name, content string) string {
+		if tx.scratch == "" || content == "" {
+			return ""
+		}
+		path := filepath.Join(tx.scratch, name+".txt")
+		if os.WriteFile(path, []byte(content), 0o600) != nil {
+			return ""
+		}
+		return path
+	}
+	draw := func(font, file, x string, y, size int, color string, extra ...string) string {
+		if font == "" || file == "" {
+			return ""
+		}
+		args := []string{fmt.Sprintf("fontfile=%s", font), fmt.Sprintf("textfile=%s", file),
+			fmt.Sprintf("x=%s", x), fmt.Sprintf("y=%d", y), fmt.Sprintf("fontsize=%d", size),
+			fmt.Sprintf("fontcolor=%s", color)}
+		args = append(args, extra...)
+		return "drawtext=" + strings.Join(args, ":")
+	}
+	if s := draw(tx.fontRegular, write("credit", "طراحی و توسعه : سید مهدی بیات"), "24", 13, 16, "0xbfe4ff",
+		"box=1", "boxcolor=0x1f3450", "boxborderw=8"); s != "" {
+		boxes = append(boxes, s)
+	}
+	head := []string{}
+	for _, part := range []string{tx.school, "کلاس مجازی", tx.subject} {
+		if part != "" {
+			head = append(head, part)
+		}
+	}
+	if s := draw(tx.fontBold, write("header", strings.Join(head, " · ")), "w-72-text_w", 18, 22, "0xf2f7ff"); s != "" {
+		boxes = append(boxes, s)
+	}
+	seen = map[filmRect]bool{}
+	for _, p := range l.stage {
+		if !p.title || p.label == "" || seen[p.cell] {
+			continue
+		}
+		seen[p.cell] = true
+		boxes = append(boxes, filmBox(filmRect{p.cell.x + p.cell.w - 20, p.cell.y + 16, 7, 7}, "0x66e1ca", true))
+		if s := draw(tx.fontBold, write("pane-"+p.label, p.label),
+			fmt.Sprintf("%d-text_w", p.cell.x+p.cell.w-32), p.cell.y+10, 17, "0xe6efff"); s != "" {
+			boxes = append(boxes, s)
+		}
+	}
+	if len(l.gallery) > 0 {
+		galleryY := filmH - filmFooter - filmGalleryH
+		boxes = append(boxes, filmBox(filmRect{filmW - filmMargin - 27, galleryY + 27, 7, 7}, "0xa99cf8", true))
+		if s := draw(tx.fontBold, write("gallery-title", "وب‌کم‌ها"), "w-62-text_w", galleryY+22, 17, "0xe6efff"); s != "" {
+			boxes = append(boxes, s)
+		}
+		if s := draw(tx.fontRegular, write("gallery-sub", "نمای کلاس"), "w-48-text_w", galleryY+51, 14, "0xa5b7d1"); s != "" {
+			boxes = append(boxes, s)
+		}
+	}
 	return boxes
 }
 
+// filmFonts unpacks the embedded Persian fonts next to the encode so
+// drawtext can shape the old frame's wording.
+func filmFonts(scratch string) (string, string) {
+	var out [2]string
+	for i, name := range []string{"web/Shabnam-FD.ttf", "web/Shabnam-Bold-FD.ttf"} {
+		data, err := web.ReadFile(name)
+		if err != nil {
+			return "", ""
+		}
+		dst := filepath.Join(scratch, filepath.Base(name))
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			return "", ""
+		}
+		out[i] = dst
+	}
+	return out[0], out[1]
+}
+
 // Use one low-priority encoder. No client-supplied paths or filter expressions.
-func render(ctx context.Context, dir string) error {
+func render(ctx context.Context, dir, school, subject string) error {
 	list, start, end, e := tracks(dir)
 	if e != nil {
 		return e
 	}
+	scratch, e := os.MkdirTemp(dir, ".encode-")
+	if e != nil {
+		return e
+	}
+	defer os.RemoveAll(scratch)
+	tmp := filepath.Join(scratch, "film.mp4")
+	regular, bold := filmFonts(scratch)
 	duration := float64(end-start) / 1000
 	args := []string{"-nostdin", "-v", "error", "-xerror", "-filter_complex_threads", "1"}
 	var graph []string
@@ -326,7 +498,7 @@ func render(ctx context.Context, dir string) error {
 	// track into its lane's matte, with the original enable windows.
 	layout := planFilm(list)
 	scene := "v0"
-	if chrome := filmChrome(layout); len(chrome) > 0 {
+	if chrome := filmChrome(layout, filmTexts{scratch: scratch, fontRegular: regular, fontBold: bold, school: school, subject: subject}); len(chrome) > 0 {
 		graph = append(graph, "[v0]"+strings.Join(chrome, ",")+"[vc]")
 		scene = "vc"
 	}
@@ -338,12 +510,6 @@ func render(ctx context.Context, dir string) error {
 			fmt.Sprintf("[%s][s%d]overlay=%d+(%d-w)/2:%d+(%d-h)/2:enable='gte(t,%.3f)*lt(t,%.3f)':eof_action=repeat[c%d]", scene, j, p.matte.x, p.matte.w, p.matte.y, p.matte.h, float64(t.start-start)/1000, float64(t.end-start)/1000, j))
 		scene = fmt.Sprintf("c%d", j)
 	}
-	scratch, e := os.MkdirTemp(dir, ".encode-")
-	if e != nil {
-		return e
-	}
-	defer os.RemoveAll(scratch)
-	tmp := filepath.Join(scratch, "film.mp4")
 	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-threads", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
 	cmd := exec.CommandContext(ctx, "nice", append([]string{"-n", "12", "ffmpeg"}, args...)...)
 	cmd.Stderr = os.Stderr
@@ -387,8 +553,13 @@ func (p *portal) encodeNext(ctx context.Context) {
 	defer func() { p.encoderMu.Lock(); p.encoding = ""; p.stopEncoder = nil; p.encoderMu.Unlock() }()
 	state := "ready"
 	if _, e := os.Stat(filmPath(id)); e != nil {
-
-		if render(timeout, dir) != nil {
+		var title string
+		p.db.QueryRow(`SELECT title FROM lessons WHERE epoch=?`, id).Scan(&title)
+		_, subject, _ := strings.Cut(title, " · ")
+		if subject == "" {
+			subject = title
+		}
+		if render(timeout, dir, p.brand(), subject) != nil {
 			if ctx.Err() != nil {
 				return
 			}
