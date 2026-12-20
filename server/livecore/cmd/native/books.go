@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"baci/livecore"
 )
 
 var resource = regexp.MustCompile(`^(runtime/pdf(\.worker)?\.min\.mjs|(cmaps|standard_fonts|wasm|iccs)/[a-zA-Z0-9_.-]+\.(bcmap|pfb|ttf|wasm|icc|js))$`)
@@ -82,6 +84,24 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 		w.WriteHeader(403)
 		return
 	}
+	// Class42 cl_check_live + content.php: live-room content (document
+	// bytes and metadata, the lesson's file list, the shelf and book
+	// selection) only for identities seated in this room — a slot page
+	// alone never opens the doorway. The class library panel
+	// (pion-resources*) stays a panel action like class-files.php.
+	identity := u.Role + "-" + u.ID
+	var gate livecore.DocGate
+	switch b.Action {
+	case "pion-document", "pion-docinfo", "pion-docs", "pion-books", "pion-select":
+		if p.g != nil {
+			var err error
+			gate, err = p.g.DocGate(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, identity)
+			if err != nil || !gate.Seated {
+				w.WriteHeader(403)
+				return
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	out := json.NewEncoder(w)
 	if b.Action == "pion-books" {
@@ -125,7 +145,7 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 		return
 	}
 	if b.Action == "pion-docinfo" || strings.HasPrefix(b.Book, "doc-") {
-		p.doc(w, b, epoch)
+		p.doc(w, b, epoch, u, gate, identity)
 		return
 	}
 	v, ok := p.books[b.Book]
@@ -353,7 +373,7 @@ func (p *portal) copyResourceDoc(class, from, epoch, to string, bytes int64) err
 
 // doc serves lesson-scoped uploads (doc-<32 hex>) over the same ranged
 // contract as textbooks, so PDF.js and the image path share one reader.
-func (p *portal) doc(w http.ResponseWriter, b lessonInput, epoch string) {
+func (p *portal) doc(w http.ResponseWriter, b lessonInput, epoch string, u *person, gate livecore.DocGate, identity string) {
 	id := strings.TrimPrefix(b.Book, "doc-")
 	if len(id) != 32 {
 		w.WriteHeader(404)
@@ -362,6 +382,20 @@ func (p *portal) doc(w http.ResponseWriter, b lessonInput, epoch string) {
 	var mime string
 	var bytes int
 	if p.db.QueryRow(`SELECT mime,bytes FROM docs WHERE doc=? AND epoch=?`, id, epoch).Scan(&mime, &bytes) != nil {
+		w.WriteHeader(404)
+		return
+	}
+	// Class42 content.php: a pupil reads only the document currently on
+	// the board ($state['doc']); staff read every upload of the lesson.
+	// Vetted library copies (docs.resource) stay with the board
+	// presenter (cl_controls_board) — even for staff.
+	if u.Role != "teacher" && u.Role != "admin" && gate.PageBook != "doc-"+id {
+		w.WriteHeader(404)
+		return
+	}
+	var source string
+	p.db.QueryRow(`SELECT coalesce(resource,'') FROM docs WHERE doc=? AND epoch=?`, id, epoch).Scan(&source)
+	if source != "" && gate.Presenter != identity {
 		w.WriteHeader(404)
 		return
 	}

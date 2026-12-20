@@ -110,6 +110,11 @@ func TestBoardUpload(t *testing.T) {
 		t.Fatalf("range read: %q", rangeBody)
 	}
 
+	// Class42 cl_check_live: even staff without a seat never read the
+	// live lesson's documents — a slot page is not a seat.
+	f.do(ids["manager"], "POST", "/lesson?slot="+slot.S("id"), `{"action":"pion-docinfo","epoch":"up1","book":"`+book+`"}`, 403)
+	f.do(ids["manager"], "POST", "/lesson?slot="+slot.S("id"), `{"action":"pion-document","epoch":"up1","book":"`+book+`","offset":0,"length":9}`, 403)
+
 	// A session without a seat, an unknown file type and the budget all refuse.
 	if got := upload(ids["student"], "other.pdf", pdf, "1"); got.Code != 403 {
 		t.Fatalf("unseated upload: %d", got.Code)

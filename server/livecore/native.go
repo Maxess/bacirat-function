@@ -21,6 +21,37 @@ func (g *Gateway) Admitted(k Key, user string) bool {
 	})
 	return held
 }
+// DocGate carries the live-room facts that Class42 content.php checks
+// before serving anything: membership (cl_check_live / cl_entered), the
+// document on the board right now ($state['doc']) and the current board
+// presenter (cl_controls_board).
+type DocGate struct {
+	Seated    bool
+	PageBook  string
+	Presenter string
+}
+
+// DocGate reports those facts for one identity. A missing room is an
+// error: content never ships through an empty doorway.
+func (g *Gateway) DocGate(k Key, user string) (DocGate, error) {
+	if !valid(k.Lesson) || !valid(k.Epoch) {
+		return DocGate{}, ErrInvalid
+	}
+	g.core.mu.Lock()
+	r := g.core.rooms[k.Lesson]
+	g.core.mu.Unlock()
+	if r == nil || r.key != k {
+		return DocGate{}, ErrClosed
+	}
+	var out DocGate
+	err := r.do(func(st *state) error {
+		_, out.Seated = st.people[user]
+		out.PageBook = st.page.Book
+		out.Presenter = st.boardPresenter()
+		return nil
+	})
+	return out, err
+}
 func (g *Gateway) EndNative(k Key) error {
 	return g.retire(Request{Lesson: k.Lesson, Epoch: k.Epoch}, true)
 }

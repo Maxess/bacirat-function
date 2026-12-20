@@ -471,3 +471,40 @@ func TestSetQualityParity(t *testing.T) {
 	}
 	c.Stop()
 }
+
+// Class42 content.php gates (L88): DocGate reports seat, the document on
+// the board and the presenter — the facts behind cl_check_live,
+// $state['doc'] and cl_controls_board.
+func TestDocGate(t *testing.T) {
+	g := &Gateway{}
+	k := Key{"pion:bell-1-e", "e"}
+	r, e := g.core.Open(k, time.Now().Add(time.Hour))
+	if e != nil {
+		t.Fatal(e)
+	}
+	host, _ := join(t, r, "teacher-7", "1", true)
+	join(t, r, "student-4", "2", false)
+
+	// An identity outside the room holds no seat.
+	if gate, e := g.DocGate(k, "student-9"); e != nil || gate.Seated {
+		t.Fatal("unseated", gate, e)
+	}
+	// A pupil inside the room is seated, sees the board document and
+	// the presenter — and cannot change either.
+	gate, e := g.DocGate(k, "student-4")
+	if e != nil || !gate.Seated || gate.Presenter != "teacher-7" || gate.PageBook != "" {
+		t.Fatal("pupil", gate, e)
+	}
+	// The board document follows Op:page.
+	if e := host.Show(Page{Book: "doc-" + strings.Repeat("a", 32), Number: 1}); e != nil {
+		t.Fatal(e)
+	}
+	if gate, e = g.DocGate(k, "student-4"); e != nil || gate.PageBook != "doc-"+strings.Repeat("a", 32) {
+		t.Fatal("page", gate, e)
+	}
+	// A missing room is an error, not an open door.
+	if _, e := g.DocGate(Key{"pion:bell-1-x", "x"}, "teacher-7"); e == nil {
+		t.Fatal("missing room")
+	}
+	g.core.Stop()
+}
