@@ -170,6 +170,7 @@ type state struct {
 	lanes          [voiceSlots]audioLane
 	view           View
 	teaching       bool
+	boardHost      string
 	wake           string
 	dirty          map[*Session]struct{}
 	next           time.Time
@@ -499,12 +500,20 @@ func (r *Room) join(a Admission, reconnect bool) (s *Session, snap Snapshot, err
 			s.member.Rights = all
 		} else {
 			s.member.Rights = st.groupRights
+			if strings.HasPrefix(a.User, "guest-") {
+				// Class42: guests never hold the board pen, whatever the
+				// group grant says.
+				s.member.Rights &^= Write
+			}
 		}
 		st.emit(Event{Kind: Joined, Member: s.member, SessionClock: strings.HasPrefix(r.key.Lesson, "pion:bell-")})
 		if st.ended {
 			return ErrClosed
 		}
 		st.people[a.User] = s
+		if st.boardHost == "" {
+			st.boardHost = a.User
+		}
 		if s.until.Before(st.next) {
 			st.next = s.until
 		}
@@ -564,9 +573,38 @@ func (s *Session) Grant(user, sid string, rights Rights) error {
 		if !s.member.Staff || p == nil || p.member.SID != sid || p.member.Staff || rights & ^all != 0 {
 			return ErrDenied
 		}
+		// Class42 cl_set_access: guests may receive mic and camera like any
+		// pupil, but never the board pen.
+		if rights&Write != 0 && strings.HasPrefix(user, "guest-") {
+			return ErrDenied
+		}
+		// Only the current board presenter may hand out ink; any staff may
+		// withdraw an existing grant (cl_controls_board).
+		if rights&^p.member.Rights&Write != 0 && s.member.User != st.boardPresenter() {
+			return ErrDenied
+		}
 		st.setRights(p, rights)
 		return nil
 	})
+}
+
+// boardPresenter mirrors cl_board_presenter: whoever opened the room drives
+// the board while connected, otherwise the lexicographically first staff
+// member in the room. Ink is handed out only by that presenter (Class42
+// cl_controls_board); any staff may withdraw a grant.
+func (st *state) boardPresenter() string {
+	if st.boardHost != "" {
+		if p := st.people[st.boardHost]; p != nil && p.member.Staff {
+			return st.boardHost
+		}
+	}
+	first := ""
+	for id, p := range st.people {
+		if p.member.Staff && (first == "" || id < first) {
+			first = id
+		}
+	}
+	return first
 }
 
 // wake stores the lesson's screen-wake policy and pushes it to everyone in
@@ -699,6 +737,10 @@ func (s *Session) grantGroup(bit Rights, enabled bool) error {
 		if !s.member.Staff || (bit != Mic && bit != Camera && bit != Write) {
 			return ErrDenied
 		}
+		// Group ink follows the same presenter rule as a personal grant.
+		if bit == Write && enabled && s.member.User != st.boardPresenter() {
+			return ErrDenied
+		}
 		change := func(r Rights) Rights {
 			if enabled {
 				return r | bit
@@ -707,9 +749,14 @@ func (s *Session) grantGroup(bit Rights, enabled bool) error {
 		}
 		st.groupRights = change(st.groupRights)
 		for _, p := range st.people {
-			if !p.member.Staff {
-				st.updateRights(p, change(p.member.Rights))
+			if p.member.Staff {
+				continue
 			}
+			if bit == Write && strings.HasPrefix(p.member.User, "guest-") {
+				// Guests never hold the board pen (Class42 cl_set_access).
+				continue
+			}
+			st.updateRights(p, change(p.member.Rights))
 		}
 		st.emit(Event{Kind: GroupGranted, Member: Member{Rights: bit}, Enabled: enabled})
 		return nil

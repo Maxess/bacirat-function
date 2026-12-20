@@ -289,3 +289,76 @@ func TestDiagnosticQuality(t *testing.T) {
 		t.Fatal(h)
 	}
 }
+
+// Class42 cl_set_access parity: the four-bit mask per member and per group,
+// guests that never hold the board pen, and ink handed out only by the
+// current board presenter (cl_controls_board) while any staff may withdraw.
+func TestAccessGrantParity(t *testing.T) {
+	c := Core{}
+	k := Key{"pion:bell-1-e", "e"}
+	r, e := c.Open(k, time.Now().Add(time.Hour))
+	if e != nil {
+		t.Fatal(e)
+	}
+	host, _ := join(t, r, "teacher-7", "1", true)
+	other, _ := join(t, r, "admin-9", "2", true)
+	pupil, _ := join(t, r, "student-4", "3", false)
+	guest, _ := join(t, r, "guest-a", "4", false)
+
+	// Guests: mic and camera yes, pen never.
+	if e := host.Grant("guest-a", "4", Mic|Camera); e != nil {
+		t.Fatal("guest media", e)
+	}
+	if e := host.Grant("guest-a", "4", Write); e != ErrDenied {
+		t.Fatal("guest pen", e)
+	}
+	// A stale SID never receives a grant.
+	if e := host.Grant("student-4", "wrong", Mic); e != ErrDenied {
+		t.Fatal("stale sid", e)
+	}
+	// Ink only from the presenter (the opener is connected): the other
+	// supervisor is refused, the presenter succeeds, withdrawal is open
+	// to any staff.
+	if e := other.Grant("student-4", "3", Write); e != ErrDenied {
+		t.Fatal("non-presenter pen", e)
+	}
+	if e := host.Grant("student-4", "3", Write); e != nil {
+		t.Fatal("presenter pen", e)
+	}
+	if e := other.Grant("student-4", "3", 0); e != nil {
+		t.Fatal("withdraw", e)
+	}
+	// Group: mic reaches everyone; group ink follows the presenter rule
+	// and skips guests entirely.
+	if e := other.grantGroup(Mic, true); e != nil {
+		t.Fatal("group mic", e)
+	}
+	if guest.member.Rights&Mic == 0 {
+		t.Fatal("guest missed group mic")
+	}
+	if e := other.grantGroup(Write, true); e != ErrDenied {
+		t.Fatal("group pen by non-presenter", e)
+	}
+	if e := host.grantGroup(Write, true); e != nil {
+		t.Fatal("group pen", e)
+	}
+	if guest.member.Rights&Write != 0 {
+		t.Fatal("guest received group pen")
+	}
+	if pupil.member.Rights&Write == 0 {
+		t.Fatal("pupil missed group pen")
+	}
+	// A fresh guest joins without the pen even though the group holds it.
+	fresh, _ := join(t, r, "guest-b", "5", false)
+	if fresh.member.Rights&Write != 0 {
+		t.Fatal("fresh guest joined with pen")
+	}
+	// When the opener leaves, the next supervisor becomes the presenter.
+	if e := host.Leave(); e != nil {
+		t.Fatal(e)
+	}
+	if e := other.Grant("student-4", "3", Write); e != nil {
+		t.Fatal("fallback presenter", e)
+	}
+	c.Stop()
+}

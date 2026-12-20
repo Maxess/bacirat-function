@@ -1013,6 +1013,7 @@ function roster(){
         }
         const actions=document.createElement('div');actions.style.cssText='display:flex;flex-wrap:wrap;gap:5px;margin-top:5px';
         if(staff&&!m.Staff)for(const [label,bit] of [['صدا',1],['تصویر',2],['صفحه',4],['قلم',8]]){
+            if(bit===8&&m.User.startsWith('guest-'))continue; // Class42: guests never hold the board pen
             const b=button((m.Rights&bit?'قطع ':'اجازهٔ ')+label,()=>send({Op:'grant',User:m.User,SID:m.SID,Rights:m.Rights^bit}));
             const active=!!(m.Rights&bit);
             b.title=b.textContent+' • '+displayName(m.User);b.setAttribute('aria-label',b.title);
