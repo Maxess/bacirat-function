@@ -65,7 +65,7 @@
 
 | اکشن مرجع | نقش‌ها | معادل native | وضعیت | پوشش |
 |---|---|---|---|---|
-| `status` وضعیت یکپارچهٔ اتاق | همه | hello سمت WS (وضعیت زنگ و حقوق) + `pion-ticket` با `waiting:true` (ورود در صف) + زنگ زنده در `GET /portal`؛ بستهٔ `touch/reconcile/purge` ندارد | 🟡 | `TestRolesAndEpoch`, `TestWindowAndRoll` |
+| `status` وضعیت یکپارچهٔ اتاق | همه | hello سمت WS + `pion-ticket` (`waiting:true` در صف؛ `keep:true` + snapshot فقط‌خواندنی تخته در پنجرهٔ ۲۰ دقیقهٔ پس از پایان، ریپلای journal تا `Ended`) + زنگ زنده در `GET /portal` + `keepSweep` (پاک‌سازی فایل‌ها/scratch بعد از پنجره)؛ پالس HTTP ندارد چون presence بومی WS است؛ فازهای `waiting-teacher` و eviction غایب | 🟡 | `TestRolesAndEpoch`, `TestWindowAndRoll`, `TestFinishedBoard`, `TestFinishedBoardKeep`, `TestKeepSweepPurges` |
 | `open` باز کردن زنگ (محدودیت تکرار با `repeat_bells`) | دبیر/مدیر | `POST /lesson` با `pion-open` + محدودیت `RepeatBells` | ✅ | `TestSchoolRoles` |
 | `ticket` بلیط ورود به رسانه | همه | `POST /lesson` و `POST /` با `pion-ticket`؛ `POST /ticket` | ✅ | `TestRouteAuthorizationMatrix`, `TestRolesAndEpoch` |
 | `close` بستن زنگ | دبیر/مدیر | `pion-close` → `EndNative` + بستن زنگ | ✅ | `TestRolesAndEpoch` |

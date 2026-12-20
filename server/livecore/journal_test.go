@@ -116,3 +116,60 @@ func TestSupervisionClock(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+// The keep window serves the board straight from the journal: replay stops at
+// Ended and returns the strokes, view and page the bell ended on, without
+// ever reopening the room (Class42 CL_TEACHER_BOARD_KEEP).
+func TestFinishedBoard(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	k := Key{"math", "epoch"}
+	c := Core{JournalDir: dir}
+	r, e := c.Open(k, time.Now().Add(time.Hour))
+	if e != nil {
+		t.Fatal(e)
+	}
+	a, _ := join(t, r, "a", "1", true)
+	b, _ := join(t, r, "b", "2", false)
+	if a.Grant("b", "2", Write) != nil || b.Draw([]Point{{5, 6}}) != nil {
+		t.Fatal("write")
+	}
+	view := View{Zoom: 100, X: 500, Y: 500}
+	if e := a.SetView(Page{}, view); e != nil {
+		t.Fatal(e)
+	}
+	if b.Draw([]Point{{7, 8}}) != nil {
+		t.Fatal("second page draw")
+	}
+	if e := a.Show(Page{Book: "doc-1", Number: 1}); e != nil {
+		t.Fatal(e)
+	}
+	a.End()
+	<-r.Done()
+	logs, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if len(logs) != 1 {
+		t.Fatal(logs)
+	}
+	snap, e := finishedBoard(logs[0])
+	if e != nil {
+		t.Fatal(e)
+	}
+	if snap.Seq == 0 || snap.View != view || snap.Page != (Page{Book: "doc-1", Number: 1}) {
+		t.Fatalf("replay header: %+v", snap)
+	}
+	strokes := len(snap.Board)
+	for _, p := range snap.Pages {
+		strokes += len(p.Board)
+	}
+	if strokes != 2 {
+		t.Fatalf("replayed strokes = %d, want 2 (%+v)", strokes, snap.Pages)
+	}
+	// The journal itself never reopens: the room still refuses after Ended.
+	if _, e := c.Open(k, time.Now().Add(time.Hour)); e != ErrClosed {
+		t.Fatalf("reopened after Ended: %v", e)
+	}
+	// No journal at all answers an empty keep snapshot, not an error.
+	if snap, e := finishedBoard(filepath.Join(dir, "missing.jsonl")); e != nil || len(snap.Board) != 0 {
+		t.Fatalf("missing journal: %+v %v", snap, e)
+	}
+}

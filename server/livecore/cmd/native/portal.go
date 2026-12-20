@@ -443,6 +443,25 @@ func (p *portal) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Path: "/", Secure: true, HttpOnly: true, MaxAge: -1})
 	http.Redirect(w, r, "/", 303)
 }
+// finishedBoard answers the read-only board of the latest finished bell of
+// this slot while it is inside the keep window (close or deadline + 20 min,
+// Class42 CL_TEACHER_BOARD_KEEP).
+func (p *portal) finishedBoard(key string) (livecore.Snapshot, bool) {
+	var epoch string
+	var finished int64
+	if p.db.QueryRow(`SELECT epoch, coalesce(closed_at, deadline) FROM lessons WHERE slot=? AND (closed=1 OR deadline<=unixepoch()) ORDER BY started DESC LIMIT 1`, key).Scan(&epoch, &finished) != nil {
+		return livecore.Snapshot{}, false
+	}
+	if time.Now().Unix() >= finished+1200 {
+		return livecore.Snapshot{}, false
+	}
+	snap, e := p.g.FinishedSnapshot(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch})
+	if e != nil {
+		return livecore.Snapshot{}, false
+	}
+	return snap, true
+}
+
 func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 	c, e := r.Cookie("__Host-baci")
 	if e != nil {
@@ -569,6 +588,16 @@ func (p *portal) lesson(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if b.Action != "pion-open" {
+			// Class42 CL_TEACHER_BOARD_KEEP: a finished bell keeps its board
+			// readable for 20 minutes so a disconnected teacher can reopen
+			// the class and see what was written. Pupils keep waiting — this
+			// is supervision-side reading, not a way back into the room.
+			if a.Staff && !b.Record {
+				if snap, ok := p.finishedBoard(key); ok {
+					out.Encode(response{"ok": true, "keep": true, "snapshot": snap})
+					return
+				}
+			}
 			out.Encode(response{"ok": true, "waiting": true})
 			return
 		}

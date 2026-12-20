@@ -210,6 +210,7 @@ func main() {
 	defer func() { cancel(); <-sampled }()
 	go p.syncLoop(ctx)
 	go p.attendanceLoop(ctx)
+	go p.keepSweep(ctx)
 	go func() { <-ctx.Done(); srv.Close() }()
 	if *proxy {
 		srv.Addr = "127.0.0.1:7896"

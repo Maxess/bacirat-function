@@ -2148,6 +2148,15 @@ function connection(){
     if(el('status').textContent!==dot.title)el('status').textContent=dot.title;
 }
 const signalTimer=setInterval(connection,1500);
+// Class42 CL_TEACHER_BOARD_KEEP: the bell is over, but its board was just
+// served read-only — paint the snapshot, then freeze every live control and
+// leave the teacher looking at what was written instead of a blank cover.
+function keepBoard(snapshot){
+    event({Snapshot:snapshot});
+    closed=true;ready=false;root.dataset.live='no';
+    el('live-panel').hidden=true;el('staff-start')&&(el('staff-start').hidden=true);
+    info('این زنگ پایان یافته است؛ تخته تا ۲۰ دقیقه بعد قابل مشاهده است.');
+}
 function finish(text){
     if(closed)return;
     closed=true;ready=false;clearInterval(signalTimer);clearInterval(speakerTimer);clearInterval(deckTimer);
@@ -2496,6 +2505,7 @@ function connect(first){
         if(first||recordingTicket){const auth=first||recordingTicket;first=recordingTicket=null;recordingState(auth.recording);return auth;}
         try{
             const auth=await request('pion-ticket',epoch?{epoch}:{},signal);
+            if(auth.keep){keepBoard(auth.snapshot);return null;}
             if(auth.waiting||epoch&&auth.epoch!==epoch){finish('این زنگ پایان یافته است.');return null;}
             if(!auth.ticket)throw Error('ticket');recordingState(auth.recording);return auth;
         }catch(e){
@@ -2532,6 +2542,7 @@ async function enter(slot){
         const pending=initialTicket;initialTicket=null;
         const result=await (pending||request(slot?'pion-open':'pion-ticket',slot?{slot}:{},AbortSignal.timeout(10000)));
         if(closed)return;
+        if(result.keep){keepBoard(result.snapshot);return;}
         if(result.ticket&&result.epoch){
             if(staff)el('staff-start').hidden=true;
             el('wait-message').textContent=result.period+' • '+result.subject;

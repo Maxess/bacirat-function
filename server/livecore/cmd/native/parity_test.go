@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -292,5 +294,78 @@ func TestLocalAdminOpensClass(t *testing.T) {
 	body := f.do(admin, "POST", "/lesson?slot=28", `{"action":"pion-open"}`, 200)
 	if !strings.Contains(body, `"ticket"`) {
 		t.Fatalf("pion-open for local admin: %s", body)
+	}
+}
+
+// Class42 CL_TEACHER_BOARD_KEEP: within 20 minutes of the bell ending the
+// teacher's ticket request answers with the read-only board (keep:true)
+// instead of waiting; pupils and out-of-window requests wait as before.
+func TestFinishedBoardKeep(t *testing.T) {
+	f := newFixture(t, true)
+	ids := f.identities()
+	teacher := ids["teacher"]
+	key := f.p.loadSchool().Version + ":28"
+	if _, e := f.db.Exec(`INSERT INTO lessons(epoch,slot,title,started,deadline,closed,closed_at) VALUES('fin1',?, 'ریاضی', unixepoch()-3600, unixepoch()-3000, 1, unixepoch()-60)`, key); e != nil {
+		t.Fatal(e)
+	}
+	body := f.do(teacher, "POST", "/lesson?slot=28", `{"action":"pion-ticket"}`, 200)
+	if !strings.Contains(body, `"keep":true`) {
+		t.Fatalf("teacher got no keep snapshot: %s", body)
+	}
+	// Pupils keep waiting — the board is supervision-side reading only.
+	student := ids["student"]
+	body = f.do(student, "POST", "/lesson?slot=28", `{"action":"pion-ticket"}`, 200)
+	if !strings.Contains(body, `"waiting":true`) {
+		t.Fatalf("pupil saw the keep snapshot: %s", body)
+	}
+	// Outside the window the teacher waits again.
+	if _, e := f.db.Exec(`UPDATE lessons SET closed_at=unixepoch()-1201 WHERE epoch='fin1'`); e != nil {
+		t.Fatal(e)
+	}
+	body = f.do(teacher, "POST", "/lesson?slot=28", `{"action":"pion-ticket"}`, 200)
+	if !strings.Contains(body, `"waiting":true`) {
+		t.Fatalf("keep window never closed: %s", body)
+	}
+}
+
+// The keep window also bounds the leftovers: 20 minutes after the bell, the
+// uploads and per-lesson scratch rows are purged while the report rows
+// (lessons, roll, history) stay forever (Class42 cl_purge_finished).
+func TestKeepSweepPurges(t *testing.T) {
+	f := newFixture(t, true)
+	f.p.lessonDir = "lessons"
+	t.Chdir(t.TempDir())
+	for _, epoch := range []string{"old1", "new1"} {
+		if e := os.MkdirAll(filepath.Join("lessons", epoch), 0700); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.WriteFile(filepath.Join("lessons", epoch, "page.png"), []byte("x"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	for _, row := range []string{
+		`INSERT INTO lessons(epoch,slot,title,started,deadline,closed,closed_at) VALUES('old1','s:1','x',unixepoch()-7200,unixepoch()-6600,1,unixepoch()-1300)`,
+		`INSERT INTO lessons(epoch,slot,title,started,deadline,closed,closed_at) VALUES('new1','s:1','x',unixepoch()-3600,unixepoch()-3000,1,unixepoch()-60)`,
+	} {
+		if _, e := f.db.Exec(row); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e := f.db.Exec(`INSERT INTO docs(doc,epoch,name,mime,pages,bytes) VALUES('d1','old1','page.png','image/png',1,1)`); e != nil {
+		t.Fatal(e)
+	}
+	f.p.purgeFinished()
+	if _, e := os.Stat(filepath.Join("lessons", "old1")); !os.IsNotExist(e) {
+		t.Fatal("finished lesson files survived the keep window")
+	}
+	if _, e := os.Stat(filepath.Join("lessons", "new1", "page.png")); e != nil {
+		t.Fatal("files inside the keep window were purged")
+	}
+	var n int
+	if e := f.db.QueryRow(`SELECT count(*) FROM lessons`).Scan(&n); e != nil || n != 2 {
+		t.Fatalf("report rows: %d %v", n, e)
+	}
+	if e := f.db.QueryRow(`SELECT count(*) FROM docs`).Scan(&n); e != nil || n != 0 {
+		t.Fatalf("stale docs rows: %d %v", n, e)
 	}
 }
