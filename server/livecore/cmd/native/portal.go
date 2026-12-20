@@ -479,6 +479,7 @@ func (p *portal) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "__Host-baci", Path: "/", Secure: true, HttpOnly: true, MaxAge: -1})
 	http.Redirect(w, r, "/", 303)
 }
+
 // finishedBoard answers the read-only board of the latest finished bell of
 // this slot while it is inside the keep window (close or deadline + 20 min,
 // Class42 CL_TEACHER_BOARD_KEEP).
@@ -885,11 +886,13 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	// فهرست کتاب: one accordion category per publisher label, current year
 	// only — the catalog page of the new portal, open to admins and teachers.
-	if s != nil && view == "books" && (admin || (u != nil && u.Role == "teacher")) {
+	// Managers get the full textbooks.php CRUD on top of this listing.
+	if s != nil && view == "books" && (admin || (u != nil && (u.Role == "teacher" || u.Role == "admin"))) {
 		var order []string
 		byLabel := map[string][]response{}
 		total := 0
-		for _, v := range p.books {
+		p.booksMu.RLock()
+		for id, v := range p.books {
 			if v.Year != s.Year {
 				continue
 			}
@@ -900,9 +903,13 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			if _, ok := byLabel[label]; !ok {
 				order = append(order, label)
 			}
-			byLabel[label] = append(byLabel[label], response{"Name": v.Name, "Code": v.Code})
+			byLabel[label] = append(byLabel[label], response{
+				"ID": id, "Name": v.Name, "Author": v.Author, "Code": v.Code,
+				"Grade": v.Grade, "Pages": v.Pages, "Label": label, "HasPDF": v.File != "",
+			})
 			total++
 		}
+		p.booksMu.RUnlock()
 		sort.Strings(order)
 		var groups []response
 		for _, label := range order {
@@ -910,6 +917,9 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		data["BookGroups"] = groups
 		data["BookCount"] = total
+		// BookAdmin gates the CRUD forms: super, local staff-2 and any
+		// school admin (not only super_admin) manage the catalog.
+		data["BookAdmin"] = admin || (u != nil && u.Role == "admin")
 	}
 	if admin && s != nil && (view == "students" || view == "teachers") {
 		selected := append([]row(nil), s.Students...)

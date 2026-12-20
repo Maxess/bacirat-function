@@ -130,15 +130,15 @@ func (p *portal) virtualSlots(s *school) []row {
 			teacher = t
 		}
 		out = append(out, row{
-			"id":           "x-" + strconv.FormatInt(x.ID, 10),
-			"class_name":   x.Name,
-			"subject_name": "کلاس تجمیعی",
-			"teacher_id":   teacher,
-			"day_of_week":  "",
-			"period_num":   "",
+			"id":            "x-" + strconv.FormatInt(x.ID, 10),
+			"class_name":    x.Name,
+			"subject_name":  "کلاس تجمیعی",
+			"teacher_id":    teacher,
+			"day_of_week":   "",
+			"period_num":    "",
 			"academic_year": x.Year,
-			"xclass_kind":  x.Kind,
-			"xclass_grade": strconv.Itoa(x.Grade),
+			"xclass_kind":   x.Kind,
+			"xclass_grade":  strconv.Itoa(x.Grade),
 		})
 	}
 	return out

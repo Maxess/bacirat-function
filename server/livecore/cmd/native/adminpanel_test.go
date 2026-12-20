@@ -1,13 +1,63 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// multipartForm builds a multipart/form-data body with extra fields and
+// one file part — the shape the catalog upload forms post.
+func multipartForm(t *testing.T, fields map[string]string, fileName, content string) (string, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if e := w.WriteField(k, v); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if fileName != "" {
+		part, e := w.CreateFormFile("pdf", fileName)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e := part.Write([]byte(content)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := w.Close(); e != nil {
+		t.Fatal(e)
+	}
+	return buf.String(), w.FormDataContentType()
+}
+
+// doCT is do() with an explicit Content-Type (multipart uploads).
+func (f *fixture) doCT(cookie *http.Cookie, method, path, body, ct string, want int) string {
+	f.t.Helper()
+	req := httptest.NewRequest(method, f.g.Origin+path, strings.NewReader(body))
+	req.Header.Set("Origin", f.g.Origin)
+	req.Header.Set("Content-Type", ct)
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	f.p.routes().ServeHTTP(w, req)
+	if w.Code != want {
+		f.t.Fatalf("%s %s: got %d want %d — %s", method, path, w.Code, want, w.Body.String())
+	}
+	return w.Body.String()
+}
 
 // The portal brand is the synced school name — never the -title room name.
 // It shows on the login page, the portal header and the classroom header.
@@ -284,4 +334,88 @@ func TestHistoryRouteRemoved(t *testing.T) {
 	if strings.Contains(portal, "/admin/history") || strings.Contains(portal, "سوابق") {
 		t.Fatalf("rail still links the removed archive: %s", portal)
 	}
+}
+
+// The manager catalog is fully editable — textbooks.php parity: books and
+// categories CRUD, PDF upload, and role-gated downloads.
+func TestBooksCatalogCRUD(t *testing.T) {
+	f := newFixture(t, true)
+	// The CRUD writes books/index.json and PDFs — keep the repo clean.
+	t.Chdir(t.TempDir())
+	ids := f.identities()
+
+	pdf := "%PDF-1.4 crud-test"
+	file := fmt.Sprintf("edition-%x.pdf", sha256.Sum256([]byte(pdf)))
+	wantID := fmt.Sprintf("text-%x", sha256.Sum256([]byte(file)))
+
+	// Add a book with its PDF (multipart form).
+	body, ct := multipartForm(t, map[string]string{
+		"action": "add-book", "name": "ریاضی آزمون", "label": "دستهٔ آزمون",
+		"author": "نگارنده", "code": "999", "grade": "7", "pages": "120",
+	}, file, pdf)
+	f.doCT(ids["super"], "POST", "/admin/books", body, ct, 303)
+
+	page := f.do(ids["super"], "GET", "/portal?view=books", "", 200)
+	for _, want := range []string{"دستهٔ آزمون", "ریاضی آزمون", "نگارنده", "120 صفحه", "دریافت PDF"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("catalog missing %q after add: %s", want, page)
+		}
+	}
+	if _, e := os.Stat(filepath.Join("books", file)); e != nil {
+		t.Fatalf("pdf not stored: %v", e)
+	}
+
+	// Admin and teacher download it; students and visitors may not.
+	if got := f.do(ids["super"], "GET", "/books/pdf?book="+wantID, "", 200); got != pdf {
+		t.Fatalf("admin pdf = %q, want %q", got, pdf)
+	}
+	if got := f.do(ids["teacher"], "GET", "/books/pdf?book="+wantID, "", 200); got != pdf {
+		t.Fatalf("teacher pdf = %q, want %q", got, pdf)
+	}
+	f.do(ids["student"], "GET", "/books/pdf?book="+wantID, "", 403)
+	f.do(nil, "GET", "/books/pdf?book="+wantID, "", 401)
+
+	// Editing moves the book into a new category.
+	form := url.Values{"action": {"edit-book"}, "book": {wantID}, "name": {"ریاضی ویرایش‌شده"},
+		"label": {"دستهٔ نو"}, "author": {"نگارندهٔ نو"}, "code": {"888"}, "grade": {"8"}, "pages": {"130"}}
+	f.do(ids["super"], "POST", "/admin/books", form.Encode(), 303)
+	page = f.do(ids["super"], "GET", "/portal?view=books", "", 200)
+	if !strings.Contains(page, "ریاضی ویرایش‌شده") || !strings.Contains(page, "دستهٔ نو") {
+		t.Fatalf("edit not visible: %s", page)
+	}
+	if strings.Contains(page, "دستهٔ آزمون") {
+		t.Fatalf("old category should be gone after the move: %s", page)
+	}
+
+	// A second book joins; renaming the category moves both.
+	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"علوم آزمون"}, "label": {"دستهٔ نو"}}.Encode(), 303)
+	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"edit-group"}, "label": {"دستهٔ نو"}, "newlabel": {"دستهٔ بازنویسی"}}.Encode(), 303)
+	page = f.do(ids["super"], "GET", "/portal?view=books", "", 200)
+	if !strings.Contains(page, "دستهٔ بازنویسی") || !strings.Contains(page, "علوم آزمون") || strings.Contains(page, "دستهٔ نو") {
+		t.Fatalf("group rename failed: %s", page)
+	}
+
+	// Removing the book takes its file off the disk; removing the
+	// category clears whatever is left.
+	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"remove-book"}, "book": {wantID}}.Encode(), 303)
+	if _, e := os.Stat(filepath.Join("books", file)); !os.IsNotExist(e) {
+		t.Fatalf("pdf still on disk after remove: %v", e)
+	}
+	f.do(ids["super"], "POST", "/admin/books", url.Values{"action": {"remove-group"}, "label": {"دستهٔ بازنویسی"}}.Encode(), 303)
+	page = f.do(ids["super"], "GET", "/portal?view=books", "", 200)
+	if strings.Contains(page, "علوم آزمون") || strings.Contains(page, "دستهٔ بازنویسی") {
+		t.Fatalf("category not removed: %s", page)
+	}
+
+	// A school admin who is not super_admin still manages the catalog.
+	f.do(ids["manager"], "POST", "/admin/books", url.Values{"action": {"add-book"}, "name": {"کتاب مدیر کلاس"}, "label": {"دستهٔ مدیر"}}.Encode(), 303)
+	page = f.do(ids["manager"], "GET", "/portal?view=books", "", 200)
+	if !strings.Contains(page, "کتاب مدیر کلاس") {
+		t.Fatalf("manager cannot see the catalog: %s", page)
+	}
+	f.do(ids["manager"], "POST", "/admin/books", url.Values{"action": {"remove-group"}, "label": {"دستهٔ مدیر"}}.Encode(), 303)
+
+	// Gates: only managers mutate the catalog.
+	f.do(ids["teacher"], "POST", "/admin/books", "action=remove-group&label=x", 403)
+	f.do(nil, "POST", "/admin/books", "action=remove-group&label=x", 401)
 }

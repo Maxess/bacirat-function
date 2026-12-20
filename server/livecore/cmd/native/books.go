@@ -23,23 +23,44 @@ var editionFile = regexp.MustCompile(`^edition-[0-9a-f]{64}\.pdf$`)
 type edition struct {
 	File, Year, Name, Code, Label string
 	Grade                         int
+	Author                        string
+	Pages                         int
 }
 type shelf map[string]edition
 
-func readBooks() shelf {
+// bookKey is the shelf identity: content-addressed for PDFs, field-derived
+// for entries that do not carry a file yet (so they survive a reload).
+func bookKey(v edition) string {
+	if v.File != "" {
+		return fmt.Sprintf("text-%x", sha256.Sum256([]byte(v.File)))
+	}
+	return fmt.Sprintf("text-%x", sha256.Sum256([]byte(v.Name+"\x00"+v.Code+"\x00"+v.Year+"\x00"+strconv.Itoa(v.Grade))))
+}
+
+func shelfFromList(list []edition) shelf {
 	b := shelf{}
+	for _, v := range list {
+		b[bookKey(v)] = v
+	}
+	return b
+}
+
+// readBooks loads books/index.json: the array is the canonical order and
+// the shelf map is the classroom/view index built from it.
+func readBooks() (shelf, []edition) {
 	var items []edition
 	raw, e := os.ReadFile("books/index.json")
 	if e != nil || json.Unmarshal(raw, &items) != nil {
-		return b
+		return shelf{}, nil
 	}
+	var list []edition
 	for _, v := range items {
-		if !editionFile.MatchString(v.File) {
+		if v.File != "" && !editionFile.MatchString(v.File) {
 			continue
 		}
-		b[fmt.Sprintf("text-%x", sha256.Sum256([]byte(v.File)))] = v
+		list = append(list, v)
 	}
-	return b
+	return shelfFromList(list), list
 }
 func pdfResources(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
@@ -107,6 +128,7 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 	if b.Action == "pion-books" {
 		items := []response{}
 		linked := ""
+		p.booksMu.RLock()
 		for id, v := range p.books {
 			if v.Year != u.School.Year {
 				continue
@@ -116,6 +138,7 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 				linked = id
 			}
 		}
+		p.booksMu.RUnlock()
 		out.Encode(response{"ok": true, "items": items, "linked": linked, "subject": slot.S("subject_name")})
 		return
 	}
@@ -148,7 +171,9 @@ func (p *portal) book(w http.ResponseWriter, b lessonInput, u *person, slot row)
 		p.doc(w, b, epoch, u, gate, identity)
 		return
 	}
+	p.booksMu.RLock()
 	v, ok := p.books[b.Book]
+	p.booksMu.RUnlock()
 	if !ok || v.Year != u.School.Year {
 		w.WriteHeader(404)
 		return
@@ -428,4 +453,297 @@ func (p *portal) doc(w http.ResponseWriter, b lessonInput, epoch string, u *pers
 	w.Header().Set("X-Book-Edition", id)
 	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
 	io.Copy(w, io.NewSectionReader(f, b.Offset, n))
+}
+
+// --- catalog CRUD (textbooks.php parity) ---
+//
+// The manager edits books/index.json through view=books: add/edit/remove
+// books and categories, plus PDF upload. Categories stay derived from the
+// label field — a rename is a bulk relabel — so the classroom shelf
+// contract (pion-books, ranged document reads) is untouched.
+
+// normLabel maps the derived «سایر» category back to the empty label.
+func normLabel(s string) string {
+	if s == "سایر" {
+		return ""
+	}
+	return s
+}
+
+func (p *portal) saveBookList(list []edition) error {
+	if list == nil {
+		list = []edition{}
+	}
+	raw, e := json.MarshalIndent(list, "", " ")
+	if e != nil {
+		return e
+	}
+	if e := os.MkdirAll("books", 0700); e != nil {
+		return e
+	}
+	if e := os.WriteFile("books/index.json.tmp", raw, 0600); e != nil {
+		return e
+	}
+	return os.Rename("books/index.json.tmp", "books/index.json")
+}
+
+// bookReader reports who may download catalog PDFs: local staff ≥ 1 and
+// school teachers/admins. The second result distinguishes a missing
+// session (401) from a role that may not read (403).
+func (p *portal) bookReader(r *http.Request) (allow, anon bool) {
+	if c, e := r.Cookie("__Host-baci"); e == nil {
+		h := sha256.Sum256([]byte(c.Value))
+		var staff int
+		if p.db.QueryRow(`SELECT staff FROM users JOIN sessions ON uid=id WHERE token=? AND expires>unixepoch()`, h[:]).Scan(&staff) == nil {
+			return staff >= 1, false
+		}
+	}
+	if u := p.requestSchoolSession(r); u != nil {
+		return u.Role == "teacher" || u.Role == "admin", false
+	}
+	return false, true
+}
+
+func (p *portal) bookPDFRoute(w http.ResponseWriter, r *http.Request) {
+	allow, anon := p.bookReader(r)
+	if !allow {
+		if anon {
+			w.WriteHeader(401)
+		} else {
+			w.WriteHeader(403)
+		}
+		return
+	}
+	id := r.URL.Query().Get("book")
+	p.booksMu.RLock()
+	v, ok := p.books[id]
+	p.booksMu.RUnlock()
+	if !ok || v.File == "" || !editionFile.MatchString(v.File) {
+		w.WriteHeader(404)
+		return
+	}
+	http.ServeFile(w, r, filepath.Join("books", v.File))
+}
+
+// adminBooks handles POST /admin/books for managers: add-book, edit-book,
+// remove-book, edit-group, remove-group — with an optional PDF on the
+// book forms. The index is written first-to-disk atomically; PDFs are
+// content-addressed and leave the disk when no entry references them.
+func (p *portal) adminBooks(w http.ResponseWriter, r *http.Request) {
+	if e := r.ParseMultipartForm(9 << 20); e != nil && e != http.ErrNotMultipart {
+		http.Error(w, "فرم نامعتبر است.", 400)
+		return
+	}
+	grade, _ := strconv.Atoi(r.PostForm.Get("grade"))
+	pages, _ := strconv.Atoi(r.PostForm.Get("pages"))
+	if grade < 0 {
+		grade = 0
+	}
+	if pages < 0 {
+		pages = 0
+	}
+	var pdfData []byte
+	if file, header, e := r.FormFile("pdf"); e == nil {
+		if header.Size > 8<<20 {
+			http.Error(w, "فایل PDF باید کمتر از ۸ مگابایت باشد.", 413)
+			return
+		}
+		data, re := io.ReadAll(io.LimitReader(file, 8<<20+1))
+		file.Close()
+		if re != nil || len(data) > 8<<20 {
+			http.Error(w, "فایل PDF باید کمتر از ۸ مگابایت باشد.", 413)
+			return
+		}
+		if len(data) < 5 || string(data[:5]) != "%PDF-" {
+			http.Error(w, "فایل انتخاب‌شده PDF نیست.", 400)
+			return
+		}
+		pdfData = data
+	}
+	// No usable file part (missing field, or a plain urlencoded form):
+	// the book is saved without a PDF; upload-pdf demands one below.
+
+	p.booksMu.Lock()
+	defer p.booksMu.Unlock()
+	before := append([]edition(nil), p.bookList...)
+	list := append([]edition(nil), p.bookList...)
+	if list == nil {
+		list = []edition{}
+	}
+	find := func(id string) int {
+		for i, v := range list {
+			if bookKey(v) == id {
+				return i
+			}
+		}
+		return -1
+	}
+	// writePDF stores a new upload content-addressed; identical content
+	// reuses the file already on disk.
+	writePDF := func() (string, error) {
+		if pdfData == nil {
+			return "", nil
+		}
+		name := fmt.Sprintf("edition-%x.pdf", sha256.Sum256(pdfData))
+		path := filepath.Join("books", name)
+		if e := os.MkdirAll("books", 0700); e != nil {
+			return "", e
+		}
+		f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			if os.IsExist(e) {
+				return name, nil
+			}
+			return "", e
+		}
+		_, e = f.Write(pdfData)
+		f.Close()
+		if e != nil {
+			os.Remove(path)
+			return "", e
+		}
+		return name, nil
+	}
+	fail := func(msg string, code int) {
+		http.Error(w, msg, code)
+	}
+	switch r.PostForm.Get("action") {
+	case "add-book":
+		name := strings.TrimSpace(r.PostForm.Get("name"))
+		if name == "" {
+			fail("نام کتاب لازم است.", 400)
+			return
+		}
+		year := r.PostForm.Get("year")
+		if year == "" {
+			if s := p.loadSchool(); s != nil {
+				year = s.Year
+			}
+		}
+		file, e := writePDF()
+		if e != nil {
+			fail("ذخیرهٔ فایل PDF انجام نشد.", 500)
+			return
+		}
+		list = append(list, edition{File: file, Year: year, Name: name,
+			Code: strings.TrimSpace(r.PostForm.Get("code")), Label: strings.TrimSpace(r.PostForm.Get("label")),
+			Grade: grade, Author: strings.TrimSpace(r.PostForm.Get("author")), Pages: pages})
+	case "edit-book":
+		i := find(r.PostForm.Get("book"))
+		if i < 0 {
+			fail("کتاب پیدا نشد.", 404)
+			return
+		}
+		name := strings.TrimSpace(r.PostForm.Get("name"))
+		if name == "" {
+			fail("نام کتاب لازم است.", 400)
+			return
+		}
+		v := list[i]
+		v.Name = name
+		v.Label = strings.TrimSpace(r.PostForm.Get("label"))
+		v.Code = strings.TrimSpace(r.PostForm.Get("code"))
+		v.Author = strings.TrimSpace(r.PostForm.Get("author"))
+		v.Grade = grade
+		v.Pages = pages
+		if y := r.PostForm.Get("year"); y != "" {
+			v.Year = y
+		}
+		if pdfData != nil {
+			file, e := writePDF()
+			if e != nil {
+				fail("ذخیرهٔ فایل PDF انجام نشد.", 500)
+				return
+			}
+			v.File = file
+		}
+		list[i] = v
+	case "upload-pdf":
+		if pdfData == nil {
+			fail("فایل PDF انتخاب نشده است.", 400)
+			return
+		}
+		i := find(r.PostForm.Get("book"))
+		if i < 0 {
+			fail("کتاب پیدا نشد.", 404)
+			return
+		}
+		file, e := writePDF()
+		if e != nil {
+			fail("ذخیرهٔ فایل PDF انجام نشد.", 500)
+			return
+		}
+		list[i].File = file
+	case "remove-book":
+		i := find(r.PostForm.Get("book"))
+		if i < 0 {
+			fail("کتاب پیدا نشد.", 404)
+			return
+		}
+		list = append(list[:i], list[i+1:]...)
+	case "edit-group", "remove-group":
+		raw, ok := r.PostForm["label"]
+		if !ok {
+			fail("دسته مشخص نیست.", 400)
+			return
+		}
+		old := normLabel(raw[0])
+		action := r.PostForm.Get("action")
+		if action == "edit-group" {
+			newRaw, ok := r.PostForm["newlabel"]
+			if !ok {
+				fail("نام جدید دسته لازم است.", 400)
+				return
+			}
+			neu := normLabel(newRaw[0])
+			n := 0
+			for i := range list {
+				if normLabel(list[i].Label) == old {
+					list[i].Label = neu
+					n++
+				}
+			}
+			if n == 0 {
+				fail("دسته پیدا نشد.", 404)
+				return
+			}
+		} else {
+			kept := list[:0]
+			n := 0
+			for _, v := range list {
+				if normLabel(v.Label) == old {
+					n++
+					continue
+				}
+				kept = append(kept, v)
+			}
+			if n == 0 {
+				fail("دسته پیدا نشد.", 404)
+				return
+			}
+			list = kept
+		}
+	default:
+		fail("عملیات نامعتبر است.", 400)
+		return
+	}
+	if e := p.saveBookList(list); e != nil {
+		fail("ذخیرهٔ فهرست کتاب انجام نشد.", 500)
+		return
+	}
+	p.bookList = list
+	p.books = shelfFromList(list)
+	// PDFs no longer referenced by any entry leave the disk.
+	after := map[string]bool{}
+	for _, v := range list {
+		if v.File != "" {
+			after[v.File] = true
+		}
+	}
+	for _, v := range before {
+		if v.File != "" && !after[v.File] {
+			os.Remove(filepath.Join("books", v.File))
+		}
+	}
+	http.Redirect(w, r, "/portal?view=books", 303)
 }

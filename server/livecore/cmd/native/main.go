@@ -66,6 +66,8 @@ type portal struct {
 	stopEncoder         context.CancelFunc
 	shipping            sync.Mutex
 	books               shelf
+	bookList            []edition
+	booksMu             sync.RWMutex
 	db                  *sql.DB
 	g                   *livecore.Gateway
 	title               string
@@ -201,7 +203,8 @@ func main() {
 	g.Movies = "movies"
 	check(os.MkdirAll("lessons", 0700))
 	check(os.MkdirAll("resources", 0700))
-	p := &portal{books: readBooks(), db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources"}
+	books, bookList := readBooks()
+	p := &portal{books: books, bookList: bookList, db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources"}
 	g.QualityConfig = p.qualityConfig
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -246,6 +249,8 @@ func (p *portal) routes() http.Handler {
 	m.HandleFunc("GET /admin/films", p.room)
 	m.HandleFunc("POST /admin/films", p.room)
 	m.HandleFunc("POST /admin/options", p.room)
+	m.HandleFunc("POST /admin/books", p.room)
+	m.HandleFunc("GET /books/pdf", p.bookPDFRoute)
 	m.HandleFunc("GET /admin/users", p.room)
 	m.HandleFunc("POST /admin/users/toggle", p.room)
 	m.HandleFunc("GET /{$}", p.room)
@@ -268,7 +273,11 @@ func (p *portal) routes() http.Handler {
 			// avoids a request for every asset while allowing prompt deployment.
 			w.Header().Set("Cache-Control", "public, max-age=300")
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		bodyLimit := int64(4096)
+		if r.URL.Path == "/admin/books" {
+			bodyLimit = 9 << 20 // 8 MB PDF + multipart form margin
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 		if !publicResource && r.URL.Path != "/logout" {
 			r = p.identifySchoolRequest(r)
 			if u := p.requestSchoolSession(r); u != nil && (u.Role == "student" || u.Role == "teacher") {
@@ -345,7 +354,7 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 	}
 	if e != nil && c != nil && strings.HasPrefix(r.URL.Path, "/admin/") {
 		u := p.requestSchoolSession(r)
-		if u.super() {
+		if u != nil && (u.super() || u.Role == "admin" && r.URL.Path == "/admin/books") {
 			access = 2
 			e = nil
 		} else if u != nil {
@@ -400,6 +409,10 @@ func (p *portal) room(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.URL.Path == "/admin/options" {
 			p.saveOptions(w, r)
+			return
+		}
+		if r.URL.Path == "/admin/books" {
+			p.adminBooks(w, r)
 			return
 		}
 		p.settings(w, r)

@@ -36,15 +36,15 @@ func (p *portal) options() options {
 }
 
 type featureOptions struct {
-	FridayClasses  bool `json:"fridayClasses"`
-	FridayStudents bool `json:"fridayStudents"`
-	ManualBells    bool `json:"manualBells"`
-	WeeklyBells    bool `json:"weeklyBells"`
-	RepeatBells    bool `json:"repeatBells"`
-	CameraShare    bool `json:"camera"`
-	NoticePresent  bool `json:"noticePresent"`
-	NoticeAbsent   bool `json:"noticeAbsent"`
-	RecordDelay    int  `json:"recordDelay"`
+	FridayClasses  bool              `json:"fridayClasses"`
+	FridayStudents bool              `json:"fridayStudents"`
+	ManualBells    bool              `json:"manualBells"`
+	WeeklyBells    bool              `json:"weeklyBells"`
+	RepeatBells    bool              `json:"repeatBells"`
+	CameraShare    bool              `json:"camera"`
+	NoticePresent  bool              `json:"noticePresent"`
+	NoticeAbsent   bool              `json:"noticeAbsent"`
+	RecordDelay    int               `json:"recordDelay"`
 	GeneralClass   bool              `json:"generalClass"`
 	GradeClasses   bool              `json:"gradeClasses"`
 	Quality        map[string]string `json:"quality,omitempty"`
@@ -144,6 +144,7 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 func norm(s string) string {
 	return strings.NewReplacer(" ", "", "‌", "", "ي", "ی", "ك", "ک").Replace(digits(s))
 }
+
 var persianDays = [...]string{"یکشنبه", "دوشنبه", "سهشنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"}
 
 func persianDay(t time.Time) string { return persianDays[t.Weekday()] }

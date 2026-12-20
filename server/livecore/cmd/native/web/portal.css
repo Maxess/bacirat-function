@@ -209,3 +209,10 @@ details.session>summary .s-date { opacity:.75; font-size:.9rem; }
 .page-tools { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
 .book-row { display:flex; justify-content:space-between; gap:10px; padding:8px 4px; border-bottom:1px dashed var(--edge,#e6ecea); }
 .book-row:last-child { border-bottom:none; }
+
+/* فهرست کتاب — CRUD forms for managers inside the accordion rows. */
+form.inline{display:inline-flex;gap:4px;align-items:center;margin:4px 0 8px}
+.book-row summary{cursor:pointer}
+.book-row .session-body form{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:4px 0}
+.book-row .session-body a{font-weight:600}
+.book-group .page-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}

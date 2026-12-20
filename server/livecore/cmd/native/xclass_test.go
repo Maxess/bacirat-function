@@ -107,14 +107,14 @@ func TestXClass(t *testing.T) {
 
 func TestGradeNumber(t *testing.T) {
 	cases := map[string]int{
-		"دهم-الف": 10,
-		"یازدهم":  11, // «یازدهم» contains «دهم» but must stay eleven
-		"دوازدهم": 12,
+		"دهم-الف":   10,
+		"یازدهم":    11, // «یازدهم» contains «دهم» but must stay eleven
+		"دوازدهم":   12,
 		"پایه هفتم": 7,
-		"7/1":     7,
-		"کلاس 12": 12,
-		"اول":     1,
-		"کلاس۴":   4,
+		"7/1":       7,
+		"کلاس 12":   12,
+		"اول":       1,
+		"کلاس۴":     4,
 	}
 	for name, want := range cases {
 		got, ok := gradeNumber(name)
