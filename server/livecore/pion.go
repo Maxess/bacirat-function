@@ -38,6 +38,7 @@ type link struct {
 	stopped     atomic.Bool
 	ssrc        atomic.Uint32
 	lastPLI     atomic.Int64
+	inDrops     atomic.Uint64 // ingress queue overflows (reader goroutine only)
 }
 
 const (
@@ -173,14 +174,20 @@ func (s *Session) offer(c command) (string, error) {
 	}
 	l := &link{pc: pc, source: c.Rights}
 	if pub || c.Slot != 0 {
-		t, e := webrtc.NewTrackLocalStaticRTP(codec, c.ID, "class")
-		if e != nil {
-			pc.Close()
-			return "", e
-		}
-		l.track = t
 		if c.Slot != 0 {
+			// A lane listener owns a dedicated voice track: async bounded
+			// queue inside voiceTrack so a stalled socket cannot hold the
+			// lane clock.
+			t, e := webrtc.NewTrackLocalStaticRTP(codec, c.ID, "class")
+			if e != nil {
+				pc.Close()
+				return "", e
+			}
 			l.track = &voiceTrack{TrackLocalStaticRTP: t}
+		} else {
+			// Publisher track shared by every subscriber of this source:
+			// per-binding bounded egress instead of a synchronous fanout.
+			l.track = newEgressTrack(codec, c.ID, "class", l.keyframe)
 		}
 	}
 	err = s.apply(func(st *state) error {

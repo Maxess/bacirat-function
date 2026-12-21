@@ -42,6 +42,19 @@ type audience struct {
 	Source Rights
 	Count  int
 }
+
+// egressDetail attributes server-side fanout pressure to one publisher
+// source: how many subscriber queues exist, how deep they are, and how many
+// packets were shed (whole video frames or audio tail-drops).
+type egressDetail struct {
+	Name     string
+	Source   Rights
+	Bindings int
+	Queued   int
+	Drops    uint64
+	Forced   uint64
+	Slow     int
+}
 type roomHealth struct {
 	Subscriptions int
 	Audience      []audience `json:",omitempty"`
@@ -52,7 +65,9 @@ type roomHealth struct {
 	Speaking, VoiceReports                                                             int
 	Online, Mics, Cameras, Screens, Samples, Poor, MaxRTT, MaxLoss                     int
 	Warning, LossSamples, LossSum, Connections, VoiceBundles, VideoBundles, Publishers int
-	Details                                                                            []diagnostic `json:",omitempty"`
+	InDrops, EgressDrops, EgressForced, VoiceDrops, SlowRx                             int
+	Details                                                                            []diagnostic   `json:",omitempty"`
+	Egress                                                                             []egressDetail `json:",omitempty"`
 }
 
 // Unix control socket only. Copy references under the core lock, then read
@@ -96,6 +111,29 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 						continue
 					}
 					h.Connections++
+					// Server-side fanout pressure (publisher's own links only;
+					// subscribers share the same track object by reference).
+					if l.upstream == nil && l.listen == nil {
+						if n := l.inDrops.Load(); n > 0 {
+							h.InDrops += int(n)
+						}
+						if et, ok := l.track.(*egressTrack); ok {
+							st := et.stats()
+							h.EgressDrops += int(st.Drops)
+							h.EgressForced += int(st.Forced)
+							h.SlowRx += st.Slow
+							if details {
+								h.Egress = append(h.Egress, egressDetail{
+									Name: s.member.Name, Source: l.source,
+									Bindings: st.Bindings, Queued: st.Queued,
+									Drops: st.Drops, Forced: st.Forced, Slow: st.Slow,
+								})
+							}
+						}
+					}
+					if vt, ok := l.track.(*voiceTrack); ok && l.listen != nil {
+						h.VoiceDrops += int(vt.drops.Load())
+					}
 					add := func(src *link) {
 						if src != nil && !src.stopped.Load() {
 							h.Subscriptions++

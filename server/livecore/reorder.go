@@ -88,6 +88,7 @@ func (l *link) receive(t *webrtc.TrackRemote, q chan arrival) {
 			select {
 			case incoming <- arrival{p, time.Now()}:
 			default:
+				l.inDrops.Add(1)
 				if !l.audio() {
 					l.keyframe()
 				}
