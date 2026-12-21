@@ -15,6 +15,7 @@ type loadPoint struct {
 	Degraded                                     bool
 	At                                           float64
 	CPU, Memory, Total, Idle, TX, UDP, RX, Steal int64
+	WorkerCPU, WorkerMem                         int64  // baci-worker.service cgroup (−1 = unit absent)
 	X                                            [6]int // rooms, users, microphones, cameras, screens, recordings
 }
 type loadWindow struct {
@@ -39,8 +40,11 @@ func (w *loadWindow) add(p loadPoint) {
 func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 	dir := g.core.JournalDir
 	g.load.restore(dir)
+	g.adaptive.restore(dir)
 	defer g.load.save(dir)
+	defer g.adaptive.save(dir)
 	var prev loadPoint
+	prevOK := false
 	saved := time.Now()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -57,6 +61,10 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 			if !ok {
 				continue
 			}
+			// Phase-4: one controller evaluation on this same sample —
+			// no extra goroutine, no extra health snapshot, no database.
+			g.adaptive.tick(collectSystem(prevOK, prev, p, os.ReadFile), mediaFrom(rooms), p.At)
+			g.adaptive.setWorkload(int64(p.X[0]), int64(p.X[1]))
 			for _, r := range rooms {
 				if r.Poor+r.Warning+r.Stalls > 0 || r.LossSamples < r.Online || r.MediaReports < r.Online {
 					p.Degraded = true
@@ -74,7 +82,7 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 				}
 			}
 			g.load.learn(prev, p)
-			prev = p
+			prev, prevOK = p, true
 			g.load.add(p)
 			if time.Since(saved) >= time.Minute {
 				g.load.save(dir)
@@ -85,7 +93,7 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 }
 func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
 	root := serviceRoot(read)
-	p := loadPoint{At: float64(time.Now().UnixMilli()) / 1000, CPU: -1, UDP: -1, TX: -1}
+	p := loadPoint{At: float64(time.Now().UnixMilli()) / 1000, CPU: -1, UDP: -1, TX: -1, WorkerCPU: -1}
 	valid := true
 	num := func(s string) int64 {
 		n, e := strconv.ParseInt(s, 10, 64)
@@ -116,6 +124,21 @@ func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
 		if ok && strings.TrimSpace(name) != "lo" && len(v) > 8 {
 			p.RX += num(v[0])
 			p.TX = max(p.TX, 0) + num(v[8])
+		}
+	}
+	// Worker cgroup (separate measurement from the core). Absent unit keeps
+	// the −1 sentinel and never invalidates the sample.
+	wroot := "/sys/fs/cgroup/system.slice/baci-worker.service/"
+	for _, l := range lines(wroot + "cpu.stat") {
+		if v, ok := strings.CutPrefix(l, "usage_usec "); ok {
+			if n, e := strconv.ParseInt(v, 10, 64); e == nil && n >= 0 {
+				p.WorkerCPU = n
+			}
+		}
+	}
+	if v := lines(wroot + "memory.current"); len(v) > 0 {
+		if n, e := strconv.ParseInt(strings.TrimSpace(v[0]), 10, 64); e == nil && n >= 0 {
+			p.WorkerMem = n
 		}
 	}
 	snmp := lines("/proc/net/snmp")

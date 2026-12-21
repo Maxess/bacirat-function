@@ -1,6 +1,7 @@
 package main
 
 import (
+	"baci/livecore"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -138,5 +139,57 @@ func TestNativeClass42OptionsRoundTrip(t *testing.T) {
 	p.saveOptions(w, r)
 	if w.Code != 400 {
 		t.Fatalf("invalid seats accepted: %d", w.Code)
+	}
+}
+
+// Phase-4: the adaptive capacity block saves, round-trips and validates
+// through /admin/options without touching other features.
+func TestNativeAdaptiveOptionsRoundTrip(t *testing.T) {
+	db, e := sql.Open("sqlite3", ":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, e = db.Exec(schema); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec(`INSERT OR IGNORE INTO preferences(id,strict,minimum,features) VALUES(1,0,5,'{}')`); e != nil {
+		t.Fatal(e)
+	}
+	p := portal{db: db}
+	form := url.Values{"seats": {"64"}, "minimum": {"0"}, "recordDelay": {"180"},
+		"adaptiveMode": {"enforce"}, "adaptiveMaxClassrooms": {"9"},
+		"adaptiveMaxParticipants": {"180"}, "adaptiveYellowVoiceMs": {"180"},
+		"adaptiveRedVoiceMs": {"450"}, "adaptiveYellowCPU": {"78"},
+		"adaptiveRedCPU": {"93"}, "adaptiveGateCam": {"yes"}, "adaptiveQuality": {"yes"}}
+	r := httptest.NewRequest("POST", "/admin/options", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	p.saveOptions(w, r)
+	got := p.options()
+	if w.Code != http.StatusSeeOther || got.Adaptive == nil {
+		t.Fatalf("save: code=%d adaptive=%+v", w.Code, got.Adaptive)
+	}
+	a := got.Adaptive
+	if a.Mode != livecore.ModeEnforce || a.MaxClassrooms != 9 || a.MaxParticipants != 180 ||
+		a.YellowVoiceMs != 180 || a.RedVoiceMs != 450 || a.YellowCPU != 78 || a.RedCPU != 93 ||
+		!a.GateStudentCam || a.GateStudentScreen || !a.QualityReduce {
+		t.Fatalf("roundtrip = %+v", a)
+	}
+	if c := p.adaptiveConfig(); c == nil || c.MaxClassrooms != 9 {
+		t.Fatalf("boot config = %+v", c)
+	}
+	// Invalid thresholds are refused and nothing is stored.
+	form.Set("adaptiveYellowVoiceMs", "9000")
+	r = httptest.NewRequest("POST", "/admin/options", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	p.saveOptions(w, r)
+	if w.Code != 400 {
+		t.Fatalf("invalid voice threshold accepted: %d", w.Code)
+	}
+	if c := p.adaptiveConfig(); c == nil || c.YellowVoiceMs != 180 {
+		t.Fatalf("stored config changed on rejection: %+v", c)
 	}
 }

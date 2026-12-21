@@ -269,9 +269,35 @@ func main() {
 	books, bookList := readBooks()
 	p := &portal{books: books, bookList: bookList, db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources", recovered: recSum}
 	g.QualityConfig = p.qualityConfig
+	// Phase-4 adaptive capacity: validated config from preferences (safe
+	// default = shadow) and the worker backlog feed. Enforcement changes
+	// only through the administrator setting.
+	if cfg := p.adaptiveConfig(); cfg != nil {
+		if e := g.SetAdaptive(*cfg); e != nil {
+			log.Printf("adaptive config rejected, keeping defaults: %v", e)
+		}
+	}
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	// Worker backlog → controller: one aggregate SELECT every 30 s, never a
+	// write; core and worker measurements stay separate (worker cgroup is
+	// read by the engine's own telemetry).
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				var working, queued int
+				if p.db.QueryRow(`SELECT count(*) FILTER (WHERE state='working'), count(*) FILTER (WHERE state IS NULL) FROM films`).Scan(&working, &queued) == nil {
+					g.SetBacklog(int64(working), int64(queued))
+				}
+			}
+		}
+	}()
 	// Rendering, delivery, deferred reports and cleanup run in the worker
 	// mode (`baci worker`), never in the process that serves live classes.
 	sampled := make(chan struct{})

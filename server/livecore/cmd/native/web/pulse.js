@@ -233,6 +233,7 @@
             if(d.disk!=null&&d.disk<5*2**30)alerts.push('کمبود فضای ضبط');
             if(d.rooms.some(r=>r.Warning))alerts.push('هشدار کیفیت ارتباط');
             if(d.rooms.some(r=>r.Poor))alerts.push('ارتباط ضعیف در کلاس');
+            if(d.adaptive&&d.adaptive.state==='RED')alerts.push('کنترلر ظرفیت: قرمز — فشار بحرانی');
             status.textContent=new Date().toLocaleTimeString('fa-IR',{hour:'2-digit',minute:'2-digit'})+' · '+(alerts.join(' · ')||'دریافت آمار');
             status.style.color=alerts.length?'#9c3540':'';
             const fragment=document.createDocumentFragment();
@@ -244,6 +245,21 @@
             }
             const total=k=>d.connected&&d.rooms.every(r=>r[k]!=null)?d.rooms.reduce((a,r)=>a+r[k],0):NaN;
             card('کلاس‌ها: '+fmt(d.rooms.length),'متصل: '+fmt(total('Online')),'میکروفون: '+fmt(total('Mics'))+' · دوربین: '+fmt(total('Cameras'))+' · صفحه: '+fmt(total('Screens')));
+            if(d.adaptive){
+                const a=d.adaptive;
+                const zh={GREEN:'سبز',YELLOW:'زرد',RED:'قرمز'};
+                const md={off:'خاموش',shadow:'سایه',enforce:'اجرا'};
+                const lines=['حالت: '+(zh[a.state]||a.state)+' · مدت در این حالت: '+fmt(a.duration,'ثانیه')+' · کنترلر: '+(md[a.mode]||a.mode)];
+                if(a.reasons&&a.reasons.length)lines.push('علت: '+a.reasons.join(' · '));
+                lines.push('اقدام فعال: '+(a.gates?'محدودیت ویدیوی دانش‌آموز (ماسک '+a.gates+')':'بدون محدودیت'));
+                if(a.backlog)lines.push('صف ساخت فیلم: '+fmt(a.backlog.working)+' در حال ساخت · '+fmt(a.backlog.queued)+' در انتظار');
+                if(a.history&&a.history.length){const t=a.history[a.history.length-1];
+                    lines.push('آخرین تغییر حالت: '+(zh[t.From]||t.From)+' → '+(zh[t.To]||t.To));}
+                if(a.decisions&&a.decisions.length){const d2=a.decisions[a.decisions.length-1];
+                    lines.push('آخرین تصمیم: '+d2.kind+' · '+d2.verdict+' — '+d2.reason);}
+                lines.push('ظرفیت‌های نمایش‌داده‌شده پیش‌بینی‌شده‌اند، نه سقف اثبات‌شده.');
+                card('کنترلر ظرفیت · '+(zh[a.state]||a.state),...lines);
+            }
             card('منابع سرور','رم کل: '+fmt(d.ram/2**30,'GiB')+' · در دسترس: '+fmt(d.free/2**30,'GiB'),'هسته‌ها: '+fmt(d.cores)+' · سقف موتور: '+fmt(d.cpuLimit));
             card('فعالیت صوتی اخیر','صدای فعال: '+fmt(total('Speaking'))+' · میکروفون‌های دارای سنجش: '+fmt(total('VoiceReports')),'بر اساس انرژی صوتی مرورگر در دورهٔ گزارش؛ نویز هم ممکن است شمرده شود.');
             card('سرویس کلاس','پردازنده: '+fmt(cpu,'%')+' (هر هسته ۱۰۰٪)','حافظه: '+fmt((d.memory??NaN)/2**20,'MiB'));

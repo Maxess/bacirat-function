@@ -108,7 +108,7 @@ func waitCount(t testing.TB, p *egressProbe, want int) {
 // socket: all pushes complete while binding A is fully gated, B keeps every
 // packet in order, and A's queue stays bounded.
 func TestEgressSlowReceiverIsolation(t *testing.T) {
-	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", nil)
+	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", nil, nil)
 	tr.queueCap = 32 // high water = 24
 	slow := newProbe("slow", 96, 111, webrtc.MimeTypeVP8)
 	slow.gate = make(chan struct{})
@@ -155,7 +155,7 @@ func TestEgressFrameBoundaries(t *testing.T) {
 	var recoveries atomic.Int32
 	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", func() {
 		recoveries.Add(1)
-	})
+	}, nil)
 	tr.queueCap = 16 // high water = 12
 	p := newProbe("viewer", 96, 333, webrtc.MimeTypeVP8)
 	p.gate = make(chan struct{})
@@ -217,7 +217,7 @@ func TestEgressFrameBoundaries(t *testing.T) {
 // Each binding rewrites SSRC and PayloadType for its own sender without
 // mutating the publisher's packet, and keeps FIFO order.
 func TestEgressOrderAndHeaderRewrite(t *testing.T) {
-	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", nil)
+	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", nil, nil)
 	a := newProbe("a", 96, 111, webrtc.MimeTypeVP8)
 	b := newProbe("b", 97, 222, webrtc.MimeTypeVP8)
 	bindProbe(t, tr, a)
@@ -252,7 +252,7 @@ func TestEgressOrderAndHeaderRewrite(t *testing.T) {
 // Audio bindings never run the frame-skip state machine: they tail-drop when
 // the bounded queue is full, without forced-drop accounting or slow states.
 func TestEgressAudioTailDrop(t *testing.T) {
-	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "mic", "class", nil)
+	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "mic", "class", nil, nil)
 	tr.queueCap = 16
 	p := newProbe("listener", 111, 444, webrtc.MimeTypeOpus)
 	p.gate = make(chan struct{})
@@ -280,7 +280,7 @@ func TestEgressAudioTailDrop(t *testing.T) {
 // Unbind retires the binding: no packet pushed afterwards reaches the writer,
 // and a rebind of the same sender id starts a fresh queue.
 func TestEgressUnbindStopsDelivery(t *testing.T) {
-	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", nil)
+	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", nil, nil)
 	p := newProbe("one", 96, 555, webrtc.MimeTypeVP8)
 	bindProbe(t, tr, p)
 	for i := 0; i < 3; i++ {
@@ -317,7 +317,7 @@ func TestEgressUnbindStopsDelivery(t *testing.T) {
 
 // The publisher hot path must not allocate per packet.
 func BenchmarkEgressEnqueue(b *testing.B) {
-	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", nil)
+	tr := newEgressTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, "cam", "class", nil, nil)
 	p := newProbe("viewer", 96, 777, webrtc.MimeTypeVP8)
 	if _, err := tr.Bind(p); err != nil {
 		b.Fatal(err)

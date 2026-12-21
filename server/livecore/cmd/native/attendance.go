@@ -25,6 +25,7 @@ type options struct {
 	RecordDelay                                                          int
 	GeneralClass, GradeClasses                                           bool
 	Quality                                                              map[string]string
+	Adaptive                                                             *livecore.AdaptiveConfig
 }
 
 func (p *portal) options() options {
@@ -32,22 +33,29 @@ func (p *portal) options() options {
 	p.db.QueryRow(`SELECT enabled,status FROM automation WHERE id=1`).Scan(&o.Auto, &o.SyncState)
 	p.db.QueryRow(`SELECT strict,minimum,features FROM preferences WHERE id=1`).Scan(&o.Strict, &o.Minimum, &o.features)
 	o.loadFeatures(o.features)
+	if o.Adaptive == nil {
+		// Safe default (shadow) so the settings form always shows a full,
+		// validated block and saves round-trip it.
+		cfg := livecore.DefaultAdaptiveConfig()
+		o.Adaptive = &cfg
+	}
 	return o
 }
 
 type featureOptions struct {
-	FridayClasses  bool              `json:"fridayClasses"`
-	FridayStudents bool              `json:"fridayStudents"`
-	ManualBells    bool              `json:"manualBells"`
-	WeeklyBells    bool              `json:"weeklyBells"`
-	RepeatBells    bool              `json:"repeatBells"`
-	CameraShare    bool              `json:"camera"`
-	NoticePresent  bool              `json:"noticePresent"`
-	NoticeAbsent   bool              `json:"noticeAbsent"`
-	RecordDelay    int               `json:"recordDelay"`
-	GeneralClass   bool              `json:"generalClass"`
-	GradeClasses   bool              `json:"gradeClasses"`
-	Quality        map[string]string `json:"quality,omitempty"`
+	FridayClasses  bool                     `json:"fridayClasses"`
+	FridayStudents bool                     `json:"fridayStudents"`
+	ManualBells    bool                     `json:"manualBells"`
+	WeeklyBells    bool                     `json:"weeklyBells"`
+	RepeatBells    bool                     `json:"repeatBells"`
+	CameraShare    bool                     `json:"camera"`
+	NoticePresent  bool                     `json:"noticePresent"`
+	NoticeAbsent   bool                     `json:"noticeAbsent"`
+	RecordDelay    int                      `json:"recordDelay"`
+	GeneralClass   bool                     `json:"generalClass"`
+	GradeClasses   bool                     `json:"gradeClasses"`
+	Quality        map[string]string        `json:"quality,omitempty"`
+	Adaptive       *livecore.AdaptiveConfig `json:"adaptive,omitempty"`
 }
 
 func (o *options) loadFeatures(raw string) {
@@ -68,6 +76,7 @@ func (o *options) loadFeatures(raw string) {
 	o.GeneralClass = f.GeneralClass
 	o.GradeClasses = f.GradeClasses
 	o.Quality = f.Quality
+	o.Adaptive = f.Adaptive
 }
 
 // qualityConfig exposes features.quality to the room's set-quality
@@ -102,7 +111,18 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
-	f := featureOptions{r.PostFormValue("fridayClasses") == "yes", r.PostFormValue("fridayStudents") == "yes", r.PostFormValue("manualBells") == "yes", r.PostFormValue("weeklyBells") == "yes", r.PostFormValue("repeatBells") == "yes", r.PostFormValue("camera") == "yes", r.PostFormValue("noticePresent") == "yes", r.PostFormValue("noticeAbsent") == "yes", 0, r.PostFormValue("generalClass") == "yes", r.PostFormValue("gradeClasses") == "yes", nil}
+	f := featureOptions{
+		FridayClasses:  r.PostFormValue("fridayClasses") == "yes",
+		FridayStudents: r.PostFormValue("fridayStudents") == "yes",
+		ManualBells:    r.PostFormValue("manualBells") == "yes",
+		WeeklyBells:    r.PostFormValue("weeklyBells") == "yes",
+		RepeatBells:    r.PostFormValue("repeatBells") == "yes",
+		CameraShare:    r.PostFormValue("camera") == "yes",
+		NoticePresent:  r.PostFormValue("noticePresent") == "yes",
+		NoticeAbsent:   r.PostFormValue("noticeAbsent") == "yes",
+		GeneralClass:   r.PostFormValue("generalClass") == "yes",
+		GradeClasses:   r.PostFormValue("gradeClasses") == "yes",
+	}
 	f.RecordDelay, e = strconv.Atoi(r.PostFormValue("recordDelay"))
 	if e != nil || f.RecordDelay < 1 || f.RecordDelay > 720 {
 		w.WriteHeader(400)
@@ -126,6 +146,55 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
+	// Phase-4 adaptive block: absent mode ⇒ nil (defaults ⇒ shadow), a
+	// present mode is parsed against safe defaults and strictly validated.
+	// The whole block survives restarts inside preferences.features.
+	if mode := r.PostFormValue("adaptiveMode"); mode != "" {
+		cfg := livecore.DefaultAdaptiveConfig()
+		cfg.Mode = livecore.AdaptiveMode(mode)
+		num := func(name string, dst func(int64)) error {
+			if v := r.PostFormValue(name); v != "" {
+				n, err := strconv.ParseInt(v, 10, 64)
+				if err != nil {
+					return err
+				}
+				dst(n)
+			}
+			return nil
+		}
+		if e := num("adaptiveMaxClassrooms", func(n int64) { cfg.MaxClassrooms = int(n) }); e != nil {
+			w.WriteHeader(400)
+			return
+		}
+		if e := num("adaptiveMaxParticipants", func(n int64) { cfg.MaxParticipants = int(n) }); e != nil {
+			w.WriteHeader(400)
+			return
+		}
+		if e := num("adaptiveYellowVoiceMs", func(n int64) { cfg.YellowVoiceMs = n }); e != nil {
+			w.WriteHeader(400)
+			return
+		}
+		if e := num("adaptiveRedVoiceMs", func(n int64) { cfg.RedVoiceMs = n }); e != nil {
+			w.WriteHeader(400)
+			return
+		}
+		if e := num("adaptiveYellowCPU", func(n int64) { cfg.YellowCPU = float64(n) }); e != nil {
+			w.WriteHeader(400)
+			return
+		}
+		if e := num("adaptiveRedCPU", func(n int64) { cfg.RedCPU = float64(n) }); e != nil {
+			w.WriteHeader(400)
+			return
+		}
+		cfg.GateStudentCam = r.PostFormValue("adaptiveGateCam") == "yes"
+		cfg.GateStudentScreen = r.PostFormValue("adaptiveGateScreen") == "yes"
+		cfg.QualityReduce = r.PostFormValue("adaptiveQuality") == "yes"
+		if e := cfg.Validate(); e != nil {
+			w.WriteHeader(400)
+			return
+		}
+		f.Adaptive = &cfg
+	}
 	features, _ := json.Marshal(f)
 	if _, e = tx.Exec(`UPDATE preferences SET strict=?,minimum=?,features=? WHERE id=1`, r.PostFormValue("strict") == "yes", n, string(features)); e != nil {
 		w.WriteHeader(503)
@@ -139,7 +208,26 @@ func (p *portal) saveOptions(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		return
 	}
+	// Apply adaptive configuration to the running engine immediately —
+	// active rooms are never restarted (§11).
+	if f.Adaptive != nil && p.g != nil {
+		_ = p.g.SetAdaptive(*f.Adaptive)
+	}
 	http.Redirect(w, r, "/admin/settings", 303)
+}
+
+// adaptiveConfig reads features.adaptive for boot-time application; absent
+// or invalid blocks leave the engine on its safe default (shadow mode).
+func (p *portal) adaptiveConfig() *livecore.AdaptiveConfig {
+	var raw string
+	p.db.QueryRow(`SELECT features FROM preferences WHERE id=1`).Scan(&raw)
+	var f struct {
+		Adaptive *livecore.AdaptiveConfig `json:"adaptive"`
+	}
+	if json.Unmarshal([]byte(raw), &f) != nil {
+		return nil
+	}
+	return f.Adaptive
 }
 func norm(s string) string {
 	return strings.NewReplacer(" ", "", "‌", "", "ي", "ی", "ك", "ک").Replace(digits(s))

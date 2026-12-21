@@ -187,7 +187,7 @@ func (s *Session) offer(c command) (string, error) {
 		} else {
 			// Publisher track shared by every subscriber of this source:
 			// per-binding bounded egress instead of a synchronous fanout.
-			l.track = newEgressTrack(codec, c.ID, "class", l.keyframe)
+			l.track = newEgressTrack(codec, c.ID, "class", l.keyframe, gatesOf(s.network))
 		}
 	}
 	err = s.apply(func(st *state) error {
@@ -342,20 +342,23 @@ func (s *Session) offer(c command) (string, error) {
 
 		})
 	} else {
-		sender, e := pc.AddTrack(l.track)
+		// Phase-4: each subscription carries its sheddable class (student
+		// camera / student screen) into the binding; teacher content and
+		// audio stay unclassed and can never be gated.
+		sender, e := pc.AddTrack(classedTrack(l.track, subVideoClass(s, l.upstream)))
 		if e != nil {
 			return "", e
 		}
 		go handleFeedback(sender, l.upstream)
 		for _, v := range l.extra {
-			tx, e := pc.AddTrack(v.track)
+			tx, e := pc.AddTrack(classedTrack(v.track, subVideoClass(s, v)))
 			if e != nil {
 				return "", e
 			}
 			go handleFeedback(tx, nil)
 		}
 		if bundle {
-			l.videoSender, e = pc.AddTrack(l.camera.track)
+			l.videoSender, e = pc.AddTrack(classedTrack(l.camera.track, subVideoClass(s, l.camera)))
 			if e != nil {
 				return "", e
 			}

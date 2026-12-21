@@ -49,16 +49,24 @@ type egressBinding struct {
 	audio     bool
 	onRecover func()
 	highWater int
-	skipping  atomic.Bool   // observability for the health snapshot
-	enq       atomic.Uint64 // packets handed to this subscriber's queue
-	drops     atomic.Uint64 // packets skipped by policy (frames) or tail-drop
-	forced    atomic.Uint64 // mid-frame queue-full drops (video)
+	// Phase-4 adaptive class gate: class is fixed at subscribe time (which
+	// subscriber × which source), gates points at the gateway's mask and is
+	// consulted only on the video path — one atomic load per packet. Audio
+	// bindings keep class 0 and are never gated.
+	class    uint8
+	gates    *atomic.Uint32
+	skipping atomic.Bool   // observability for the health snapshot
+	enq      atomic.Uint64 // packets handed to this subscriber's queue
+	drops    atomic.Uint64 // packets skipped by policy (frames) or tail-drop
+	forced   atomic.Uint64 // mid-frame queue-full drops (video)
+	muted    atomic.Uint64 // packets suppressed by the adaptive class gate
 
 	// Frame-skip state, owned by the publisher reader goroutine: packets
 	// reach WriteRTP in order through the per-publisher reorder window, so
 	// a plain bool is enough. lastPLI is unix milliseconds.
 	afterMarker bool
 	pending     bool // currently skipping a frame episode
+	mutedSkip   bool // currently suppressed by the adaptive gate
 	needPLI     bool
 	lastPLI     int64
 }
@@ -67,6 +75,23 @@ type egressBinding struct {
 func (b *egressBinding) push(p *rtp.Packet, now time.Time) {
 	if b.audio {
 		b.enqueue(p)
+		return
+	}
+	// Adaptive class gate (Phase 4): suppression takes effect only at a
+	// frame boundary and releases on the next Marker, so the subscriber
+	// never sees a torn frame; the release requests a keyframe so video
+	// resumes on a clean reference. Audio and unclassed bindings bypass
+	// this entirely.
+	if b.class != 0 && b.gates != nil && b.gates.Load()&(1<<b.class) != 0 && b.afterMarker {
+		b.mutedSkip = true
+	}
+	if b.mutedSkip {
+		b.muted.Add(1)
+		b.afterMarker = p.Marker
+		if p.Marker {
+			b.mutedSkip = false
+			b.needPLI = true
+		}
 		return
 	}
 	frameStart := b.afterMarker
@@ -166,21 +191,54 @@ type egressTrack struct {
 	codec        webrtc.RTPCodecCapability
 	onRecover    func()
 	audio        bool
-	queueCap     int // test seam; 0 ⇒ preset defaults
+	queueCap     int            // test seam; 0 ⇒ preset defaults
+	gates        *atomic.Uint32 // gateway class mask; nil ⇒ never gated
 
 	mu   sync.Mutex
 	list atomic.Pointer[[]*egressBinding]
 	live map[string]*egressBinding // by binding (sender) id, mu-guarded
 }
 
-func newEgressTrack(codec webrtc.RTPCodecCapability, id, streamID string, onRecover func()) *egressTrack {
+func newEgressTrack(codec webrtc.RTPCodecCapability, id, streamID string, onRecover func(), gates *atomic.Uint32) *egressTrack {
 	return &egressTrack{
 		id:        id,
 		streamID:  streamID,
 		codec:     codec,
 		onRecover: onRecover,
+		gates:     gates,
 		audio:     strings.HasPrefix(strings.ToLower(codec.MimeType), "audio/"),
 	}
+}
+
+// classTrack wraps a shared publisher egressTrack with the SUBSCRIBER's
+// video class (computed at AddTrack). The SDP-facing interface stays
+// byte-identical; only Bind carries the extra class to the new binding.
+type classTrack struct {
+	*egressTrack
+	class uint8
+}
+
+func (c *classTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
+	return c.egressTrack.bindClass(ctx, c.class)
+}
+
+// classedTrack attaches a class to video egress tracks only; audio lanes
+// (voiceTrack) and unknown tracks pass through untouched — classroom audio
+// can never enter the gate path.
+func classedTrack(t interface {
+	webrtc.TrackLocal
+	WriteRTP(*rtp.Packet) error
+}, class uint8) interface {
+	webrtc.TrackLocal
+	WriteRTP(*rtp.Packet) error
+} {
+	if class == 0 {
+		return t
+	}
+	if et, ok := t.(*egressTrack); ok && !et.audio {
+		return &classTrack{egressTrack: et, class: class}
+	}
+	return t
 }
 
 // matchCodec mirrors Pion's fuzzy search for our controlled SDPs: exact
@@ -204,6 +262,10 @@ func matchCodec(want webrtc.RTPCodecCapability, have []webrtc.RTPCodecParameters
 }
 
 func (t *egressTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
+	return t.bindClass(ctx, 0)
+}
+
+func (t *egressTrack) bindClass(ctx webrtc.TrackLocalContext, class uint8) (webrtc.RTPCodecParameters, error) {
 	codec, ok := matchCodec(t.codec, ctx.CodecParameters())
 	if !ok {
 		return webrtc.RTPCodecParameters{}, webrtc.ErrUnsupportedCodec
@@ -225,6 +287,8 @@ func (t *egressTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParamet
 		audio:     t.audio,
 		onRecover: t.onRecover,
 		highWater: cap - cap/egressHighWaterDiv,
+		class:     class,
+		gates:     t.gates,
 	}
 	t.mu.Lock()
 	if t.live == nil {
@@ -310,6 +374,7 @@ type egressStats struct {
 	Drops    uint64
 	Forced   uint64
 	Slow     int
+	Muted    uint64 // packets suppressed by the adaptive class gate
 }
 
 func (t *egressTrack) stats() egressStats {
@@ -322,6 +387,7 @@ func (t *egressTrack) stats() egressStats {
 		s.Queued += len(b.q)
 		s.Drops += b.drops.Load()
 		s.Forced += b.forced.Load()
+		s.Muted += b.muted.Load()
 		if b.skipping.Load() {
 			s.Slow++
 		}

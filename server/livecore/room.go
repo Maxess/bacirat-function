@@ -184,6 +184,10 @@ type state struct {
 	movie          *Capture
 	levels         map[string]string
 	profiles       map[string]VideoProfile
+	// Phase-4 adaptive quality: the staff's original levels are held while
+	// the controller forces student sources low, then restored verbatim.
+	adaptiveForced bool
+	adaptiveSaved  map[string]string
 	exclusions     map[string]Rights
 	lanes          [voiceSlots]audioLane
 	view           View

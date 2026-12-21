@@ -54,6 +54,13 @@ func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
 		"corrupt":   p.recovered.Corrupt,
 		"skipped":   p.recovered.Skipped,
 	}
+	// Phase-4 adaptive controller: state, reasons, dimensions, history,
+	// decisions, gates and worker backlog — additive, never breaking.
+	if p.g != nil {
+		if st := p.g.AdaptiveState(); st != nil {
+			d["adaptive"] = st
+		}
+	}
 	d["seatLimit"] = p.seats()
 	d["active"] = names
 	d["stuck"] = stuck

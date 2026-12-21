@@ -75,6 +75,9 @@ type roomHealth struct {
 	CaptureAudioDrops, CaptureVideoDrops, CaptureForced       int
 	VoiceAgeMs, VoiceStale                                    int
 	VoiceAgeBuckets                                           [8]int
+	// Phase-4 always-on egress totals (the detail rows above stay behind
+	// details=1; the controller needs these on every 5 s sample).
+	EgressQueued, EgressBindings, EgressMuted int
 }
 
 // Unix control socket only. Copy references under the core lock, then read
@@ -136,6 +139,9 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 							h.EgressDrops += int(st.Drops)
 							h.EgressForced += int(st.Forced)
 							h.SlowRx += st.Slow
+							h.EgressQueued += st.Queued
+							h.EgressBindings += st.Bindings
+							h.EgressMuted += int(st.Muted)
 							if details {
 								h.Egress = append(h.Egress, egressDetail{
 									Name: s.member.Name, Source: l.source,

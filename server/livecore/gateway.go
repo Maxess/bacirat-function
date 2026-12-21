@@ -34,11 +34,14 @@ type Gateway struct {
 	mu            sync.Mutex
 	pending       map[string]ticket
 	closed        map[Key]time.Time
+	// Phase-4 adaptive capacity controller (never nil after NewGateway).
+	adaptive *Adaptive
 }
 
 func NewGateway(origin, dir string) *Gateway {
 	g := &Gateway{Origin: origin}
 	g.core.JournalDir = dir
+	g.adaptive = NewAdaptive(DefaultAdaptiveConfig(), dir, g.applyAdaptiveState)
 	return g
 }
 
@@ -93,6 +96,21 @@ func (g *Gateway) issueWithCapture(req Request, capture *Capture) (string, error
 	}
 	if len(g.pending) >= 2048 {
 		return "", ErrFull
+	}
+	// Adaptive admission (Phase 4): every mode records the verdict; only
+	// ModeEnforce changes the outcome. Joins to existing classrooms are
+	// never blocked by state — established rooms stay intact.
+	kind := "join"
+	if !g.core.hasRoom(k) {
+		kind = "new_room"
+	}
+	if req.Timeline && capture != nil {
+		kind = "recording"
+	}
+	if g.adaptive != nil {
+		if verdict, _ := g.adaptive.admitTicket(kind, float64(time.Now().UnixMilli())/1000); verdict == VerdictDeferred || verdict == VerdictRejected {
+			return "", ErrFull
+		}
 	}
 	if _, err := g.core.Open(k, until); err != nil {
 		return "", err
