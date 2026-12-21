@@ -69,7 +69,7 @@ func (r *reorder) drain(now time.Time, flush bool) time.Duration {
 
 // Decouple draining Pion from fanout. No per-packet goroutines or unbounded
 // backlog; a slow listener must not stop the shared ICE ingress reader.
-func (l *link) receive(t *webrtc.TrackRemote, q chan arrival) {
+func (l *link) receive(t *webrtc.TrackRemote, q *captureQueue) {
 	size := 128
 	if l.source == Screen || l.source == ScreenLow {
 		size = 384
@@ -99,12 +99,7 @@ func (l *link) receive(t *webrtc.TrackRemote, q chan arrival) {
 		if l.stopped.Load() {
 			return
 		}
-		if q != nil {
-			select {
-			case q <- arrival{recordPacket(pkt), time.Now()}:
-			default:
-			}
-		}
+		q.Push(pkt, time.Now())
 		l.recorder.write(pkt)
 		pkt.Extension = false
 		pkt.ExtensionProfile = 0

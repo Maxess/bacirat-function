@@ -68,6 +68,13 @@ type roomHealth struct {
 	InDrops, EgressDrops, EgressForced, VoiceDrops, SlowRx                             int
 	Details                                                                            []diagnostic   `json:",omitempty"`
 	Egress                                                                             []egressDetail `json:",omitempty"`
+	// Phase-3 recording health: per-session capture queue depth/age/write
+	// latency and shed counts, plus the voice queue drain-age policy
+	// (histogram buckets → P50/95/99, stale = skipped over voiceMaxAge).
+	CaptureTracks, CaptureDepth, CaptureAgeMs, CaptureWriteMs int
+	CaptureAudioDrops, CaptureVideoDrops, CaptureForced       int
+	VoiceAgeMs, VoiceStale                                    int
+	VoiceAgeBuckets                                           [8]int
 }
 
 // Unix control socket only. Copy references under the core lock, then read
@@ -100,6 +107,13 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 		h := roomHealth{}
 		err := r.do(func(st *state) error {
 			h.Recording = st.movie != nil
+			// Capture durability/queue health for every live segment.
+			if st.movie != nil {
+				tracks, depth, age, write, ad, vd, fd := st.movie.captureStats()
+				h.CaptureTracks = tracks
+				h.CaptureDepth, h.CaptureAgeMs, h.CaptureWriteMs = int(depth), int(age), int(write)
+				h.CaptureAudioDrops, h.CaptureVideoDrops, h.CaptureForced = int(ad), int(vd), int(fd)
+			}
 			counts := map[*link]int{}
 			for _, s := range st.people {
 				h.Online++
@@ -133,6 +147,13 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 					}
 					if vt, ok := l.track.(*voiceTrack); ok && l.listen != nil {
 						h.VoiceDrops += int(vt.drops.Load())
+						h.VoiceStale += int(vt.stale.Load())
+						if m := int(vt.ageMax.Load() / 1000); m > h.VoiceAgeMs {
+							h.VoiceAgeMs = m
+						}
+						for i := range vt.ageHist {
+							h.VoiceAgeBuckets[i] += int(vt.ageHist[i].Load())
+						}
 					}
 					add := func(src *link) {
 						if src != nil && !src.stopped.Load() {

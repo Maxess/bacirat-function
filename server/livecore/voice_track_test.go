@@ -130,3 +130,37 @@ func BenchmarkVoiceFanout(b *testing.B) {
 		})
 	}
 }
+
+// Phase-1 open item: bounded staleness. An item older than voiceMaxAge at
+// drain time is skipped (counted, bucketed) while fresh audio still flows.
+func TestVoiceStalePolicy(t *testing.T) {
+	p := &voiceProbe{id: "stale"}
+	v := &voiceTrack{TrackLocalStaticRTP: newVoiceTest(t, p)}
+	if _, err := v.Bind(p); err != nil {
+		t.Fatal(err)
+	}
+	defer v.Unbind(p)
+	// Inject directly so the age is controlled: one second-old item first,
+	// then a fresh one — FIFO drain must skip the old and write the new.
+	v.q <- voiceItem{h: rtp.Header{SequenceNumber: 1}, payload: []byte{1}, at: time.Now().Add(-time.Second)}
+	v.q <- voiceItem{h: rtp.Header{SequenceNumber: 2}, payload: []byte{2}, at: time.Now()}
+	waitVoice(t, p, 1)
+	time.Sleep(50 * time.Millisecond)
+	if n, _ := p.snapshot(); n != 1 {
+		t.Fatalf("wrote %d packets, stale one must be skipped", n)
+	}
+	if v.stale.Load() != 1 {
+		t.Fatalf("stale = %d, want 1", v.stale.Load())
+	}
+	// 1000 ms falls in the ≤1600 ms bucket (index 5); the fresh item in ≤50.
+	if v.ageHist[5].Load() != 1 || v.ageHist[0].Load() < 1 {
+		var hist [8]uint64
+		for i := range v.ageHist {
+			hist[i] = v.ageHist[i].Load()
+		}
+		t.Fatalf("histogram = %v", hist)
+	}
+	if ms := v.ageMax.Load() / 1000; ms < 900 {
+		t.Fatalf("ageMax = %dms", ms)
+	}
+}

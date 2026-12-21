@@ -337,9 +337,7 @@ func (s *Session) offer(c command) (string, error) {
 			defer cleanup()
 			go s.reports(l, receiver)
 			q := s.capture.start(s.room.key, l, c.Composite)
-			if q != nil {
-				defer close(q)
-			}
+			defer q.Close() // nil-safe: unselected publishers drain nothing
 			pprof.Do(context.Background(), pprof.Labels("lesson", s.room.key.Lesson, "source", strconv.Itoa(int(l.source))), func(context.Context) { l.receive(t, q) })
 
 		})

@@ -49,6 +49,11 @@ func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
 	d["notices"] = notices
 	d["failed"] = failed
 	d["review"] = review
+	d["recovery"] = map[string]int{
+		"finalized": p.recovered.Finalized,
+		"corrupt":   p.recovered.Corrupt,
+		"skipped":   p.recovered.Skipped,
+	}
 	d["seatLimit"] = p.seats()
 	d["active"] = names
 	d["stuck"] = stuck

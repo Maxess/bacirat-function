@@ -1,6 +1,7 @@
 package main
 
 import (
+	"baci/livecore"
 	"context"
 	"database/sql"
 	"fmt"
@@ -40,6 +41,11 @@ func runWorker(opts workerOptions) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	check(os.MkdirAll("movies", 0700))
+	// Crash recovery scan before any loop claims work: idempotent, and a
+	// concurrent core run only skips live writers (pid liveness).
+	if sum := livecore.RecoverMovies("movies"); sum.Finalized+sum.Corrupt > 0 {
+		log.Printf("recovery: %d finalized, %d corrupt, %d skipped", sum.Finalized, sum.Corrupt, sum.Skipped)
+	}
 	check(os.MkdirAll("lessons", 0700))
 	check(os.MkdirAll("resources", 0700))
 	p := &portal{

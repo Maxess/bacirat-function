@@ -83,6 +83,9 @@ type portal struct {
 	schoolCacheValid    bool
 	lessonDir           string
 	resourceDir         string
+	// recovered holds the boot-time crash-recovery summary, surfaced on
+	// the monitor pulse so partial reconstructions are never invisible.
+	recovered livecore.RecoverSummary
 	// joinSubs wakes the pupils' «ورود به کلاس» streams the moment a
 	// class opens or closes; joinTick is their recheck period (tests
 	// shrink it).
@@ -254,10 +257,17 @@ func main() {
 	defer g.Stop()
 	check(os.MkdirAll("movies", 0700))
 	g.Movies = "movies"
+	// Crash recovery before any room opens: valid .part files are finalized
+	// under their recovered names, invalid ones parked as .corrupt, live
+	// writers untouched. Idempotent — the worker runs the same scan.
+	recSum := livecore.RecoverMovies("movies")
+	if recSum.Finalized+recSum.Corrupt > 0 {
+		log.Printf("recovery: %d finalized, %d corrupt, %d skipped", recSum.Finalized, recSum.Corrupt, recSum.Skipped)
+	}
 	check(os.MkdirAll("lessons", 0700))
 	check(os.MkdirAll("resources", 0700))
 	books, bookList := readBooks()
-	p := &portal{books: books, bookList: bookList, db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources"}
+	p := &portal{books: books, bookList: bookList, db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources", recovered: recSum}
 	g.QualityConfig = p.qualityConfig
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

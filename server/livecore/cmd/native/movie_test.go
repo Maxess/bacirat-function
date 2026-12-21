@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The timeline is cut at every track edge: each slice carries only the
@@ -341,4 +343,42 @@ func TestFilmLayout(t *testing.T) {
 			t.Fatalf("gallery chrome misses %q", want)
 		}
 	}
+}
+
+// Phase-3 render pre-validation: structurally invalid media must fail
+// tracks() before any FFmpeg process starts; a healthy segment passes.
+func TestTracksPreValidation(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UnixMilli()
+	bad := fmt.Sprintf("track-%013d-%013d-4-41111111.ivf", now+5000, now)
+	// Larger than the ≤32-byte header-only guard so it reaches validation.
+	if err := os.WriteFile(filepath.Join(dir, bad), []byte("not a container, but long enough to pass the header-size guard"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := tracks(dir); err == nil || !strings.Contains(err.Error(), "corrupt") {
+		t.Fatalf("expected corrupt-segment error, got %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, bad)); err != nil {
+		t.Fatal(err)
+	}
+	good := fmt.Sprintf("track-%013d-%013d-4-51111111.ivf", now+5000, now)
+	if err := writeMinimalIVF(filepath.Join(dir, good)); err != nil {
+		t.Fatal(err)
+	}
+	list, first, last, err := tracks(dir)
+	if err != nil || len(list) != 1 || first != now || last != now+5000 {
+		t.Fatalf("tracks = %v %d %d %v", list, first, last, err)
+	}
+}
+
+func writeMinimalIVF(path string) error {
+	hdr := make([]byte, 32)
+	copy(hdr[0:4], "DKIF")
+	binary.LittleEndian.PutUint16(hdr[6:8], 32)
+	binary.LittleEndian.PutUint16(hdr[10:12], 640)
+	binary.LittleEndian.PutUint16(hdr[12:14], 360)
+	fh := make([]byte, 12)
+	binary.LittleEndian.PutUint32(fh[0:4], 10)
+	binary.LittleEndian.PutUint64(fh[4:12], 90000) // 1s of media @90k
+	return os.WriteFile(path, append(append(hdr, fh...), make([]byte, 10)...), 0o600)
 }

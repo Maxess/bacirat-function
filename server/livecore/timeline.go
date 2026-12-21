@@ -11,7 +11,7 @@ import (
 // Close the segment at each exclusion, even when the publisher goes silent.
 type trackRecorder struct {
 	mu    sync.Mutex
-	queue chan arrival
+	queue *captureQueue
 	end   *int64
 }
 
@@ -22,7 +22,7 @@ func (l *link) recording(c *Capture) {
 	if c == nil {
 		if r.queue != nil {
 			*r.end = time.Now().UnixMilli()
-			close(r.queue)
+			r.queue.Close() // idempotent; the writer drains until closed
 			r.queue = nil
 		}
 	} else if r.queue == nil && !l.stopped.Load() {
@@ -43,12 +43,7 @@ func recordPacket(p *rtp.Packet) *rtp.Packet {
 func (r *trackRecorder) write(p *rtp.Packet) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.queue != nil {
-		select {
-		case r.queue <- arrival{recordPacket(p), time.Now()}:
-		default:
-		}
-	}
+	r.queue.push(arrival{recordPacket(p), time.Now()})
 }
 
 func (st *state) recordMember(p *Session) {

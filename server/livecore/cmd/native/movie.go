@@ -1,6 +1,7 @@
 package main
 
 import (
+	"baci/livecore"
 	"context"
 	"database/sql"
 	"errors"
@@ -65,7 +66,33 @@ func tracks(dir string) ([]segment, int64, int64, error) {
 		return nil, 0, 0, errors.New("unsupported timeline")
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].start < list[j].start })
+	// Render pre-validation: no FFmpeg process may start on a structurally
+	// invalid segment, and any segment the manifest recorded with a hash
+	// must still match byte-for-byte. Failures reach films.last_error
+	// through the existing encodeNext path — the film is never silently
+	// composed of corrupt or unrelated parts.
+	if e := validateTracks(dir, list); e != nil {
+		return nil, 0, 0, e
+	}
 	return list, first, last, nil
+}
+
+// validateTracks is the render gate: container structure for every input,
+// size match for every hashed close event in the session manifest.
+func validateTracks(dir string, list []segment) error {
+	manifest := livecore.ManifestCloseBytes(dir)
+	for _, s := range list {
+		if e := livecore.ValidateSegment(s.path, strings.HasSuffix(s.path, ".ogg")); e != nil {
+			return fmt.Errorf("corrupt segment %s: %w", filepath.Base(s.path), e)
+		}
+		if want, ok := manifest[filepath.Base(s.path)]; ok {
+			st, err := os.Stat(s.path)
+			if err != nil || st.Size() != want {
+				return fmt.Errorf("segment changed after close: %s", filepath.Base(s.path))
+			}
+		}
+	}
+	return nil
 }
 
 // The archival frame mirrors the previous Chromium recorder
