@@ -92,6 +92,7 @@ p() { if [[ -n $root ]]; then printf '%s%s' "$root" "$1"; else printf '%s' "$1";
 base=$(p /opt/baci)
 state=$(p /var/lib/baci)
 unit_path=$(p /etc/systemd/system/baci.service)
+worker_unit_path=$(p /etc/systemd/system/baci-worker.service)
 account=baci
 stage_port=18443
 binary_gz=$package_dir/baci-linux-amd64.gz
@@ -572,6 +573,49 @@ UNIT
   chmod 644 "$unit_path"
 }
 
+# Phase-2 worker unit: the same binary's deferred-job mode. It shares the
+# state directory (one SQLite) but gets scheduling and resource limits that
+# keep rendering, delivery and reporting from competing with live classes —
+# core always wins (CPUWeight 100 default vs 30, uncapped vs CPUQuota 200%).
+write_worker_unit() {
+  cat >"$worker_unit_path" <<UNIT
+[Unit]
+Description=Baci worker (film rendering, delivery, deferred jobs)
+After=network-online.target baci.service
+Wants=network-online.target
+PartOf=baci.service
+
+[Service]
+Type=simple
+User=$account
+Group=$account
+WorkingDirectory=$state
+ExecStart=$base/baci worker
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=$state
+UMask=0077
+CPUWeight=30
+CPUQuota=200%
+MemoryMax=1024M
+IOWeight=10
+TasksMax=256
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 "$worker_unit_path"
+}
+
 health_check() {
   local port=$1
   curl --noproxy '*' --retry 4 --retry-connrefused --max-time 10 \
@@ -667,6 +711,12 @@ systemctl daemon-reload
 systemctl restart baci.service
 health_check 443 || fail 'final HTTPS health check failed; rolling back legacy services'
 systemctl enable baci.service
+# Phase-2: the deferred-job half installs beside the healthy core and is
+# enabled immediately so rendering, delivery and report retries resume.
+write_worker_unit
+systemctl daemon-reload
+systemctl enable baci-worker.service
+systemctl start baci-worker.service || fail 'baci-worker.service did not start'
 for unit in "${legacy_units[@]}"; do
   if skip_mysql_alias "$unit"; then continue; fi
   if systemctl is-active --quiet "$unit"; then fail "legacy unit is still active: $unit"; fi

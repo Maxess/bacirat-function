@@ -136,7 +136,40 @@ func readNetworkConfig(path string, base livecore.Network) (livecore.Network, er
 	return cfg, nil
 }
 
+// splitMode selects the execution mode from the first argument: `baci core`
+// (default, identical to the pre-split invocation) or `baci worker`. The
+// subcommand is stripped before flag.Parse so every existing flag, unit and
+// script keeps working unchanged.
+func splitMode(args []string) (string, []string) {
+	if len(args) > 1 && (args[1] == "core" || args[1] == "worker") {
+		return args[1], append(args[:1:1], args[2:]...)
+	}
+	return "core", args
+}
+
+// filmMigrations add cross-process job ownership to the existing queue. Each
+// statement is idempotent-guarded (duplicate column tolerated) so upgrades of
+// an existing baci.db and fresh installs converge on the same schema, and a
+// rollback to an older binary simply ignores the extra columns.
+var filmMigrations = []string{
+	`ALTER TABLE films ADD COLUMN owner TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE films ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE films ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE films ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE films ADD COLUMN send_target TEXT NOT NULL DEFAULT ''`,
+}
+
+func migrateFilms(db *sql.DB) {
+	for _, migration := range filmMigrations {
+		if _, e := db.Exec(migration); e != nil && !strings.Contains(strings.ToLower(e.Error()), "duplicate column") {
+			log.Fatal(e)
+		}
+	}
+}
+
 func main() {
+	mode, args := splitMode(os.Args)
+	os.Args = args
 	syscall.Umask(0077)
 	origin := flag.String("origin", "", "HTTPS origin")
 	listen := flag.String("listen", ":8443", "TLS address")
@@ -170,6 +203,7 @@ func main() {
 	}
 	_, e = db.Exec(schema)
 	check(e)
+	migrateFilms(db)
 	check(ensureSchoolStage(db))
 	for _, migration := range []string{`ALTER TABLE lessons ADD COLUMN closed_at INTEGER`} {
 		if _, e = db.Exec(migration); e != nil && !strings.Contains(strings.ToLower(e.Error()), "duplicate column") {
@@ -198,12 +232,20 @@ func main() {
 		fmt.Println(pass)
 		return
 	}
-	u, e := url.Parse(*origin)
-	if e != nil || u.Hostname() == "" || *origin != "https://"+u.Host {
-		log.Fatal("expected HTTPS origin")
+	if mode == "core" {
+		u, e := url.Parse(*origin)
+		if e != nil || u.Hostname() == "" || *origin != "https://"+u.Host {
+			log.Fatal("expected HTTPS origin")
+		}
 	}
 	schoolBridge, e := loadSchoolBridge(*schoolConfig)
 	check(e)
+	if mode == "worker" {
+		// Deferred-job half of the same binary: no HTTPS listener, no Pion,
+		// no certificate requirement — a live classroom never depends on it.
+		runWorker(workerOptions{db: db, title: *title, bridge: schoolBridge})
+		return
+	}
 	check(os.MkdirAll("journal", 0700))
 	g := livecore.NewGateway(*origin, "journal")
 	netCfg, e := readNetworkConfig(*networkConfig, livecore.Network{SharedUDP: uint16(*udp), PublicIP: *ip})
@@ -220,13 +262,12 @@ func main() {
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	go p.filmLoop(ctx)
+	// Rendering, delivery, deferred reports and cleanup run in the worker
+	// mode (`baci worker`), never in the process that serves live classes.
 	sampled := make(chan struct{})
 	go func() { defer close(sampled); g.SampleCapacity(ctx.Done()) }()
 	defer func() { cancel(); <-sampled }()
 	go p.syncLoop(ctx)
-	go p.attendanceLoop(ctx)
-	go p.keepSweep(ctx)
 	go func() { <-ctx.Done(); srv.Close() }()
 	if *proxy {
 		srv.Addr = "127.0.0.1:7896"

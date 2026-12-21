@@ -637,38 +637,53 @@ func samePicture(a, b filmSlice) bool {
 }
 func filmPath(id string) string { return filepath.Join("movies", id, "film.mp4") }
 func (p *portal) encodeNext(ctx context.Context) {
-	var id string
-	rows, e := p.db.Query(`SELECT epoch FROM lessons WHERE recording=1 AND (closed=1 OR deadline<=unixepoch()) AND unixepoch()>=coalesce(closed_at,deadline)+(SELECT coalesce(json_extract(features,'$.recordDelay'),180)*60 FROM preferences WHERE id=1) AND NOT EXISTS(SELECT 1 FROM films WHERE films.epoch=lessons.epoch) ORDER BY started`)
+	// Pending = no films row yet, OR a working row whose lease expired
+	// below the attempt bound (crashed worker). Collect first, then claim:
+	// the single-connection pool must not be held open across Exec calls.
+	var candidates []string
+	rows, e := p.db.Query(`SELECT l.epoch FROM lessons l LEFT JOIN films f ON f.epoch=l.epoch
+		WHERE l.recording=1 AND (l.closed=1 OR l.deadline<=unixepoch())
+		AND unixepoch()>=coalesce(l.closed_at,l.deadline)+(SELECT coalesce(json_extract(features,'$.recordDelay'),180)*60 FROM preferences WHERE id=1)
+		AND (f.epoch IS NULL OR (f.state='working' AND f.lease_until<=unixepoch() AND f.attempts<3))
+		ORDER BY l.started`)
 	if e != nil {
 		return
 	}
 	for rows.Next() {
 		var candidate string
-		if rows.Scan(&candidate) != nil || !epochPattern.MatchString(candidate) {
-			continue
+		if rows.Scan(&candidate) == nil && epochPattern.MatchString(candidate) {
+			candidates = append(candidates, candidate)
 		}
-		if parts, _ := filepath.Glob(filepath.Join("movies", candidate, "*.part")); len(parts) == 0 {
+	}
+	rows.Close()
+	id := ""
+	for _, candidate := range candidates {
+		if parts, _ := filepath.Glob(filepath.Join("movies", candidate, "*.part")); len(parts) > 0 {
+			continue // capture still writing this epoch
+		}
+		if p.claimFilm(candidate) {
 			id = candidate
 			break
 		}
 	}
-	rows.Close()
 	if id == "" {
 		return
 	}
 	dir := filepath.Dir(filmPath(id))
 	p.encoderMu.Lock()
-	if _, e := p.db.Exec(`INSERT INTO films(epoch,state) VALUES(?,'working')`, id); e != nil {
-		p.encoderMu.Unlock()
-		return
-	}
 	timeout, cancel := context.WithTimeout(ctx, 3*time.Hour)
 	defer cancel()
 	p.encoding = id
 	p.stopEncoder = cancel
 	p.encoderMu.Unlock()
 	defer func() { p.encoderMu.Lock(); p.encoding = ""; p.stopEncoder = nil; p.encoderMu.Unlock() }()
+	// Heartbeat: extends the lease every 30 s and cancels the render as soon
+	// as the claim is lost (admin stop in core, another worker's reclaim, or
+	// process shutdown — shutdown leaves state='working' for reclaim).
+	finishWatch := p.stopRenderWatch(ctx, id, cancel)
+	defer finishWatch()
 	state := "ready"
+	var failure string
 	if _, e := os.Stat(filmPath(id)); e != nil {
 		var title string
 		p.db.QueryRow(`SELECT title FROM lessons WHERE epoch=?`, id).Scan(&title)
@@ -676,17 +691,21 @@ func (p *portal) encodeNext(ctx context.Context) {
 		if subject == "" {
 			subject = title
 		}
-		if render(timeout, dir, p.brand(), subject) != nil {
+		if renderErr := render(timeout, dir, p.brand(), subject); renderErr != nil {
 			if ctx.Err() != nil {
-				return
+				return // shutting down: keep the lease, reclaim later
 			}
 			state = "failed"
+			failure = renderErr.Error()
 		}
 	}
-	p.db.Exec(`UPDATE films SET state=? WHERE epoch=? AND state='working'`, state, id)
+	// The owner guard means a stopped or reclaimed job never gets clobbered
+	// by this render's outcome.
+	p.db.Exec(`UPDATE films SET state=?, last_error=? WHERE epoch=? AND state='working' AND owner=?`, state, failure, id, workerID)
 }
 func (p *portal) filmLoop(ctx context.Context) {
-	p.db.Exec(`DELETE FROM films WHERE state='working'`)
+	// No global DELETE of working rows any more: cross-process leases make
+	// crashed renders reclaimable without disturbing a live worker.
 	ticker := time.NewTicker(12 * time.Second)
 	defer ticker.Stop()
 	for {

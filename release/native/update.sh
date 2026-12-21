@@ -65,6 +65,7 @@ p() { if [[ -n $root ]]; then printf '%s%s' "$root" "$1"; else printf '%s' "$1";
 base=$(p /opt/baci)
 state=$(p /var/lib/baci)
 unit_path=$(p /etc/systemd/system/baci.service)
+worker_unit_path=$(p /etc/systemd/system/baci-worker.service)
 dropin_dir=$unit_path.d
 binary_gz=$package_dir/baci-linux-amd64.gz
 checksums=$package_dir/SHA256SUMS
@@ -76,6 +77,8 @@ service_was_active=0
 service_start_attempted=0
 binary_replaced=0
 committed=0
+worker_was_active=0
+worker_created=0
 host=
 port=
 connect=
@@ -364,6 +367,65 @@ verify_preserved() {
   [[ -f $state/baci.db ]] || fail 'SQLite database disappeared during update'
 }
 
+# Phase-2 worker unit: created beside an existing baci.service and derived
+# from it (account, group, state, binary path), so an upgraded installation
+# gains rendering/delivery/reporting without touching the preserved core
+# unit. An existing worker unit is never rewritten — same contract as
+# baci.service itself.
+ensure_worker_unit() {
+  if [[ -e $worker_unit_path ]]; then
+    return 0
+  fi
+  if [[ ! -f $unit_path ]]; then
+    return 0
+  fi
+  local account group state_dir exec_bin
+  account=$(sed -n 's/^User=//p' "$unit_path" | head -n1)
+  group=$(sed -n 's/^Group=//p' "$unit_path" | head -n1)
+  state_dir=$(sed -n 's/^WorkingDirectory=//p' "$unit_path" | head -n1)
+  exec_bin=$(sed -n 's/^ExecStart=//p' "$unit_path" | head -n1)
+  exec_bin=${exec_bin%% *}
+  [[ -n $account && -n $state_dir && -n $exec_bin ]] || return 0
+  [[ -n $group ]] || group=$account
+  cat >"$worker_unit_path" <<UNIT
+[Unit]
+Description=Baci worker (film rendering, delivery, deferred jobs)
+After=network-online.target baci.service
+Wants=network-online.target
+PartOf=baci.service
+
+[Service]
+Type=simple
+User=$account
+Group=$group
+WorkingDirectory=$state_dir
+ExecStart=$exec_bin worker
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=$state_dir
+UMask=0077
+CPUWeight=30
+CPUQuota=200%
+MemoryMax=1024M
+IOWeight=10
+TasksMax=256
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 "$worker_unit_path"
+  worker_created=1
+}
+
 restore_state() {
   # Build the restored tree beside the live state, then swap directories. The
   # failed tree is retained for diagnosis instead of being silently deleted.
@@ -393,6 +455,7 @@ restore_state() {
 
 rollback() {
   printf 'Native update: rolling back; backup is retained at %s\n' "$backup_dir" >&2
+  systemctl stop baci-worker.service >/dev/null 2>&1 || true
   systemctl stop baci.service >/dev/null 2>&1 || true
   if ((binary_replaced)); then
     if [[ -n $work && -f $work/baci.previous ]]; then
@@ -414,9 +477,20 @@ rollback() {
       return 1
     fi
   fi
+  # A worker unit created by this update must not survive the rollback:
+  # the previous binary has no `worker` subcommand and would run a second
+  # full service from this unit. Pre-existing worker units are untouched.
+  if ((worker_created)); then
+    systemctl disable baci-worker.service >/dev/null 2>&1 || true
+    rm -f -- "$worker_unit_path"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
   if ((service_was_active)); then
     systemctl start baci.service >/dev/null 2>&1 || \
       printf 'Native update: could not restart baci.service; inspect %s\n' "$backup_dir" >&2
+    if ((worker_was_active)); then
+      systemctl start baci-worker.service >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -456,6 +530,14 @@ trap on_exit EXIT
 acquire_lock
 prepare_backup_dir
 update_started=1
+# Phase-2 worker: record its state, stop it first (a render must not hold
+# the database or the binary being replaced), then ensure the unit exists
+# for the updated installation. The core unit itself is never rewritten.
+if systemctl is-active --quiet baci-worker.service; then worker_was_active=1; fi
+if ((service_was_active || worker_was_active)); then
+  systemctl stop baci-worker.service >/dev/null 2>&1 || true
+fi
+ensure_worker_unit
 if ((service_was_active)); then
   systemctl stop baci.service || fail 'could not stop baci.service'
 fi
@@ -472,6 +554,17 @@ if (( ! service_was_active )); then
   systemctl stop baci.service || fail 'could not restore the original inactive service state'
 else
   systemctl is-active --quiet baci.service || fail 'updated baci.service is not active'
+fi
+# Bring the worker back before committing: strict when it was running
+# before this update, best-effort when this update created the unit (the
+# core is already verified healthy; a worker start problem is logged, not
+# rolled back — its jobs are lease-protected either way).
+if (( worker_was_active )); then
+  systemctl start baci-worker.service || fail 'updated baci-worker.service did not start'
+elif (( worker_created && service_was_active )); then
+  systemctl enable baci-worker.service >/dev/null 2>&1 || true
+  systemctl start baci-worker.service >/dev/null 2>&1 || \
+    printf 'Native update: baci-worker.service did not start; inspect journalctl -u baci-worker.service\n' >&2
 fi
 committed=1
 printf '\nNative update complete. Existing unit, TLS, network settings and SQLite state were preserved.\n'

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -249,17 +250,17 @@ func (d destination) sendFilm(path, caption string, size int64) bool {
 	return true
 }
 
+// deliver is the core-side enqueue only: it validates the request and
+// commits the fence (” → 'در ارسال') atomically, then hands the actual
+// outbound POST to the worker process. The redirect and every status code
+// stay identical to the synchronous handler; the upload itself no longer
+// occupies an HTTPS handler (and can no longer collide with WriteTimeout).
 func (p *portal) deliver(w http.ResponseWriter, r *http.Request, id string) {
-	d, ok := p.groups()[r.PostFormValue("target")]
-	if !ok || r.PostFormValue("confirm") != "send" || r.PostFormValue("action") != "send" {
+	target := r.PostFormValue("target")
+	if _, ok := p.groups()[target]; !ok || r.PostFormValue("confirm") != "send" || r.PostFormValue("action") != "send" {
 		w.WriteHeader(400)
 		return
 	}
-	if !p.shipping.TryLock() {
-		w.WriteHeader(409)
-		return
-	}
-	defer p.shipping.Unlock()
 	st, e := os.Stat(filmPath(id))
 	if e != nil || st.Size() <= 0 {
 		w.WriteHeader(404)
@@ -270,8 +271,10 @@ func (p *portal) deliver(w http.ResponseWriter, r *http.Request, id string) {
 		w.WriteHeader(404)
 		return
 	}
-	// Commit the fence before any outbound POST; never replay ambiguous delivery.
-	res, e := p.db.Exec(`UPDATE films SET delivery=? WHERE epoch=? AND state='ready' AND delivery=''`, "نیازمند بررسی · "+d.Label, id)
+	// Commit the fence before any outbound POST; the worker only claims
+	// rows in the 'در ارسال' state, so a double click or a second admin
+	// gets 409 and the send happens exactly once.
+	res, e := p.db.Exec(`UPDATE films SET delivery='در ارسال', send_target=?, owner='', lease_until=0 WHERE epoch=? AND state='ready' AND delivery=''`, target, id)
 	if e != nil {
 		w.WriteHeader(503)
 		return
@@ -280,14 +283,122 @@ func (p *portal) deliver(w http.ResponseWriter, r *http.Request, id string) {
 		w.WriteHeader(409)
 		return
 	}
+	http.Redirect(w, r, "/admin/films", 303)
+}
+
+// deliveryLoop runs in the worker only. Fresh fences (lease_until=0) are
+// claimed with a 15-minute lease and sent one at a time; an expired lease
+// means the previous send's outcome is ambiguous — it is never replayed
+// (the bridge and the bots must not receive duplicates), it is handed to
+// the administrator as 'نیازمند بررسی', exactly like a failed send.
+func (p *portal) deliveryLoop(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		p.deliverySweep(ctx)
+	}
+}
+
+func (p *portal) deliverySweep(ctx context.Context) {
+	// Expired claims → human review, never a replay.
+	if rows, e := p.db.Query(`SELECT epoch, delivery FROM films WHERE state='ready' AND delivery='در ارسال' AND lease_until>0 AND lease_until<=unixepoch()`); e == nil {
+		type stuck struct{ id, dlv string }
+		var list []stuck
+		for rows.Next() {
+			var s stuck
+			if rows.Scan(&s.id, &s.dlv) == nil {
+				list = append(list, s)
+			}
+		}
+		rows.Close()
+		for _, s := range list {
+			p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال' AND lease_until<=unixepoch()`,
+				"نیازمند بررسی · "+p.targetLabel(s.id), s.id)
+		}
+	}
+	// Fresh fences → claim and send.
+	if rows, e := p.db.Query(`SELECT epoch, send_target FROM films WHERE state='ready' AND delivery='در ارسال' AND lease_until=0 ORDER BY epoch LIMIT 4`); e == nil {
+		type job struct{ id, target string }
+		var list []job
+		for rows.Next() {
+			var j job
+			if rows.Scan(&j.id, &j.target) == nil {
+				list = append(list, j)
+			}
+		}
+		rows.Close()
+		for _, j := range list {
+			if ctx.Err() != nil {
+				return
+			}
+			if p.claimDelivery(j.id) {
+				p.sendClaimed(ctx, j.id, j.target)
+			}
+		}
+	}
+}
+
+// claimDelivery atomically takes a fresh fence; only one worker wins the
+// 15-minute lease, and a second click or second instance gets zero rows.
+func (p *portal) claimDelivery(id string) bool {
+	res, e := p.db.Exec(`UPDATE films SET owner=?, lease_until=unixepoch()+900 WHERE epoch=? AND state='ready' AND delivery='در ارسال' AND lease_until=0`, workerID, id)
+	if e != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
+// targetLabel resolves the human-readable group label for diagnostics; an
+// unknown target degrades to its stored fence key rather than failing.
+func (p *portal) targetLabel(id string) string {
+	var target string
+	p.db.QueryRow(`SELECT send_target FROM films WHERE epoch=?`, id).Scan(&target)
+	if d, ok := p.groups()[target]; ok {
+		return d.Label
+	}
+	return target
+}
+
+// sendClaimed mirrors the old synchronous delivery body under the worker's
+// single-flight lock. Failure states are byte-identical to the previous
+// handler, so the admin UI and pulse counters keep their meaning.
+func (p *portal) sendClaimed(ctx context.Context, id, target string) {
+	if !p.shipping.TryLock() {
+		return // one outbound send at a time in this process
+	}
+	defer p.shipping.Unlock()
+	d, ok := p.groups()[target]
+	if !ok {
+		p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "نیازمند بررسی · "+target, id)
+		return
+	}
+	st, e := os.Stat(filmPath(id))
+	if e != nil || st.Size() <= 0 {
+		p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "نیازمند بررسی · "+d.Label, id)
+		return
+	}
+	var title string
+	if p.db.QueryRow(`SELECT title FROM lessons WHERE epoch=?`, id).Scan(&title) != nil {
+		p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "نیازمند بررسی · "+d.Label, id)
+		return
+	}
 	if d.sendFilm(filmPath(id), fmt.Sprintf("فیلم کلاس %s", title), st.Size()) {
-		p.db.Exec(`UPDATE films SET delivery=? WHERE epoch=?`, "ارسال تأیید شد · "+d.Label, id)
+		p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "ارسال تأیید شد · "+d.Label, id)
 		// Only a confirmed successful send may delete anything: the film and
 		// the session's live-room leftovers leave the disk; the report row
 		// and the delivery receipt stay.
 		p.purgeDelivered(id)
+		return
 	}
-	http.Redirect(w, r, "/admin/films", 303)
+	// The send may have partially succeeded (split parts) — keep the
+	// evidence and the fence semantics of the old handler.
+	p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "نیازمند بررسی · "+d.Label, id)
 }
 
 // purgeDelivered mirrors keepSweep's file set plus the film itself. Called
