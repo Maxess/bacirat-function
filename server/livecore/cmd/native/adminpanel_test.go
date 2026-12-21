@@ -143,7 +143,9 @@ func TestTeacherWeeklyShowsOnlyToday(t *testing.T) {
 		t.Fatalf("teacher sees another day's bell: %s", teacher)
 	}
 	admin := f.do(ids["super"], "GET", "/portal", "", 200)
-	if !strings.Contains(admin, "سایر زنگ‌های هفته") || !strings.Contains(admin, "slot=28") {
+	// The manager sees the whole week as one grid — days down the side,
+	// bells across the top — not the old card list.
+	if !strings.Contains(admin, "week-grid") || !strings.Contains(admin, "slot=28") {
 		t.Fatalf("admin lost the week overview: %s", admin)
 	}
 }

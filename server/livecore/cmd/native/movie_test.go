@@ -21,6 +21,29 @@ import (
 // The timeline is cut at every track edge: each slice carries only the
 // video tracks that span it completely — audio never occupies a pane, and
 // the stretch between two pictures holds nothing at all.
+func TestSamePicture(t *testing.T) {
+	mk := func(path string, a, b int64) filmSlice {
+		return filmSlice{a: a, b: b, tracks: []segment{{path: path, start: 0, end: 2000, kind: 64}}, orig: []int{0}}
+	}
+	// The same board across an audio edge is one picture: the slices
+	// merge and the renderer draws a single colour source and overlay.
+	if !samePicture(mk("board.ivf", 0, 1000), mk("board.ivf", 1000, 2000)) {
+		t.Fatal("identical picture must merge")
+	}
+	// A different source is a different picture even in the same seat.
+	if samePicture(mk("board.ivf", 0, 1000), mk("other.ivf", 1000, 2000)) {
+		t.Fatal("different source must not merge")
+	}
+	// Board alone versus screen+board: the layout itself changed.
+	screen := filmSlice{a: 1000, b: 2000, orig: []int{0, 1}, tracks: []segment{
+		{path: "screen.ivf", start: 1000, end: 2000, kind: 4},
+		{path: "board.ivf", start: 0, end: 2000, kind: 64},
+	}}
+	if samePicture(mk("board.ivf", 0, 1000), screen) {
+		t.Fatal("different layout must not merge")
+	}
+}
+
 func TestFilmSplits(t *testing.T) {
 	list := []segment{
 		{path: "board", start: 0, end: 1000, kind: 64},

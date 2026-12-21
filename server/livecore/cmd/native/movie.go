@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -560,19 +561,33 @@ func render(ctx context.Context, dir, school, subject string) error {
 	// several slices is scaled once per second of its own footage rather
 	// than once per slice of the film.
 	tx := filmTexts{scratch: scratch, fontRegular: regular, fontBold: bold, school: school, subject: subject}
-	graph = append(graph, fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f[bg]", filmW, filmH, duration))
-	scene := "bg"
-	for si, sl := range filmSplits(list, start, end) {
+	graph = append(graph, fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,format=yuv420p[bg]", filmW, filmH, duration))
+	// A track edge that does not change the picture (audio beginning
+	// or ending, a camera swapping into an identical seat) needs no
+	// slice of its own: neighbours with the same layout and the same
+	// video files merge, so the graph carries fewer colour sources,
+	// overlay nodes and trim chains for the very same film.
+	slices := filmSplits(list, start, end)
+	merged := make([]filmSlice, 0, len(slices))
+	for _, sl := range slices {
 		if len(sl.tracks) == 0 {
 			continue
 		}
+		if len(merged) > 0 && samePicture(merged[len(merged)-1], sl) {
+			merged[len(merged)-1].b = sl.b
+			continue
+		}
+		merged = append(merged, sl)
+	}
+	scene := "bg"
+	for si, sl := range merged {
 		layout := planFilm(sl.tracks)
 		ss := float64(sl.a-start) / 1000
 		se := float64(sl.b-start) / 1000
 		win := fmt.Sprintf("enable='gte(t,%.3f)*lt(t,%.3f)'", ss, se)
 		if chrome := filmChrome(layout, tx); len(chrome) > 0 {
 			graph = append(graph,
-				fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s,settb=AVTB,setpts=PTS+%d[ch%d]", filmW, filmH, float64(sl.b-sl.a)/1000, strings.Join(chrome, ","), (sl.a-start)*1000, si),
+				fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s,format=yuv420p,settb=AVTB,setpts=PTS+%d[ch%d]", filmW, filmH, float64(sl.b-sl.a)/1000, strings.Join(chrome, ","), (sl.a-start)*1000, si),
 				fmt.Sprintf("[%s][ch%d]overlay=0:0:eof_action=pass[cs%d]", scene, si, si))
 			scene = fmt.Sprintf("cs%d", si)
 		}
@@ -581,22 +596,44 @@ func render(ctx context.Context, dir, school, subject string) error {
 			t := sl.tracks[p.in]
 			lab := fmt.Sprintf("v%d_%d", si, j)
 			graph = append(graph,
-				fmt.Sprintf("[%d:v]settb=AVTB,setpts=PTS-STARTPTS+%d,trim=start=%.3f:end=%.3f,scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[%s]", sl.orig[p.in], (t.start-start)*1000, ss, se, p.matte.w, p.matte.h, lab),
+				fmt.Sprintf("[%d:v]settb=AVTB,setpts=PTS-STARTPTS+%d,trim=start=%.3f:end=%.3f,scale=%d:%d:force_original_aspect_ratio=decrease:flags=bilinear,setsar=1,format=yuv420p[%s]", sl.orig[p.in], (t.start-start)*1000, ss, se, p.matte.w, p.matte.h, lab),
 				fmt.Sprintf("[%s][%s]overlay=%d+(%d-w)/2:%d+(%d-h)/2:%s:eof_action=repeat[vs%d]", scene, lab, p.matte.x, p.matte.w, p.matte.y, p.matte.h, win, si))
 			scene = fmt.Sprintf("vs%d", si)
 		}
 	}
 	graph = append(graph,
-		fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s[hd]", filmW, filmTop, duration, strings.Join(filmHeader(tx), ",")),
+		fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s,format=yuv420p[hd]", filmW, filmTop, duration, strings.Join(filmHeader(tx), ",")),
 		fmt.Sprintf("[%s][hd]overlay=0:0[out]", scene))
 	scene = "out"
-	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
+	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "superfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	cmd.Stderr = os.Stderr
 	if e = cmd.Run(); e != nil {
 		return e
 	}
 	return os.Link(tmp, filepath.Join(dir, "film.mp4"))
+}
+
+// samePicture reports whether two slices render the same frame: an
+// identical layout fed by the very same video files. Each source stays
+// inside the merged window thanks to trim, so the seam is invisible.
+func samePicture(a, b filmSlice) bool {
+	la, lb := planFilm(a.tracks), planFilm(b.tracks)
+	if !reflect.DeepEqual(la, lb) {
+		return false
+	}
+	same := func(pa, pb []filmPane) bool {
+		if len(pa) != len(pb) {
+			return false
+		}
+		for i := range pa {
+			if a.tracks[pa[i].in].path != b.tracks[pb[i].in].path {
+				return false
+			}
+		}
+		return true
+	}
+	return same(la.stage, lb.stage) && same(la.gallery, lb.gallery)
 }
 func filmPath(id string) string { return filepath.Join("movies", id, "film.mp4") }
 func (p *portal) encodeNext(ctx context.Context) {

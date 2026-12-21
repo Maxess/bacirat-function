@@ -1009,6 +1009,104 @@ func (p *portal) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data["Groups"] = groups
+		// The manager's dashboard carries the whole week as ONE grid:
+		// days down the side, bells across the top, every scheduled
+		// class in its cell. The two card lists for the week are
+		// absorbed into the table; only the running desk and the
+		// virtual rooms (no timetable) stay as cards.
+		if admin && view == "" {
+			days := [...]string{"شنبه", "یکشنبه", "دوشنبه", "سهشنبه", "چهارشنبه", "پنجشنبه", "جمعه"}
+			colSet := map[string]bool{}
+			byDay := map[string]map[string][]response{}
+			for _, item := range items {
+				day, _ := item["Day"].(string)
+				if day == "" {
+					continue
+				}
+				period, _ := item["Period"].(string)
+				key := schoolPeriodKey(period)
+				colSet[key] = true
+				dk := schoolClassKey(day)
+				if byDay[dk] == nil {
+					byDay[dk] = map[string][]response{}
+				}
+				byDay[dk][key] = append(byDay[dk][key], item)
+			}
+			if len(colSet) > 0 {
+				var cols []string
+				for k := range colSet {
+					cols = append(cols, k)
+				}
+				sort.Slice(cols, func(i, j int) bool {
+					if cols[i] == "" {
+						return false
+					}
+					if cols[j] == "" {
+						return true
+					}
+					a, _ := strconv.Atoi(cols[i])
+					b, _ := strconv.Atoi(cols[j])
+					return a < b
+				})
+				fa := func(v string) string {
+					east := []rune("۰۱۲۳۴۵۶۷۸۹")
+					out := make([]rune, 0, len(v)+4)
+					for _, r := range v {
+						if r >= '0' && r <= '9' {
+							out = append(out, east[r-'0'])
+						} else {
+							out = append(out, r)
+						}
+					}
+					return string(out)
+				}
+				var heads []string
+				for _, k := range cols {
+					if k == "" {
+						heads = append(heads, "سایر")
+					} else {
+						heads = append(heads, "زنگ "+fa(k))
+					}
+				}
+				var rows []response
+				for _, d := range days {
+					dk := schoolClassKey(d)
+					var rowCells []response
+					for _, k := range cols {
+						var list []response
+						live := false
+						for _, item := range byDay[dk][k] {
+							on := item["Group"] == 0
+							live = live || on
+							list = append(list, response{"ID": item["ID"], "Subject": item["Subject"], "Class": item["Class"], "Label": item["Label"], "Group": item["Group"], "On": on})
+						}
+						rowCells = append(rowCells, response{"Live": live, "Items": list})
+					}
+					rows = append(rows, response{"Day": d, "Today": sameDay(d, now), "Cells": rowCells})
+				}
+				data["Week"] = rows
+				data["WeekCols"] = heads
+				// Cards that remain: the running desk, plus virtual
+				// rooms that have no place on a timetable.
+				var keep []response
+				for _, g := range groups {
+					if g["Index"] == 0 {
+						keep = append(keep, g)
+					}
+				}
+				var virt []response
+				for _, item := range items {
+					day, _ := item["Day"].(string)
+					if day == "" && item["Group"] != 0 {
+						virt = append(virt, item)
+					}
+				}
+				if len(virt) > 0 {
+					keep = append(keep, response{"Index": 3, "Name": "کلاس‌های مجازی", "List": virt})
+				}
+				data["Groups"] = keep
+			}
+		}
 		// The classes page doubles as the virtual-class desk for staff
 		// (Class42's ?view=classes + action=create-xclass form).
 		if view == "classes" && u != nil && (u.Role == "teacher" || u.Role == "admin") {
