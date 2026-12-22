@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install a fresh native stack or update an existing native baci.service.
-# --replace is destructive; --update preserves the existing native state.
+# --fresh is the non-destructive clean-VPS path; --replace is destructive;
+# --update preserves the existing native state.
 set -Eeuo pipefail
 export PATH=${BACI_NATIVE_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
 umask 077
@@ -10,10 +11,16 @@ if [[ ${1:-} == --update ]]; then
   shift
   exec bash "$script_dir/update.sh" "$@"
 fi
+if [[ ${1:-} == --fresh ]]; then
+  shift
+  exec bash "$script_dir/fresh-install.sh" "$@"
+fi
 
 usage() {
   cat <<'EOF'
 Usage:
+  bash install.sh --fresh --check --host HOST --cert FULLCHAIN.pem --key PRIVATE.pem
+  bash install.sh --fresh --apply --confirm INSTALL_NATIVE --host HOST --cert FULLCHAIN.pem --key PRIVATE.pem
   bash install.sh --update --check
   bash install.sh --update --apply --confirm UPDATE_NATIVE [--backup-dir PATH]
   bash install.sh --check [TLS options]
@@ -22,6 +29,7 @@ Usage:
     [--admin-user admin] --confirm REPLACE_NATIVE
 
 Options:
+  --fresh                 Install on a clean VPS without retiring legacy services
   --update                Update an existing native installation (use with --check or --apply)
   --check                 Read-only preflight; makes no changes
   --replace               Back up, replace and retire the legacy Baci stack
@@ -38,6 +46,7 @@ Options:
 
 The package directory must contain baci-linux-amd64.gz and SHA256SUMS.
 Set BACI_NATIVE_PACKAGE_DIR to use a different extracted package directory.
+--fresh uses the adjacent fresh-install.sh and refuses any existing native target.
 --update uses the adjacent update.sh and preserves the existing native service/state.
 --replace requires the recognized Class42 layout on Ubuntu 24.04 amd64.
 It starts with fresh SQLite; legacy data is archived, never imported.

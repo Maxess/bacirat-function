@@ -152,12 +152,12 @@ class Phase5ReleaseTest(unittest.TestCase):
         self.assertIn("PASS native existing-install update", result.stdout)
 
     def test_unit_templates_have_real_lifecycle_directives(self):
-        for filename in ("install.sh", "update.sh"):
+        for filename in ("install.sh", "update.sh", "fresh-install.sh"):
             text = (NATIVE / filename).read_text()
             for directive in ("Type=notify", "NotifyAccess=main", "WatchdogSec=30s", "StartLimitBurst", "core-health.sock" if filename == "install.sh" else "worker-health.sock"):
                 self.assertIn(directive, text, filename)
-        self.assertIn("flock -n 9", (NATIVE / "install.sh").read_text())
-        self.assertIn("flock -n 9", (NATIVE / "update.sh").read_text())
+        for filename in ("install.sh", "update.sh", "fresh-install.sh"):
+            self.assertIn("flock -n 9", (NATIVE / filename).read_text(), filename)
 
 
 class Phase5SQLiteTest(unittest.TestCase):

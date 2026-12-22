@@ -311,7 +311,7 @@ def verify_archive(archive: Path, public_key: str, output: Path) -> int:
         destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with destination.open("xb") as stream:
             stream.write(data)
-        os.chmod(destination, 0o755 if name in ("install.sh", "update.sh", "easy-install.sh", "school-bridge.sh", "verify_release.py") else 0o644)
+        os.chmod(destination, 0o755 if name in ("install.sh", "fresh-install.sh", "fresh-install-from-github.sh", "update.sh", "easy-install.sh", "school-bridge.sh", "verify_release.py") else 0o644)
     for name, data in (("RELEASE.json", manifest_raw), ("RELEASE.sig", signature)):
         with (output / name).open("xb") as stream:
             stream.write(data)
