@@ -38,6 +38,7 @@
 - `bash tests/native-update.sh`: مسیر update unsigned و signed archive در staging pass شد.
 - `bash tests/native-fresh.sh`: پیش‌شرط read-only، refusal، dependency gate، core/worker، administrator، SQLite و rollback در staging pass شد؛ با signed archive هم تمرین شد.
 - binary واقعی native در staging با certificate خودامضا روی پورت آزمایشی اجرا شد: HTTPS index، health socketهای core و worker و resource واقعی `runtime/pdf.worker.min.mjs` pass شدند. این rehearsal systemd یا VPS واقعی نیست.
+- clean installer/launcher commit `f47e09ebc4438365cba94e425458c818b630b8b8`: دانلود واقعی از GitHub API و signed preflight در staging pass شد.
 - این tests با fake systemctl/account/network انجام می‌شوند. rehearsal واقعی Ubuntu 24.04 با systemd و FFmpeg انجام نشده است.
 - اجرای کامل Go testها قبلاً در dependency resolution برای `golang.org/x/crypto`، `x/net`، `x/sys` و `x/time` متوقف شد؛ این یک passing result نیست.
 - sandbox فعلی FFmpeg و systemd واقعی ندارد؛ بنابراین production acceptance، TURN/WAN، real browser، backup/restore واقعی و ظرفیت VPS اثبات نشده است.

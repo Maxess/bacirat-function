@@ -61,6 +61,8 @@ SHA-256 archive: `ba7409f65f246e95e6e86c0e5e43fc14a80813b97d965d38accb9ed347458c
 
 Release page: [`class45-parity.26`](https://github.com/Maxess/bacirat-function/releases/tag/class45-parity.26) (prerelease). native Go baseline در Phase 5: `8459a19d445a5d0119f4c3f173916462a25643a9`.
 
+Clean installer/launcher verification commit: `f47e09ebc4438365cba94e425458c818b630b8b8` (GitHub API download and signed preflight passed in staging).
+
 **نکتهٔ integrity:** signed revision 12 برای حفظ signature موجود بازنویسی نشده است. launcher فایل‌های installer تازه را از ref repository می‌گیرد و payload را با `verify_release.py` تأیید می‌کند. package.sh برای bundleهای آینده `fresh-install.sh` را نیز در signed inventory قرار می‌دهد.
 
 ## ۵. داده و credential
