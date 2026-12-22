@@ -37,4 +37,28 @@ func TestReadNetworkConfigIsPrivateAndRetainsDefaults(t *testing.T) {
 	if _, err := readNetworkConfig(path, base); err == nil {
 		t.Fatal("unknown network field was accepted")
 	}
+	for _, invalid := range []string{
+		`{"SharedUDP":18969,"SharedUDP":18970}`,
+		`{"SharedUDP":18969,"sharedudp":18970}`,
+		`{"TURN":"turn:one","TURN":"turn:two"}`,
+		`{"SharedUDP":18969} {"SharedUDP":18970}`,
+		`{"SharedUDP":18969,"SharedUDP":18970} trailing`,
+	} {
+		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readNetworkConfig(path, base); err == nil {
+			t.Fatalf("accepted ambiguous network JSON: %s", invalid)
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"SharedUDP":18969}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "network-alias.json")
+	if err := os.Symlink(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readNetworkConfig(alias, base); err == nil {
+		t.Fatal("accepted a symlinked network config")
+	}
 }

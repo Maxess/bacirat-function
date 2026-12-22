@@ -94,7 +94,12 @@ func (g *Gateway) health(w http.ResponseWriter, req *http.Request) {
 	json.NewEncoder(w).Encode(result)
 }
 func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]roomHealth, bool) {
-	g.core.mu.Lock()
+	result := map[string]roomHealth{}
+	// Roster construction can include disk I/O. Do not let a contended core
+	// mutex bypass the caller's cancellation deadline.
+	if !g.core.mu.TryLock() {
+		return result, false
+	}
 	var rooms []*Room
 	for name, r := range g.core.rooms {
 		if strings.HasPrefix(name, "pion:bell-") {
@@ -102,13 +107,12 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 		}
 	}
 	g.core.mu.Unlock()
-	result := map[string]roomHealth{}
 	for _, r := range rooms {
 		if ctx.Err() != nil {
 			return result, false
 		}
 		h := roomHealth{}
-		err := r.do(func(st *state) error {
+		err := r.doContext(ctx, func(st *state) error {
 			h.Recording = st.movie != nil
 			// Capture durability/queue health for every live segment.
 			if st.movie != nil {

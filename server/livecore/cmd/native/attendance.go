@@ -358,6 +358,9 @@ func (p *portal) sendReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *portal) sendAttendance(ctx context.Context, epoch string, filtered bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var raw string
 	var end int64
 	if p.db.QueryRowContext(ctx, `SELECT meta,deadline FROM lessons JOIN roll USING(epoch) WHERE epoch=? AND sent=0 AND (closed=1 OR deadline<=unixepoch())`, epoch).Scan(&raw, &end) != nil {
@@ -374,6 +377,7 @@ func (p *portal) sendAttendance(ctx context.Context, epoch string, filtered bool
 		if _, e := p.db.ExecContext(ctx, `UPDATE roll SET sent=unixepoch() WHERE epoch=? AND sent=0`, epoch); e != nil {
 			return e
 		}
+		p.markProgress()
 		return nil
 	}
 	f, e := p.g.CompletedBell(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, end)
@@ -403,7 +407,13 @@ func (p *portal) sendAttendance(ctx context.Context, epoch string, filtered bool
 		}
 	}
 	data := response{"id": m.ID, "notice_present": notice.NoticePresent, "notice_absent": notice.NoticeAbsent, "phase": "finished", "class_id": m.ClassID, "class_name": m.Class, "subject": m.Subject, "year": m.Year, "date": m.Date, "period": m.Period, "started": f.Started, "ended": f.Ended, "active_seconds": f.Active, "attendance_min_minutes": m.Minimum, "first_seen": first, "seconds": secs, "roster": m.Roster}
-	ans, e := p.bridge().exchange(ctx, http.DefaultTransport, "attendance", data)
+	b := p.bridge()
+	callCtx, cancelCall := context.WithTimeout(ctx, schoolCallTimeout)
+	var ans string
+	p.runWithProgress(callCtx, func() {
+		ans, e = b.exchange(callCtx, http.DefaultTransport, "attendance", data)
+	})
+	cancelCall()
 	var ack struct{ Accepted string }
 	if e != nil || json.Unmarshal([]byte(ans), &ack) != nil || ack.Accepted != m.ID {
 		return fmt.Errorf("school did not accept report")
@@ -412,6 +422,7 @@ func (p *portal) sendAttendance(ctx context.Context, epoch string, filtered bool
 		return e
 	}
 	_, _ = p.db.ExecContext(ctx, `DELETE FROM report_retry WHERE epoch=?`, epoch)
+	p.markProgress()
 	return nil
 }
 
@@ -425,6 +436,7 @@ func (p *portal) attendanceLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			p.markProgress()
 		}
 		// Archive finished bells for the portal report views even when the
 		// school notices themselves are switched off.

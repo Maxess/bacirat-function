@@ -30,6 +30,36 @@ func TestLoadCounters(t *testing.T) {
 		t.Fatal("unbounded")
 	}
 }
+func TestRoomSnapshotContextCannotWaitForever(t *testing.T) {
+	r := &Room{inbox: make(chan func(*state)), done: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := r.doContext(ctx, func(*state) error { return nil })
+	if err != context.DeadlineExceeded {
+		t.Fatalf("stalled room returned %v, want deadline exceeded", err)
+	}
+}
+
+func TestHealthSnapshotDoesNotWaitForCoreRosterLock(t *testing.T) {
+	g := &Gateway{}
+	g.core.mu.Lock()
+	result := make(chan bool, 1)
+	go func() {
+		_, ok := g.snapshotHealth(context.Background(), false)
+		result <- ok
+	}()
+	select {
+	case ok := <-result:
+		g.core.mu.Unlock()
+		if ok {
+			t.Fatal("contended roster unexpectedly produced a complete snapshot")
+		}
+	case <-time.After(100 * time.Millisecond):
+		g.core.mu.Unlock()
+		t.Fatal("health snapshot waited for the core roster lock")
+	}
+}
+
 func TestHealthyProfile(t *testing.T) {
 	dir := t.TempDir()
 	var w, again loadWindow

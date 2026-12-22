@@ -42,6 +42,9 @@ func TestSchoolBridgeConfigHandoff(t *testing.T) {
 		`{"url":"https://school.example.org/plugins/class-bridge.php","key":"short"}`,
 		`{"url":"https://user@school.example.org/plugins/class-bridge.php","key":"` + key + `"}`,
 		`{"url":"https://school.example.org:bad/plugins/class-bridge.php","key":"` + key + `"}`,
+		`{"url":"https://school.example.org/plugins/class-bridge.php","url":"https://other.example.org/plugins/class-bridge.php","key":"` + key + `"}`,
+		`{"url":"https://school.example.org/plugins/class-bridge.php","URL":"https://other.example.org/plugins/class-bridge.php","key":"` + key + `"}`,
+		`{"url":"https://school.example.org/plugins/class-bridge.php","key":"` + key + `","key":"` + key + `"}`,
 	} {
 		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
 			t.Fatal(err)

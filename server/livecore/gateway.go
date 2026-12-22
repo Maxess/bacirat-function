@@ -30,10 +30,14 @@ type Gateway struct {
 	// QualityConfig supplies the admin's per-source quality defaults
 	// (features.quality) when set-quality resolves its profiles.
 	QualityConfig func() map[string]string
-	core          Core
-	mu            sync.Mutex
-	pending       map[string]ticket
-	closed        map[Key]time.Time
+	// sampleHook runs after each successful capacity sample. Native Core uses
+	// it as a progress heartbeat for systemd's watchdog.
+	sampleHook   func()
+	sampleHookMu sync.RWMutex
+	core         Core
+	mu           sync.Mutex
+	pending      map[string]ticket
+	closed       map[Key]time.Time
 	// Phase-4 adaptive capacity controller (never nil after NewGateway).
 	adaptive *Adaptive
 }
@@ -43,6 +47,23 @@ func NewGateway(origin, dir string) *Gateway {
 	g.core.JournalDir = dir
 	g.adaptive = NewAdaptive(DefaultAdaptiveConfig(), dir, g.applyAdaptiveState)
 	return g
+}
+
+// SetSampleHook installs the optional native lifecycle heartbeat. It is set
+// before sampling starts and is safe to replace while a sample is in flight.
+func (g *Gateway) SetSampleHook(hook func()) {
+	g.sampleHookMu.Lock()
+	g.sampleHook = hook
+	g.sampleHookMu.Unlock()
+}
+
+func (g *Gateway) sampleProgress() {
+	g.sampleHookMu.RLock()
+	hook := g.sampleHook
+	g.sampleHookMu.RUnlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 type ticket struct {

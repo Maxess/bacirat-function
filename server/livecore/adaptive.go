@@ -660,7 +660,11 @@ func (g *Gateway) applyAdaptiveState(st HealthState, cfg AdaptiveConfig) {
 	if g == nil {
 		return
 	}
-	g.core.mu.Lock()
+	if !g.core.mu.TryLock() {
+		// A concurrently opening/closing roster will be retried on the next
+		// sample; never let enforcement hold up the capacity watchdog.
+		return
+	}
 	rooms := make([]*Room, 0, len(g.core.rooms))
 	for _, r := range g.core.rooms {
 		rooms = append(rooms, r)

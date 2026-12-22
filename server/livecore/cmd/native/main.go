@@ -15,7 +15,6 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/crypto/bcrypt"
 	"html/template"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -92,6 +91,8 @@ type portal struct {
 	joinMu   sync.Mutex
 	joinSubs map[chan struct{}]struct{}
 	joinTick time.Duration
+	// progress feeds the process watchdog; it is never used for job ordering.
+	progress chan struct{}
 }
 type actor struct {
 	Guest         bool
@@ -119,7 +120,7 @@ func readNetworkConfig(path string, base livecore.Network) (livecore.Network, er
 		return base, nil
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
+	if err != nil || !privateRegularFile(info) || info.Size() > 4096 {
 		return base, fmt.Errorf("private network config required")
 	}
 	raw, err := os.ReadFile(path)
@@ -127,13 +128,7 @@ func readNetworkConfig(path string, base livecore.Network) (livecore.Network, er
 		return base, err
 	}
 	cfg := base
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return base, fmt.Errorf("invalid network config")
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	if err := decodeStrictJSON(raw, &cfg, true); err != nil {
 		return base, fmt.Errorf("invalid network config")
 	}
 	return cfg, nil
@@ -180,6 +175,8 @@ func main() {
 	udp := flag.Uint("udp", 18969, "shared UDP port (0 disables the shared mux)")
 	networkConfig := flag.String("network-config", "", "private JSON Network for NAT/TURN; overrides -udp/-ip")
 	schoolConfig := flag.String("school-config", defaultSchoolBridgeConfig, "private school bridge URL/key JSON; optional")
+	healthSocket := flag.String("health-socket", "", "private Unix health socket (systemd units set a per-process path)")
+	watchdogInterval := flag.Duration("watchdog-interval", 10*time.Second, "maximum interval between progress watchdog notifications")
 	ip := flag.String("ip", "", "public IPv4 for NAT")
 	title := flag.String("title", "کلاس ۴۵", "room name")
 	add := flag.String("add", "", "create user and print generated password")
@@ -246,7 +243,9 @@ func main() {
 	if mode == "worker" {
 		// Deferred-job half of the same binary: no HTTPS listener, no Pion,
 		// no certificate requirement — a live classroom never depends on it.
-		runWorker(workerOptions{db: db, title: *title, bridge: schoolBridge})
+		if e := runWorker(workerOptions{db: db, title: *title, bridge: schoolBridge, healthSocket: *healthSocket, watchdogInterval: *watchdogInterval}); e != nil {
+			log.Fatal(e)
+		}
 		return
 	}
 	check(os.MkdirAll("journal", 0700))
@@ -254,7 +253,23 @@ func main() {
 	netCfg, e := readNetworkConfig(*networkConfig, livecore.Network{SharedUDP: uint16(*udp), PublicIP: *ip})
 	check(e)
 	check(g.ConfigureNetwork(netCfg))
-	defer g.Stop()
+	// The server drain has its own deadline. Never let a second, deferred
+	// synchronous Stop wait forever on a room actor after that deadline.
+	stopFinished := make(chan struct{})
+	var stopOnce sync.Once
+	stopGateway := func() {
+		stopOnce.Do(func() {
+			defer close(stopFinished)
+			g.Stop()
+		})
+	}
+	defer func() {
+		select {
+		case <-stopFinished:
+		default:
+			go stopGateway()
+		}
+	}()
 	check(os.MkdirAll("movies", 0700))
 	g.Movies = "movies"
 	// Crash recovery before any room opens: valid .part files are finalized
@@ -300,19 +315,13 @@ func main() {
 	}()
 	// Rendering, delivery, deferred reports and cleanup run in the worker
 	// mode (`baci worker`), never in the process that serves live classes.
+	p.progress = make(chan struct{}, 1)
+	g.SetSampleHook(p.markProgress)
 	sampled := make(chan struct{})
 	go func() { defer close(sampled); g.SampleCapacity(ctx.Done()) }()
 	defer func() { cancel(); <-sampled }()
 	go p.syncLoop(ctx)
-	go func() { <-ctx.Done(); srv.Close() }()
-	if *proxy {
-		srv.Addr = "127.0.0.1:7896"
-		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
-			log.Fatal(err)
-		}
-		return
-	}
-	if e := srv.ListenAndServeTLS("cert.pem", "key.pem"); e != http.ErrServerClosed {
+	if e := runCoreServer(ctx, &srv, *listen, *proxy, *healthSocket, p.progress, *watchdogInterval, stopGateway); e != nil {
 		log.Fatal(e)
 	}
 }

@@ -20,6 +20,7 @@ func (p *portal) keepSweep(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			p.markProgress()
 			p.purgeFinished()
 		}
 	}

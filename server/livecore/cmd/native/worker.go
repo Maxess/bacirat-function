@@ -17,9 +17,11 @@ import (
 // needs: the shared SQLite file, the brand title and the school bridge.
 // No gateway, no listener, no TLS material.
 type workerOptions struct {
-	db     *sql.DB
-	title  string
-	bridge bridge
+	db               *sql.DB
+	title            string
+	bridge           bridge
+	healthSocket     string
+	watchdogInterval time.Duration
 }
 
 // workerID identifies this process in films.owner so a crashed or stalled
@@ -37,17 +39,30 @@ var workerID = func() string {
 // is cancelled through its context and stays state='working' with a live
 // lease, so any worker (including the next start) reclaims it after the
 // lease expires — never a duplicate, never a silently lost job.
-func runWorker(opts workerOptions) {
+func runWorker(opts workerOptions) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	check(os.MkdirAll("movies", 0700))
+	return runWorkerContext(ctx, opts)
+}
+
+func runWorkerContext(ctx context.Context, opts workerOptions) error {
+	if opts.db == nil {
+		return fmt.Errorf("worker database is required")
+	}
+	if err := os.MkdirAll("movies", 0700); err != nil {
+		return err
+	}
 	// Crash recovery scan before any loop claims work: idempotent, and a
 	// concurrent core run only skips live writers (pid liveness).
 	if sum := livecore.RecoverMovies("movies"); sum.Finalized+sum.Corrupt > 0 {
 		log.Printf("recovery: %d finalized, %d corrupt, %d skipped", sum.Finalized, sum.Corrupt, sum.Skipped)
 	}
-	check(os.MkdirAll("lessons", 0700))
-	check(os.MkdirAll("resources", 0700))
+	if err := os.MkdirAll("lessons", 0700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll("resources", 0700); err != nil {
+		return err
+	}
 	p := &portal{
 		db:           opts.db,
 		title:        opts.title,
@@ -55,41 +70,138 @@ func runWorker(opts workerOptions) {
 		lessonDir:    "lessons",
 		resourceDir:  "resources",
 		jobs:         make(chan struct{}, 2),
+		progress:     make(chan struct{}, 1),
 	}
-	loops := []struct {
-		name string
-		fn   func(context.Context)
-	}{
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	health, err := listenHealthSocket(opts.healthSocket, healthHandler("worker", func() bool { return runCtx.Err() == nil }))
+	if err != nil {
+		return err
+	}
+	defer health.Close()
+	loops := []workerLoop{
 		{"film", p.filmLoop},
 		{"delivery", p.deliveryLoop},
 		{"attendance", p.attendanceLoop},
 		{"sweep", p.keepSweep},
 	}
-	var wg sync.WaitGroup
-	for _, l := range loops {
-		wg.Add(1)
-		go func(name string, fn func(context.Context)) {
-			defer wg.Done()
-			log.Printf("worker %s loop started", name)
-			fn(ctx)
-			log.Printf("worker %s loop stopped", name)
-		}(l.name, l.fn)
+	watchdogDone := make(chan struct{})
+	go func() {
+		defer close(watchdogDone)
+		runWatchdog(runCtx, opts.watchdogInterval, p.progress, func() { _ = notifyWatchdog("worker") })
+	}()
+	if err := notifyReady("worker"); err != nil {
+		cancel()
+		<-watchdogDone
+		return err
 	}
-	wg.Wait()
+	failure := superviseWorkerLoopsWithTimeout(runCtx, loops, p.markProgress, 30*time.Second)
+	cancel()
+	<-watchdogDone
+	notifyStopping("worker")
 	log.Printf("worker %s drained and exiting", workerID)
+	return failure
 }
+
+const (
+	// The native units use a ten-second watchdog notification interval and a
+	// thirty-second WatchdogSec. Renew well inside that interval; a healthy
+	// render must not depend on the 120-second lease expiring first.
+	renderLeaseRenewInterval   = 5 * time.Second
+	deliveryLeaseRenewInterval = 5 * time.Second
+	leaseRenewTimeout          = 2 * time.Second
+)
 
 // renewLease is the render heartbeat: it extends the claim and doubles as
 // the cross-process stop signal. Zero rows means another actor changed the
 // job (admin stop, retry, or a different worker's reclaim) — the caller
 // must cancel its render immediately.
 func (p *portal) renewLease(id string) bool {
-	res, e := p.db.Exec(`UPDATE films SET lease_until=unixepoch()+120 WHERE epoch=? AND state='working' AND owner=?`, id, workerID)
+	return p.renewLeaseContext(context.Background(), id)
+}
+
+func (p *portal) renewLeaseContext(ctx context.Context, id string) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, e := p.db.ExecContext(ctx, `UPDATE films SET lease_until=unixepoch()+120 WHERE epoch=? AND state='working' AND owner=?`, id, workerID)
 	if e != nil {
 		return false
 	}
 	n, _ := res.RowsAffected()
 	return n == 1
+}
+
+// renewDeliveryLeaseContext extends only this worker's live delivery fence.
+// A zero-row result is a stop signal, just like render lease loss: the send
+// must be cancelled and must not be allowed to confirm or overwrite another
+// worker's claim.
+func (p *portal) renewDeliveryLeaseContext(ctx context.Context, id string) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, e := p.db.ExecContext(ctx, `UPDATE films SET lease_until=unixepoch()+900 WHERE epoch=? AND state='ready' AND delivery='در ارسال' AND owner=?`, id, workerID)
+	if e != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
+// stopDeliveryWatch keeps a long, cancellable delivery alive without
+// fabricating progress after its fence has been lost. Each heartbeat follows
+// a successful owner-guarded lease renewal.
+func (p *portal) stopDeliveryWatch(ctx context.Context, id string, cancel context.CancelFunc) func() {
+	return p.stopDeliveryWatchInterval(ctx, id, cancel, deliveryLeaseRenewInterval)
+}
+
+func (p *portal) stopDeliveryWatchInterval(ctx context.Context, id string, cancel context.CancelFunc, interval time.Duration) func() {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if interval <= 0 {
+		interval = deliveryLeaseRenewInterval
+	}
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	var heartbeat progressHeartbeat
+	stopOnCancel := context.AfterFunc(ctx, heartbeat.stop)
+	go func() {
+		defer func() {
+			stopOnCancel()
+			heartbeat.stop()
+			close(stopped)
+		}()
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				renewCtx, renewCancel := context.WithTimeout(ctx, leaseRenewTimeout)
+				renewed := p.renewDeliveryLeaseContext(renewCtx, id)
+				renewCancel()
+				if !renewed {
+					heartbeat.stop()
+					if cancel != nil {
+						cancel()
+					}
+					return
+				}
+				heartbeat.mark(ctx, p)
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(done)
+			<-stopped
+		})
+	}
 }
 
 // claimFilm atomically takes a render job. The plain INSERT wins fresh
@@ -106,6 +218,7 @@ func (p *portal) claimFilm(id string) bool {
 		return false
 	}
 	if n, _ := res.RowsAffected(); n == 1 {
+		p.markProgress()
 		return true
 	}
 	// Not claimable: distinguish "attempt bound reached" from "another
@@ -115,13 +228,34 @@ func (p *portal) claimFilm(id string) bool {
 	return false
 }
 
-// stopRenderWatch renews the lease every 30 s while encodeNext renders and
-// cancels the render the moment renewal fails or the process is shutting
-// down. The deferred close(done) guarantees the watcher exits with the job.
-func (p *portal) stopRenderWatch(ctx context.Context, id string, cancel context.CancelFunc) (finish func()) {
+// stopRenderWatch renews the lease while encodeNext renders and cancels the
+// render the moment renewal fails or the process is shutting down. Only a
+// successful renewal emits watchdog progress: a lost lease or a database
+// failure therefore stops both the render and its heartbeat instead of
+// masking the failure. The finish function also waits for the watcher, so a
+// late renewal cannot race with the render's final state update.
+func (p *portal) stopRenderWatch(ctx context.Context, id string, cancel context.CancelFunc) func() {
+	return p.stopRenderWatchInterval(ctx, id, cancel, renderLeaseRenewInterval)
+}
+
+func (p *portal) stopRenderWatchInterval(ctx context.Context, id string, cancel context.CancelFunc, interval time.Duration) func() {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if interval <= 0 {
+		interval = renderLeaseRenewInterval
+	}
 	done := make(chan struct{})
+	stopped := make(chan struct{})
+	var heartbeat progressHeartbeat
+	stopOnCancel := context.AfterFunc(ctx, heartbeat.stop)
 	go func() {
-		t := time.NewTicker(30 * time.Second)
+		defer func() {
+			stopOnCancel()
+			heartbeat.stop()
+			close(stopped)
+		}()
+		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
 			select {
@@ -130,12 +264,25 @@ func (p *portal) stopRenderWatch(ctx context.Context, id string, cancel context.
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if !p.renewLease(id) {
-					cancel()
+				renewCtx, renewCancel := context.WithTimeout(ctx, leaseRenewTimeout)
+				renewed := p.renewLeaseContext(renewCtx, id)
+				renewCancel()
+				if !renewed {
+					heartbeat.stop()
+					if cancel != nil {
+						cancel()
+					}
 					return
 				}
+				heartbeat.mark(ctx, p)
 			}
 		}
 	}()
-	return func() { close(done) }
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(done)
+			<-stopped
+		})
+	}
 }

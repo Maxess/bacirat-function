@@ -704,13 +704,14 @@ func (p *portal) encodeNext(ctx context.Context) {
 	p.stopEncoder = cancel
 	p.encoderMu.Unlock()
 	defer func() { p.encoderMu.Lock(); p.encoding = ""; p.stopEncoder = nil; p.encoderMu.Unlock() }()
-	// Heartbeat: extends the lease every 30 s and cancels the render as soon
+	// Heartbeat: extends the lease every 5 s and cancels the render as soon
 	// as the claim is lost (admin stop in core, another worker's reclaim, or
 	// process shutdown — shutdown leaves state='working' for reclaim).
 	finishWatch := p.stopRenderWatch(ctx, id, cancel)
 	defer finishWatch()
 	state := "ready"
 	var failure string
+	var renderErr error
 	if _, e := os.Stat(filmPath(id)); e != nil {
 		var title string
 		p.db.QueryRow(`SELECT title FROM lessons WHERE epoch=?`, id).Scan(&title)
@@ -718,17 +719,27 @@ func (p *portal) encodeNext(ctx context.Context) {
 		if subject == "" {
 			subject = title
 		}
-		if renderErr := render(timeout, dir, p.brand(), subject); renderErr != nil {
-			if ctx.Err() != nil {
-				return // shutting down: keep the lease, reclaim later
-			}
-			state = "failed"
-			failure = renderErr.Error()
-		}
+		renderErr = render(timeout, dir, p.brand(), subject)
+	}
+	// Stop renewal before publishing the outcome. A cancellation caused by
+	// admin stop or lease loss is not a successful render; leave the claim
+	// for its owner guard/reclaim path instead of clobbering it with ready.
+	finishWatch()
+	if ctx.Err() != nil || timeout.Err() == context.Canceled {
+		return
+	}
+	if renderErr != nil {
+		state = "failed"
+		failure = renderErr.Error()
 	}
 	// The owner guard means a stopped or reclaimed job never gets clobbered
-	// by this render's outcome.
-	p.db.Exec(`UPDATE films SET state=?, last_error=? WHERE epoch=? AND state='working' AND owner=?`, state, failure, id, workerID)
+	// by this render's outcome. A ready result additionally needs a live
+	// lease, so a late ffmpeg success cannot confirm an expired claim.
+	query := `UPDATE films SET state=?, last_error=? WHERE epoch=? AND state='working' AND owner=?`
+	if state == "ready" {
+		query += ` AND lease_until>unixepoch()`
+	}
+	p.db.Exec(query, state, failure, id, workerID)
 }
 func (p *portal) filmLoop(ctx context.Context) {
 	// No global DELETE of working rows any more: cross-process leases make
@@ -740,6 +751,7 @@ func (p *portal) filmLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			p.markProgress()
 			p.encodeNext(ctx)
 		}
 	}

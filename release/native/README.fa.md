@@ -1,4 +1,4 @@
-# Baci native install/update — preview 0.2.16
+# Baci native install/update — preview 0.2.30
 
 > این بسته فعلاً pilot است و معادل کامل Class42 نیست. برای scope کامل UI و امکانات، [PARITY.fa.md](PARITY.fa.md) و phaseهای آن را ببینید؛ تا pass شدن acceptanceها نباید از این installer برای production استفاده شود.
 
@@ -78,6 +78,8 @@ sudo bash install.sh --update --apply --confirm UPDATE_NATIVE
 - وضعیت enabled service تغییر نمی‌کند. اگر سرویس قبل از update inactive بوده باشد، فقط برای health check شروع می‌شود و بعد دوباره stop می‌شود.
 
 فقط `/opt/baci/baci` با binary تازه جایگزین می‌شود. قبل از stop شدن سرویس، package checksum و gzip بررسی می‌شوند؛ بعد از stop، کپی کامل base، state و unit با `diff` تأیید می‌شود. binary تازه داخل همان filesystem staging می‌شود و با rename atomic جایگزین می‌گردد. سپس service start و HTTPS health check انجام می‌شود.
+
+برای آرشیو امضاشدهٔ انتشار، فایل `RELEASE.json` و `RELEASE.sig` داخل بسته هستند، اما کلید خصوصی هرگز در بسته یا ریپو قرار نمی‌گیرد. کلید عمومی انتشار به‌صورت asset جداگانه منتشر می‌شود؛ پیش از `--check` یا `--apply` مسیر مطلق آن را با متغیر `BACI_NATIVE_PUBLIC_KEY` و مسیر مطلق آرشیو را با `BACI_NATIVE_ARCHIVE` بدهید. همین بسته برای نصب صفر با `--replace` و به‌روزرسانی نصب native موجود با `--update` استفاده می‌شود.
 
 ### safety و rollback
 

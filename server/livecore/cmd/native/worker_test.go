@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Minimal job-queue fixture: the real schema plus the Phase-2 migrations,
@@ -154,6 +155,165 @@ func TestLeaseStopSignal(t *testing.T) {
 // Delivery: the core's fence is single-winner, a fresh fence is claimable
 // exactly once, and an expired claim is handed to the administrator as
 // 'نیازمند بررسی' — never replayed.
+func waitForTestProgress(t *testing.T, progress <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-progress:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for lease heartbeat")
+	}
+}
+
+func drainTestProgress(progress chan struct{}) {
+	for {
+		select {
+		case <-progress:
+			continue
+		default:
+			return
+		}
+	}
+}
+
+func assertNoTestProgress(t *testing.T, progress <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-progress:
+		t.Fatal("heartbeat continued after the lease or operation stopped")
+	case <-time.After(60 * time.Millisecond):
+	}
+}
+
+func TestRenderWatchHeartbeatStopsOnLostLease(t *testing.T) {
+	p := newJobFixture(t)
+	p.progress = make(chan struct{}, 32)
+	if !p.claimFilm(jobEpoch) {
+		t.Fatal("claim")
+	}
+	drainTestProgress(p.progress)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finish := p.stopRenderWatchInterval(ctx, jobEpoch, cancel, 20*time.Millisecond)
+	defer finish()
+	waitForTestProgress(t, p.progress)
+	if _, err := p.db.Exec(`UPDATE films SET state='stopped' WHERE epoch=?`, jobEpoch); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("lost render lease did not cancel the render")
+	}
+	finish()
+	drainTestProgress(p.progress)
+	assertNoTestProgress(t, p.progress)
+}
+
+func TestRenderWatchStopsOnShutdown(t *testing.T) {
+	p := newJobFixture(t)
+	p.progress = make(chan struct{}, 32)
+	if !p.claimFilm(jobEpoch) {
+		t.Fatal("claim")
+	}
+	drainTestProgress(p.progress)
+	ctx, cancel := context.WithCancel(context.Background())
+	finish := p.stopRenderWatchInterval(ctx, jobEpoch, cancel, 20*time.Millisecond)
+	waitForTestProgress(t, p.progress)
+	cancel()
+	finish()
+	drainTestProgress(p.progress)
+	assertNoTestProgress(t, p.progress)
+}
+
+func TestDeliveryWatchHeartbeatStopsOnLostLease(t *testing.T) {
+	p := newJobFixture(t)
+	p.progress = make(chan struct{}, 32)
+	if _, err := p.db.Exec(`INSERT INTO films(epoch,state,delivery,send_target) VALUES(?,'ready','در ارسال','target')`, jobEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if !p.claimDelivery(jobEpoch) {
+		t.Fatal("delivery claim")
+	}
+	drainTestProgress(p.progress)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finish := p.stopDeliveryWatchInterval(ctx, jobEpoch, cancel, 20*time.Millisecond)
+	defer finish()
+	waitForTestProgress(t, p.progress)
+	if _, err := p.db.Exec(`UPDATE films SET owner='other:1' WHERE epoch=?`, jobEpoch); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("lost delivery lease did not cancel the send")
+	}
+	finish()
+	drainTestProgress(p.progress)
+	assertNoTestProgress(t, p.progress)
+}
+
+func TestDeliveryWatchStopsOnShutdown(t *testing.T) {
+	p := newJobFixture(t)
+	p.progress = make(chan struct{}, 32)
+	if _, err := p.db.Exec(`INSERT INTO films(epoch,state,delivery,send_target) VALUES(?,'ready','در ارسال','target')`, jobEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if !p.claimDelivery(jobEpoch) {
+		t.Fatal("delivery claim")
+	}
+	drainTestProgress(p.progress)
+	ctx, cancel := context.WithCancel(context.Background())
+	finish := p.stopDeliveryWatchInterval(ctx, jobEpoch, cancel, 20*time.Millisecond)
+	waitForTestProgress(t, p.progress)
+	cancel()
+	finish()
+	drainTestProgress(p.progress)
+	assertNoTestProgress(t, p.progress)
+}
+
+func TestDeliveryFinalizationRequiresOwnedLiveLease(t *testing.T) {
+	p := newJobFixture(t)
+	if _, err := p.db.Exec(`INSERT INTO films(epoch,state,delivery,send_target,owner,lease_until) VALUES(?, 'ready', 'در ارسال', 'target', ?, unixepoch()+60)`, jobEpoch, workerID); err != nil {
+		t.Fatal(err)
+	}
+	if !p.finishDelivery(jobEpoch, "confirmed", true) {
+		t.Fatal("owned live delivery claim could not be confirmed")
+	}
+	var delivery, owner string
+	if err := p.db.QueryRow(`SELECT delivery,owner FROM films WHERE epoch=?`, jobEpoch).Scan(&delivery, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if delivery != "confirmed" || owner != "" {
+		t.Fatalf("confirmation state: %q owner %q", delivery, owner)
+	}
+
+	foreign := jobEpoch + "-foreign"
+	if _, err := p.db.Exec(`INSERT INTO films(epoch,state,delivery,send_target,owner,lease_until) VALUES(?, 'ready', 'در ارسال', 'target', 'other:1', unixepoch()+60)`, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if p.finishDelivery(foreign, "confirmed", true) {
+		t.Fatal("foreign owner was allowed to confirm delivery")
+	}
+	if err := p.db.QueryRow(`SELECT delivery,owner FROM films WHERE epoch=?`, foreign).Scan(&delivery, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if delivery != "در ارسال" || owner != "other:1" {
+		t.Fatalf("foreign claim was overwritten: %q %q", delivery, owner)
+	}
+
+	expired := jobEpoch + "-expired"
+	if _, err := p.db.Exec(`INSERT INTO films(epoch,state,delivery,send_target,owner,lease_until) VALUES(?, 'ready', 'در ارسال', 'target', ?, unixepoch()-1)`, expired, workerID); err != nil {
+		t.Fatal(err)
+	}
+	if p.finishDelivery(expired, "confirmed", true) {
+		t.Fatal("expired lease was allowed to confirm delivery")
+	}
+	if !p.finishDelivery(expired, "نیازمند بررسی", false) {
+		t.Fatal("owned expired claim could not be parked for review")
+	}
+}
+
 func TestDeliveryFenceClaimAndExpiry(t *testing.T) {
 	p := newJobFixture(t)
 	if _, e := p.db.Exec(`INSERT INTO films(epoch,state) VALUES(?,'ready')`, jobEpoch); e != nil {

@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+// A room actor must not be able to hold the capacity sampler (and therefore
+// the native watchdog heartbeat) forever. The timeout is shorter than the
+// five-second sampling period; a timed-out sample is skipped, not partially
+// trusted by the adaptive controller.
+const capacitySnapshotTimeout = 2 * time.Second
+
 // Aggregate only. Retain at most 30 minutes, never media, names or room IDs.
 type loadPoint struct {
 	Traffic                                      [3]float64
@@ -53,7 +59,9 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			rooms, ok := g.snapshotHealth(context.Background(), false)
+			sampleCtx, cancelSample := context.WithTimeout(context.Background(), capacitySnapshotTimeout)
+			rooms, ok := g.snapshotHealth(sampleCtx, false)
+			cancelSample()
 			if !ok {
 				continue
 			}
@@ -84,6 +92,7 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 			g.load.learn(prev, p)
 			prev, prevOK = p, true
 			g.load.add(p)
+			g.sampleProgress()
 			if time.Since(saved) >= time.Minute {
 				g.load.save(dir)
 				saved = time.Now()

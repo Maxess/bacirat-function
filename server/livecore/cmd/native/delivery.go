@@ -80,9 +80,26 @@ func decodeGroups(key, box string) map[string]destination {
 	}
 	return out
 }
-func botPost(endpoint, content string, buf *bytes.Buffer) row {
-	c := http.Client{Timeout: 150 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, e := c.Post(endpoint, content, buf)
+
+const (
+	deliveryHTTPTimeout  = 150 * time.Second
+	deliveryProbeTimeout = 30 * time.Second
+	deliverySplitTimeout = 30 * time.Minute
+)
+
+// botPostContext is the cancellable form used by the worker. The client
+// timeout remains a final bound even when the parent context is Background.
+func botPostContext(ctx context.Context, endpoint, content string, buf *bytes.Buffer) row {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c := http.Client{Timeout: deliveryHTTPTimeout, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, e := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, buf)
+	if e != nil {
+		return nil
+	}
+	req.Header.Set("Content-Type", content)
+	res, e := c.Do(req)
 	if e != nil {
 		return nil
 	}
@@ -98,12 +115,21 @@ func botPost(endpoint, content string, buf *bytes.Buffer) row {
 	}
 	return v
 }
-func botJSON(endpoint string, v row) row {
+
+func botPost(endpoint, content string, buf *bytes.Buffer) row {
+	return botPostContext(context.Background(), endpoint, content, buf)
+}
+
+func botJSONContext(ctx context.Context, endpoint string, v row) row {
 	b, _ := json.Marshal(v)
-	return botPost(endpoint, "application/json", bytes.NewBuffer(b))
+	return botPostContext(ctx, endpoint, "application/json", bytes.NewBuffer(b))
+}
+
+func botJSON(endpoint string, v row) row {
+	return botJSONContext(context.Background(), endpoint, v)
 }
 func object(v any) row { m, _ := v.(map[string]any); return row(m) }
-func upload(endpoint, field string, f *os.File, params map[string]string) row {
+func uploadContext(ctx context.Context, endpoint, field string, f *os.File, params map[string]string) row {
 	var buf bytes.Buffer
 	m := multipart.NewWriter(&buf)
 	for k, v := range params {
@@ -118,17 +144,25 @@ func upload(endpoint, field string, f *os.File, params map[string]string) row {
 	if _, e = io.Copy(part, io.LimitReader(f, 45000000)); e != nil || m.Close() != nil {
 		return nil
 	}
-	return botPost(endpoint, m.FormDataContentType(), &buf)
+	return botPostContext(ctx, endpoint, m.FormDataContentType(), &buf)
 }
-func (d destination) send(f *os.File, caption string) bool {
+
+func upload(endpoint, field string, f *os.File, params map[string]string) row {
+	return uploadContext(context.Background(), endpoint, field, f, params)
+}
+
+func (d destination) sendContext(ctx context.Context, f *os.File, caption string) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if d.provider == "rubika" {
-		res := botJSON(d.prefix+"requestSendFile", row{"type": "Video"})
+		res := botJSONContext(ctx, d.prefix+"requestSendFile", row{"type": "Video"})
 		link := object(res["data"]).S("upload_url")
 		u, e := url.Parse(link)
 		if res.S("status") != "OK" || e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !(strings.HasSuffix(u.Hostname(), ".rubika.ir") || strings.HasSuffix(u.Hostname(), ".iranlms.ir")) {
 			return false
 		}
-		up := upload(link, "file", f, nil)
+		up := uploadContext(ctx, link, "file", f, nil)
 		info := object(up["data"])
 		if info == nil {
 			info = up
@@ -140,13 +174,17 @@ func (d destination) send(f *os.File, caption string) bool {
 		if !receiptID.MatchString(fid) {
 			return false
 		}
-		ans := botJSON(d.prefix+"sendFile", row{"chat_id": d.chat, "file_id": fid, "text": caption})
+		ans := botJSONContext(ctx, d.prefix+"sendFile", row{"chat_id": d.chat, "file_id": fid, "text": caption})
 		info = object(ans["data"])
 		return ans.S("status") == "OK" && receiptID.MatchString(info.S("message_id")) && (info.S("chat_id") == "" || info.S("chat_id") == d.chat)
 	}
-	res := upload(d.prefix+"sendVideo", "video", f, map[string]string{"chat_id": d.chat, "caption": caption})
+	res := uploadContext(ctx, d.prefix+"sendVideo", "video", f, map[string]string{"chat_id": d.chat, "caption": caption})
 	info := object(res["result"])
 	return res["ok"] == true && receiptID.MatchString(info.S("message_id")) && object(info["chat"]).S("id") == d.chat
+}
+
+func (d destination) send(f *os.File, caption string) bool {
+	return d.sendContext(context.Background(), f, caption)
 }
 
 // botSendLimit is the bots' 50 MB file ceiling with headroom for the
@@ -154,9 +192,18 @@ func (d destination) send(f *os.File, caption string) bool {
 const botSendLimit = 45000000
 
 // mediaDuration reads the container's own duration — a probe, nothing is
-// decoded.
-func mediaDuration(path string) (float64, error) {
-	out, _ := exec.Command("ffmpeg", "-hide_banner", "-i", path).CombinedOutput()
+// decoded. The probe has its own deadline as well as the caller's
+// cancellation, so a broken ffmpeg cannot hold a delivery lease forever.
+func mediaDurationContext(ctx context.Context, path string) (float64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, deliveryProbeTimeout)
+	defer cancel()
+	out, _ := exec.CommandContext(probeCtx, "ffmpeg", "-hide_banner", "-i", path).CombinedOutput()
+	if err := probeCtx.Err(); err != nil {
+		return 0, err
+	}
 	m := ffmpegDuration.FindSubmatch(out)
 	if m == nil {
 		return 0, errors.New("no duration")
@@ -167,16 +214,20 @@ func mediaDuration(path string) (float64, error) {
 	return secs*3600 + mins*60 + frac, nil
 }
 
+func mediaDuration(path string) (float64, error) {
+	return mediaDurationContext(context.Background(), path)
+}
+
 var ffmpegDuration = regexp.MustCompile(`Duration: (\d+):(\d{2}):(\d{2}(?:\.\d+)?)`)
 
-// splitFilm cuts the film into parts of at most limit bytes with a stream
-// copy — no re-encode, so even a long lesson splits in seconds. The cut
-// lands on the first keyframe at or after the ideal boundary (the segment
-// muxer refuses to start a part mid-GOP); the target leaves that keyframe
-// spacing (~17 s at the film's bitrate) as headroom, and every finished
-// part is measured again before it is trusted.
-func splitFilm(src string, limit int64) ([]string, func(), error) {
-	dur, e := mediaDuration(src)
+// splitFilmContext cuts the film into parts of at most limit bytes with a
+// stream copy — no re-encode. Both ffmpeg and the caller's context bound the
+// operation; cancellation removes partial parts instead of sending them.
+func splitFilmContext(ctx context.Context, src string, limit int64) ([]string, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dur, e := mediaDurationContext(ctx, src)
 	if e != nil {
 		return nil, nil, e
 	}
@@ -193,13 +244,22 @@ func splitFilm(src string, limit int64) ([]string, func(), error) {
 		return nil, nil, e
 	}
 	cleanup := func() { os.RemoveAll(dir) }
+	splitCtx, cancel := context.WithTimeout(ctx, deliverySplitTimeout)
+	defer cancel()
 	out := filepath.Join(dir, "part%02d.mp4")
-	cmd := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src,
+	cmd := exec.CommandContext(splitCtx, "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src,
 		"-c", "copy", "-f", "segment", "-segment_time", strconv.FormatFloat(seg, 'f', 1, 64),
 		"-reset_timestamps", "1", "-segment_start_number", "1", out)
 	if b, e := cmd.CombinedOutput(); e != nil {
 		cleanup()
+		if err := splitCtx.Err(); err != nil {
+			return nil, nil, err
+		}
 		return nil, nil, fmt.Errorf("split: %v: %s", e, b)
+	}
+	if err := splitCtx.Err(); err != nil {
+		cleanup()
+		return nil, nil, err
 	}
 	parts, _ := filepath.Glob(filepath.Join(dir, "part*.mp4"))
 	if len(parts) == 0 {
@@ -215,24 +275,39 @@ func splitFilm(src string, limit int64) ([]string, func(), error) {
 	return parts, cleanup, nil
 }
 
-// sendFilm ships the film as one message. Past the bots' ceiling it is
-// cut into numbered parts and every part must land before the delivery
-// may be confirmed.
-func (d destination) sendFilm(path, caption string, size int64) bool {
+func splitFilm(src string, limit int64) ([]string, func(), error) {
+	return splitFilmContext(context.Background(), src, limit)
+}
+
+// sendFilmContext ships the film as one message. Past the bots' ceiling it
+// is cut into numbered parts and every part must land before delivery may
+// be confirmed. Cancellation is checked between parts so a late response
+// cannot turn a cancelled/lease-lost send into a confirmed delivery.
+func (d destination) sendFilmContext(ctx context.Context, path, caption string, size int64) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	if size <= botSendLimit {
 		f, e := os.Open(path)
 		if e != nil {
 			return false
 		}
 		defer f.Close()
-		return d.send(f, caption)
+		ok := d.sendContext(ctx, f, caption)
+		return ok && ctx.Err() == nil
 	}
-	parts, cleanup, e := splitFilm(path, botSendLimit)
+	parts, cleanup, e := splitFilmContext(ctx, path, botSendLimit)
 	if e != nil {
 		return false
 	}
 	defer cleanup()
 	for i, part := range parts {
+		if ctx.Err() != nil {
+			return false
+		}
 		f, e := os.Open(part)
 		if e != nil {
 			return false
@@ -241,13 +316,17 @@ func (d destination) sendFilm(path, caption string, size int64) bool {
 		if len(parts) > 1 {
 			text = fmt.Sprintf("%s — بخش %d از %d", caption, i+1, len(parts))
 		}
-		ok := d.send(f, text)
+		ok := d.sendContext(ctx, f, text)
 		f.Close()
-		if !ok {
+		if !ok || ctx.Err() != nil {
 			return false
 		}
 	}
-	return true
+	return ctx.Err() == nil
+}
+
+func (d destination) sendFilm(path, caption string, size int64) bool {
+	return d.sendFilmContext(context.Background(), path, caption, size)
 }
 
 // deliver is the core-side enqueue only: it validates the request and
@@ -299,6 +378,7 @@ func (p *portal) deliveryLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			p.markProgress()
 		}
 		p.deliverySweep(ctx)
 	}
@@ -317,7 +397,7 @@ func (p *portal) deliverySweep(ctx context.Context) {
 		}
 		rows.Close()
 		for _, s := range list {
-			p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال' AND lease_until<=unixepoch()`,
+			p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND state='ready' AND delivery='در ارسال' AND lease_until<=unixepoch()`,
 				"نیازمند بررسی · "+p.targetLabel(s.id), s.id)
 		}
 	}
@@ -351,7 +431,11 @@ func (p *portal) claimDelivery(id string) bool {
 		return false
 	}
 	n, _ := res.RowsAffected()
-	return n == 1
+	if n == 1 {
+		p.markProgress()
+		return true
+	}
+	return false
 }
 
 // targetLabel resolves the human-readable group label for diagnostics; an
@@ -365,40 +449,72 @@ func (p *portal) targetLabel(id string) string {
 	return target
 }
 
+// finishDelivery clears a fence only while this worker still owns it. The
+// confirmation variant additionally requires a live lease, preventing a late
+// response from confirming a job after its lease has expired.
+func (p *portal) finishDelivery(id, status string, confirmed bool) bool {
+	query := `UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND state='ready' AND delivery='در ارسال' AND owner=?`
+	if confirmed {
+		query += ` AND lease_until>unixepoch()`
+	}
+	res, e := p.db.Exec(query, status, id, workerID)
+	if e != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
 // sendClaimed mirrors the old synchronous delivery body under the worker's
-// single-flight lock. Failure states are byte-identical to the previous
-// handler, so the admin UI and pulse counters keep their meaning.
+// single-flight lock. The delivery watcher renews the fence and emits the
+// watchdog heartbeat only after each successful renewal. Cancellation stops
+// the actual HTTP/ffmpeg work; an ambiguous claim is left for review and is
+// never replayed automatically.
 func (p *portal) sendClaimed(ctx context.Context, id, target string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if !p.shipping.TryLock() {
 		return // one outbound send at a time in this process
 	}
 	defer p.shipping.Unlock()
 	d, ok := p.groups()[target]
 	if !ok {
-		p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "نیازمند بررسی · "+target, id)
+		p.finishDelivery(id, "نیازمند بررسی · "+target, false)
 		return
 	}
 	st, e := os.Stat(filmPath(id))
 	if e != nil || st.Size() <= 0 {
-		p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "نیازمند بررسی · "+d.Label, id)
+		p.finishDelivery(id, "نیازمند بررسی · "+d.Label, false)
 		return
 	}
 	var title string
 	if p.db.QueryRow(`SELECT title FROM lessons WHERE epoch=?`, id).Scan(&title) != nil {
-		p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "نیازمند بررسی · "+d.Label, id)
+		p.finishDelivery(id, "نیازمند بررسی · "+d.Label, false)
 		return
 	}
-	if d.sendFilm(filmPath(id), fmt.Sprintf("فیلم کلاس %s", title), st.Size()) {
-		p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "ارسال تأیید شد · "+d.Label, id)
-		// Only a confirmed successful send may delete anything: the film and
-		// the session's live-room leftovers leave the disk; the report row
-		// and the delivery receipt stay.
-		p.purgeDelivered(id)
-		return
+	opCtx, cancel := context.WithCancel(ctx)
+	finishWatch := p.stopDeliveryWatch(opCtx, id, cancel)
+	defer finishWatch()
+	sent := d.sendFilmContext(opCtx, filmPath(id), fmt.Sprintf("فیلم کلاس %s", title), st.Size())
+	// Stop renewal/heartbeat before deciding the outcome. A late watcher must
+	// not race with the final state update or emit progress after shutdown.
+	finishWatch()
+	if sent && opCtx.Err() == nil && ctx.Err() == nil {
+		if p.finishDelivery(id, "ارسال تأیید شد · "+d.Label, true) {
+			// Only a confirmed successful send may delete anything: the film and
+			// the session's live-room leftovers leave the disk; the report row
+			// and the delivery receipt stay.
+			p.purgeDelivered(id)
+			return
+		}
 	}
-	// The send may have partially succeeded (split parts) — keep the
-	// evidence and the fence semantics of the old handler.
-	p.db.Exec(`UPDATE films SET delivery=?, send_target='', lease_until=0, owner='' WHERE epoch=? AND delivery='در ارسال'`, "نیازمند بررسی · "+d.Label, id)
+	// A partial send is ambiguous. If shutdown won the race, leave the claim
+	// intact for the next worker's expiry review; otherwise park it for the
+	// administrator. The owner guard prevents touching another worker's job.
+	if ctx.Err() == nil {
+		p.finishDelivery(id, "نیازمند بررسی · "+d.Label, false)
+	}
 }
 
 // purgeDelivered mirrors keepSweep's file set plus the film itself. Called
