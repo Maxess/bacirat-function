@@ -19,15 +19,19 @@ requirement.
 
 | Core (default) | Worker (`baci worker`) |
 |---|---|
-| HTTPS portal, auth, admin | film rendering (`filmLoop`/`encodeNext`) |
-| Pion SFU, signaling, rooms, capture | bot delivery (`deliveryLoop`) |
-| school sync (`syncLoop`) | deferred reports + history archive (`attendanceLoop`) |
-| capacity sampling (`SampleCapacity`) | cleanup (`keepSweep`) |
+| HTTPS portal, auth, admin | bot delivery (`deliveryLoop`) |
+| film rendering (`filmLoop`/`encodeNext`) | deferred reports + history archive (`attendanceLoop`) |
+| Pion SFU, signaling, rooms, capture | cleanup (`keepSweep`) |
+| school sync (`syncLoop`) | lease heartbeat = cross-process stop signal |
+| capacity sampling (`SampleCapacity`) | |
 | **enqueues** delivery fences | **performs** the outbound sends |
-| admin film actions (stop/retry/unlock) via DB | lease heartbeat = cross-process stop signal |
+| admin film actions (stop/retry/unlock) via DB | |
 
-A live classroom never depends on the worker: if it is down, classes run
-normally and queued films simply wait.
+Film rendering returns to the core after the execution-mode split, so its
+post-`recordDelay` encode can use the core service's available CPU, memory,
+I/O and task capacity. A live classroom never depends on the worker for media;
+if the worker is down, classes and rendering continue while outbound delivery
+waits.
 
 ## Job queue: leases, ownership, bounded retries
 
@@ -36,7 +40,7 @@ guarded — the exact pattern already used for `lessons.closed_at`; an old
 binary rolled back simply ignores the new columns):
 
 ```
-films.owner        TEXT     -- "hostname:pid" of the claiming worker
+films.owner        TEXT     -- "hostname:pid" of the claiming process
 films.lease_until  INTEGER  -- unix seconds; expired = reclaimable
 films.attempts     INTEGER  -- render attempts, bound = 3
 films.last_error   TEXT     -- failure diagnostic (render error text / bound message)
@@ -50,12 +54,13 @@ reclaims crashed renders; the attempt bound parks the job as `failed` with
 global `DELETE FROM films WHERE state='working'` startup hack is **gone**
 (it would have killed a second process's live render).
 
-Heartbeat (`renewLease`, every 30 s, lease +120 s) doubles as the
-cross-process **stop signal**: zero rows ⇒ admin stopped the job from core,
-or another worker reclaimed it ⇒ the render context is cancelled. The final
-state write is guarded by `state='working' AND owner=?`, so a stopped or
-reclaimed job is never clobbered. Shutdown leaves `state='working'` with a
-live lease → reclaim ≤ 2 min later; `attempts` keeps it bounded.
+Heartbeat (`renewLease`, every 5 s, lease +120 s) doubles as the
+cross-process **stop signal**: zero rows ⇒ admin stopped the job or another
+claimant reclaimed it ⇒ the render context is cancelled. The final state write
+is guarded by `state='working' AND owner=?`, so a stopped or reclaimed job is
+never clobbered. Shutdown leaves `state='working'` with a live lease → reclaim
+≤ 2 min later; `attempts` keeps it bounded. The core is now the sole render
+claimant; the worker retains the delivery fence lease.
 
 Delivery uses the same table as a fence queue:
 
@@ -88,9 +93,9 @@ no transaction is held across render or network I/O.
 PartOf=baci.service            # stopping core stops worker (maintenance)
 After=baci.service
 ExecStart=/opt/baci/baci worker
-TasksMax=256 · TimeoutStopSec=300 · LimitNOFILE=4096
-# No Phase-2 CPUQuota, CPUWeight, MemoryMax or IOWeight throttle: FFmpeg
-# retains the pre-split renderer's available CPU, memory and I/O priority.
+TasksMax=256 · TimeoutStopSec=45s · LimitNOFILE=4096
+# No Phase-2 CPUQuota, CPUWeight, MemoryMax or IOWeight throttle: deferred
+# FFmpeg work retains the pre-split process's available resource priority.
 + the same sandbox hardening as core, WITHOUT CAP_NET_BIND_SERVICE
 ```
 
@@ -100,8 +105,9 @@ TasksMax=256 · TimeoutStopSec=300 · LimitNOFILE=4096
   path). A recognized generated worker has only the four exact Phase-2 render
   throttles removed; custom units and all other directives are preserved. The
   core unit is never rewritten.
-- Stop order: worker → core (a render must not hold the DB or the binary
-  being replaced). Start order: core → health check → worker.
+- Stop order: worker → core (deferred delivery must not hold the DB or the
+  binary being replaced while the core render is stopped). Start order: core →
+  health check → worker.
 - A previously-active worker must restart or the update **fails**; a
   newly-created unit starts best-effort (its jobs are lease-protected).
 - `rollback()` stops the worker first, **removes a unit this update
@@ -122,7 +128,7 @@ TasksMax=256 · TimeoutStopSec=300 · LimitNOFILE=4096
 | `TestLeaseStopSignal` | admin stop breaks the heartbeat; foreign owner not renewed; reclaim restores renewal |
 | `TestDeliveryFenceClaimAndExpiry` | single-winner fence (409 semantics), single claim, expiry → `نیازمند بررسی · target` (no replay), admin unlock still matches |
 
-Smoke (real binary): `baci worker` starts all four loops without `-origin`,
+Smoke (real binary): `baci worker` starts the three deferred loops without `-origin`,
 drains cleanly on SIGTERM ("drained and exiting"); `baci` with no args fails
 with the same `expected HTTPS origin`; `baci worker -add …` one-shot works.
 
@@ -133,10 +139,12 @@ with the same `expected HTTPS origin`; `baci worker -add …` one-shot works.
   executor moved.
 - `syncLoop` stays in core (timetable admission is portal-adjacent, cheap).
 - `package.sh` needs no change: units are generated by install/update scripts.
-- The worker keeps process isolation and task/file limits. The Phase-2 CPU,
-  memory and I/O throttles are removed to restore the renderer's earlier
-  available-core conditions; the renderer already uses `superfast`, no `nice`
-  and no pinned thread counts. This identifies the configuration regression,
-  not a measured production speedup. **Benchmarking on the production VPS
-  remains an operational acceptance step** (this sandbox has no systemd or
-  FFmpeg), not a claimed result.
+- Film rendering is back in the core service, which has no Phase-2 CPU,
+  memory, I/O or task quota. The worker keeps process isolation and task/file
+  limits for deferred jobs. The renderer uses `superfast`, no `nice`, and
+  explicit automatic (`0`) filter/encoder threading. The first queue pass is
+  immediate, while the SQL `recordDelay` eligibility gate is unchanged.
+  Phase-3 pre-render integrity validation and crash-recovery leases remain.
+  This identifies the configuration restoration, not a measured production
+  speedup. **Benchmarking on the production VPS remains an operational
+  acceptance step**, not a claimed result.

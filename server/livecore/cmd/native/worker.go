@@ -26,7 +26,7 @@ type workerOptions struct {
 }
 
 // workerID identifies this process in films.owner so a crashed or stalled
-// worker's leases can be attributed and reclaimed by any other instance.
+// claimant's leases can be attributed and reclaimed by any other instance.
 var workerID = func() string {
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -35,11 +35,10 @@ var workerID = func() string {
 	return fmt.Sprintf("%s:%d", host, os.Getpid())
 }()
 
-// runWorker executes the four deferred loops and blocks until SIGINT/SIGTERM
-// drains them. Shutdown contract: loops stop between jobs; an active render
-// is cancelled through its context and stays state='working' with a live
-// lease, so any worker (including the next start) reclaims it after the
-// lease expires — never a duplicate, never a silently lost job.
+// runWorker executes the three deferred loops and blocks until SIGINT/SIGTERM
+// drains them. Film rendering runs in the core service; the worker retains
+// delivery, attendance and cleanup. Shutdown cancels the active worker job
+// through its context so its lease can be reclaimed safely.
 func runWorker(opts workerOptions) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -104,7 +103,6 @@ func runWorkerContext(ctx context.Context, opts workerOptions) error {
 	}
 	defer health.Close()
 	loops := []workerLoop{
-		{"film", p.filmLoop},
 		{"delivery", p.deliveryLoop},
 		{"attendance", p.attendanceLoop},
 		{"sweep", p.keepSweep},
@@ -230,8 +228,8 @@ func (p *portal) stopDeliveryWatchInterval(ctx context.Context, id string, cance
 
 // claimFilm atomically takes a render job. The plain INSERT wins fresh
 // jobs; the ON CONFLICT branch reclaims only expired working leases below
-// the attempt bound, so two workers can never render the same epoch and a
-// crash-looping job is parked as 'failed' with a diagnostic instead of
+// the attempt bound, so concurrent claimants can never render the same epoch;
+// a crash-looping job is parked as 'failed' with a diagnostic instead of
 // spinning forever.
 func (p *portal) claimFilm(id string) bool {
 	res, e := p.db.Exec(`INSERT INTO films(epoch,state,owner,lease_until,attempts) VALUES(?,'working',?,unixepoch()+120,1)

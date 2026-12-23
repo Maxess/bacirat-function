@@ -562,9 +562,10 @@ func render(ctx context.Context, dir, school, subject string) error {
 	regular, bold := filmFonts(scratch)
 	duration := float64(end-start) / 1000
 	// Encoding runs long after the bell (recordDelay), on purpose, so it
-	// may take every core and all the RAM it wants: no nice, no pinned
-	// thread counts — filters and libx264 pick the machine's parallelism.
-	args := []string{"-nostdin", "-v", "error", "-xerror"}
+	// may take every core and all the RAM it wants: no nice and no pinned
+	// thread counts. Zero explicitly selects FFmpeg's automatic parallelism
+	// for the filter graph and libx264, rather than a single-thread fallback.
+	args := []string{"-nostdin", "-v", "error", "-xerror", "-filter_complex_threads", "0"}
 	var graph []string
 	var sound []string
 	for i, t := range list {
@@ -632,7 +633,7 @@ func render(ctx context.Context, dir, school, subject string) error {
 		fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s,format=yuv420p[hd]", filmW, filmTop, duration, strings.Join(filmHeader(tx), ",")),
 		fmt.Sprintf("[%s][hd]overlay=0:0[out]", scene))
 	scene = "out"
-	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "superfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
+	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-threads", "0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "superfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	cmd.Stderr = os.Stderr
 	if e = cmd.Run(); e != nil {
@@ -705,8 +706,8 @@ func (p *portal) encodeNext(ctx context.Context) {
 	p.encoderMu.Unlock()
 	defer func() { p.encoderMu.Lock(); p.encoding = ""; p.stopEncoder = nil; p.encoderMu.Unlock() }()
 	// Heartbeat: extends the lease every 5 s and cancels the render as soon
-	// as the claim is lost (admin stop in core, another worker's reclaim, or
-	// process shutdown — shutdown leaves state='working' for reclaim).
+	// as the claim is lost (admin stop, another claimant's reclaim, or process
+	// shutdown — shutdown leaves state='working' for reclaim).
 	finishWatch := p.stopRenderWatch(ctx, id, cancel)
 	defer finishWatch()
 	state := "ready"
@@ -743,7 +744,10 @@ func (p *portal) encodeNext(ctx context.Context) {
 }
 func (p *portal) filmLoop(ctx context.Context) {
 	// No global DELETE of working rows any more: cross-process leases make
-	// crashed renders reclaimable without disturbing a live worker.
+	// crashed renders reclaimable without disturbing a live worker. Make the
+	// first pass immediately so a restart or an already-eligible recordDelay
+	// does not add a full polling interval before FFmpeg can start.
+	p.encodeNext(ctx)
 	ticker := time.NewTicker(12 * time.Second)
 	defer ticker.Stop()
 	for {

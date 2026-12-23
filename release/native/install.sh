@@ -709,15 +709,15 @@ UNIT
   chmod 644 "$unit_path"
 }
 
-# Phase-2 worker unit: the same binary's deferred-job mode. It shares the
-# state directory (one SQLite) and remains separate from live classes. It does
-# not impose the Phase-2 CPU, memory or I/O throttles, restoring the renderer's
-# earlier available-core conditions. Process sandboxing, watchdog and task/file
-# limits remain in place; production timing needs a separate benchmark.
+# Phase-2 worker unit: the same binary's deferred-job mode. Film rendering
+# remains in the core service; this worker handles delivery, attendance and
+# cleanup. It shares the state directory (one SQLite) and does not impose the
+# Phase-2 CPU, memory or I/O throttles. Process sandboxing, watchdog and
+# task/file limits remain in place for deferred jobs.
 write_worker_unit() {
   cat >"$worker_unit_path" <<UNIT
 [Unit]
-Description=Baci worker (film rendering, delivery, deferred jobs)
+Description=Baci worker (delivery, deferred jobs)
 After=network-online.target baci.service
 Wants=network-online.target
 PartOf=baci.service
@@ -859,7 +859,8 @@ systemctl restart baci.service
 health_check 443 || fail 'final HTTPS health check failed; rolling back legacy services'
 systemctl enable baci.service
 # Phase-2: the deferred-job half installs beside the healthy core and is
-# enabled immediately so rendering, delivery and report retries resume.
+# enabled immediately so delivery and report retries resume; rendering runs in
+# the already-healthy core service.
 write_worker_unit
 worker_created=1
 systemctl daemon-reload

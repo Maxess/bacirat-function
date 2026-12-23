@@ -498,13 +498,13 @@ snapshot_worker_unit() {
   worker_unit_backed_up=1
 }
 
-# Phase 2 added CPU, memory and I/O throttles to the worker after the renderer
-# had been changed to use available cores without nice or pinned threads.
-# Remove only the exact generated values to restore those conditions; custom
-# units and every other directive are left untouched. Production timing still
-# needs a separate benchmark.
+# Phase 2 added CPU, memory and I/O throttles to the worker after deferred
+# FFmpeg work had been changed to use available cores without nice or pinned
+# threads. Remove only the exact generated values to restore those conditions;
+# custom units and every other directive are left untouched. Production timing
+# still needs a separate benchmark.
 reconcile_worker_render_limits() {
-  grep -q '^Description=Baci worker (film rendering, delivery, deferred jobs)$' "$worker_unit_path" || return 0
+  grep -Eq '^Description=Baci worker \((film rendering, delivery, deferred jobs|delivery, deferred jobs)\)$' "$worker_unit_path" || return 0
   grep -q ' worker ' "$worker_unit_path" || return 0
   local temporary
   temporary=$(mktemp)
@@ -541,7 +541,7 @@ ensure_worker_unit() {
   [[ -n $group ]] || group=$account
   cat >"$worker_unit_path" <<UNIT
 [Unit]
-Description=Baci worker (film rendering, delivery, deferred jobs)
+Description=Baci worker (delivery, deferred jobs)
 After=network-online.target baci.service
 Wants=network-online.target
 PartOf=baci.service
@@ -709,8 +709,8 @@ fi
 acquire_lock
 prepare_backup_dir
 update_started=1
-# Phase-2 worker: record its state, stop it first (a render must not hold
-# the database or the binary being replaced), then ensure the unit exists
+# Phase-2 worker: record its state, stop it first (deferred delivery must not
+# hold the database or the binary being replaced), then ensure the unit exists
 # for the updated installation. The core unit itself is never rewritten.
 if systemctl is-active --quiet baci-worker.service; then worker_was_active=1; fi
 if ((service_was_active || worker_was_active)); then

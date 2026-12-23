@@ -442,7 +442,7 @@ UNIT
 write_worker_unit() {
   write_unit_file "$worker_unit_path" <<UNIT
 [Unit]
-Description=Baci worker (film rendering, delivery, deferred jobs)
+Description=Baci worker (delivery, deferred jobs)
 After=network-online.target baci.service
 Wants=network-online.target
 PartOf=baci.service

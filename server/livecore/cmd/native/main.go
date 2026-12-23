@@ -313,10 +313,12 @@ func main() {
 			}
 		}
 	}()
-	// Rendering, delivery, deferred reports and cleanup run in the worker
-	// mode (`baci worker`), never in the process that serves live classes.
+	// Film rendering returns to the core, as it was before the execution-mode
+	// split: the core service has no worker CPU, memory, I/O or task quota.
+	// Attendance, delivery and cleanup remain in `baci worker`.
 	p.progress = make(chan struct{}, 1)
 	g.SetSampleHook(p.markProgress)
+	go p.filmLoop(ctx)
 	sampled := make(chan struct{})
 	go func() { defer close(sampled); g.SampleCapacity(ctx.Done()) }()
 	defer func() { cancel(); <-sampled }()

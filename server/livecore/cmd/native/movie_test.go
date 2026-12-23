@@ -371,6 +371,64 @@ func TestTracksPreValidation(t *testing.T) {
 	}
 }
 
+// The post-recordDelay encoder must use the machine's automatic parallelism,
+// not the old nice/one-thread invocation. A fake FFmpeg records the real argv
+// and creates the output that render() links into the movie directory.
+func TestRenderUsesAutomaticFFmpegParallelism(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UnixMilli()
+	name := fmt.Sprintf("track-%013d-%013d-4-61111111.ivf", now+5000, now)
+	if err := writeMinimalIVF(filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	argsPath := filepath.Join(t.TempDir(), "ffmpeg-args")
+	niceMarker := filepath.Join(t.TempDir(), "nice-called")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "$FFMPEG_ARGS"
+for last do :; done
+printf 'fake mp4' > "$last"
+`
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nice := "#!/bin/sh\nprintf called > \"$NICE_MARKER\"\nexit 99\n"
+	if err := os.WriteFile(filepath.Join(bin, "nice"), []byte(nice), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FFMPEG_ARGS", argsPath)
+	t.Setenv("NICE_MARKER", niceMarker)
+	if err := render(context.Background(), dir, "school", "subject"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	value := func(flag string) string {
+		for i, arg := range args[:len(args)-1] {
+			if arg == flag {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	if value("-filter_complex_threads") != "0" || value("-threads") != "0" {
+		t.Fatalf("FFmpeg threading was not automatic: %v", args)
+	}
+	if value("-preset") != "superfast" {
+		t.Fatalf("fast pre-split encoder preset changed: %v", args)
+	}
+	if _, err := os.Stat(niceMarker); !os.IsNotExist(err) {
+		t.Fatal("render invoked nice")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "film.mp4")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeMinimalIVF(path string) error {
 	hdr := make([]byte, 32)
 	copy(hdr[0:4], "DKIF")
