@@ -55,7 +55,7 @@ sudo env \
 
 ## نصب مستقیم از ریپو
 
-`install.sh`، `fresh-install.sh`، `fresh-install-from-github.sh`، `update.sh`، `easy-install.sh`، `school-bridge.sh`، `baci-linux-amd64.gz` و `SHA256SUMS` در همین مسیر نسخه‌بندی شده‌اند. بعد از انتشار، فایل‌های package را از یک commit مشخص دانلود و کنار هم بگذارید؛ installer checksum binary را بررسی می‌کند و در بستهٔ signed، signature را هم verify می‌کند. برای ساخت مجدد بسته نیز:
+`install.sh`، `fresh-install.sh`، `fresh-install-from-github.sh`، `update-from-github.sh`، `update.sh`، `easy-install.sh`، `school-bridge.sh`، `baci-linux-amd64.gz` و `SHA256SUMS` در همین مسیر نسخه‌بندی شده‌اند. بعد از انتشار، فایل‌های package را از یک commit مشخص دانلود و کنار هم بگذارید؛ installer checksum binary را بررسی می‌کند و در بستهٔ signed، signature را هم verify می‌کند. برای ساخت مجدد بسته نیز:
 
 ```bash
 bash release/native/package.sh /tmp/baci-native-replacement
@@ -98,6 +98,27 @@ sudo bash install.sh --update --apply --confirm UPDATE_NATIVE
 ```
 
 می‌توان `update.sh` را مستقیم نیز فراخواند؛ همان گزینه‌ها را دارد. مسیر backup پیش‌فرض `/root/baci-native-update-TIMESTAMP` است و با `--backup-dir PATH` می‌توان مسیر تازهٔ دیگری انتخاب کرد.
+
+### به‌روزرسانی مستقیم از GitHub
+
+برای نصب native موجود، launcher زیر را از همان ref دانلود و preflight را اجرا کنید:
+
+```bash
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' \
+  'https://api.github.com/repos/Maxess/bacirat-function/contents/release/native/update-from-github.sh?ref=arena/2d94c576-bacirat-function' \
+  -o /tmp/baci-update-from-github.sh
+sudo env BACI_NATIVE_REF=arena/2d94c576-bacirat-function \
+  bash /tmp/baci-update-from-github.sh --check
+```
+
+در maintenance-window و پس از backup خارجی ماشین، apply را بزنید:
+
+```bash
+sudo env BACI_NATIVE_REF=arena/2d94c576-bacirat-function \
+  bash /tmp/baci-update-from-github.sh --apply --confirm UPDATE_NATIVE
+```
+
+launcher فایل‌های `update.sh`، `sqlite_state.py`، `baci-linux-amd64.gz`، `SHA256SUMS` و `books/pdf-resources.zip` را از همان ref دانلود و checksumها را بررسی می‌کند. برای production مقدار `BACI_NATIVE_REF` را با **full commit hash** همان نسخه جایگزین کنید. بستهٔ repository امضای `RELEASE.json` ندارد و launcher صریحاً حالت سازگاری legacy با `BACI_NATIVE_ALLOW_UNSIGNED=1` را فعال می‌کند؛ برای مسیر signed release از `BACI_NATIVE_ARCHIVE` و public key مربوط به همان release استفاده کنید. این launcher نه نصب تازه است و نه `--replace`.
 
 ### چه چیزی حفظ می‌شود
 
