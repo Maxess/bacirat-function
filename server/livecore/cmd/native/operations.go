@@ -165,8 +165,9 @@ func superviseWorkerLoops(ctx context.Context, loops []workerLoop, progress func
 }
 
 // superviseWorkerLoopsWithTimeout cancels all loops when one fails or the
-// parent is cancelled. A zero timeout preserves the synchronous helper used
-// by tests; the native worker supplies a finite drain deadline.
+// parent is cancelled. The optional timeout is a *drain* deadline: it starts
+// only after cancellation, never while healthy loops are doing their work.
+// A zero timeout preserves the synchronous helper used by tests.
 func superviseWorkerLoopsWithTimeout(ctx context.Context, loops []workerLoop, progress func(), timeout time.Duration) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -209,19 +210,30 @@ func superviseWorkerLoopsWithTimeout(ctx context.Context, loops []workerLoop, pr
 		wg.Wait()
 		close(done)
 	}()
+	result := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return failure
+	}
 	if timeout <= 0 {
 		<-done
-	} else {
-		timer := time.NewTimer(timeout)
-		select {
-		case <-done:
-			timer.Stop()
-		case <-timer.C:
-			cancel()
-			return fmt.Errorf("worker loops did not drain within %s", timeout)
-		}
+		return result()
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	return failure
+	// A healthy worker is long-lived. Waiting on a timer here would cancel a
+	// render after 30 seconds and make systemd restart the whole worker.
+	// Start the deadline only once a loop failed or the parent was cancelled.
+	select {
+	case <-done:
+		return result()
+	case <-runCtx.Done():
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return result()
+	case <-timer.C:
+		cancel()
+		return fmt.Errorf("worker loops did not drain within %s", timeout)
+	}
 }

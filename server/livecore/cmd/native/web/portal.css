@@ -268,7 +268,8 @@ main .grid section:has(>a:last-child):hover{box-shadow:0 8px 24px #153b3517;bord
 .site-credit{text-align:center;padding:26px 12px 30px;user-select:none}
 .site-credit .credit-line{font-size:13px;letter-spacing:.04em;color:#5b6b84;white-space:nowrap}
 /* Class entry: clones of the loading phrase — each clipped to one letter —
-   ride from the footer to the centre and grow three-fold. */
+   ride from the footer to the centre and grow two-fold (one-third smaller
+   than the former three-fold transition). */
 .fly-letter{position:fixed;z-index:2147483100;pointer-events:none;transform-origin:0 0;will-change:transform,opacity;animation:credit-fly 1.1s cubic-bezier(.25,.8,.3,1) both}
-@keyframes credit-fly{0%{opacity:0;transform:translate(0,28px) scale(1)}18%{opacity:1}100%{opacity:1;transform:translate(var(--tx),var(--ty)) scale(3)}}
+@keyframes credit-fly{0%{opacity:0;transform:translate(0,28px) scale(1)}18%{opacity:1}100%{opacity:1;transform:translate(var(--tx),var(--ty)) scale(2)}}
 @media (prefers-reduced-motion:reduce){.join-now.join-morph .join-label,.join-now.join-morph .join-mark{transition:none}}

@@ -243,7 +243,7 @@ func main() {
 	if mode == "worker" {
 		// Deferred-job half of the same binary: no HTTPS listener, no Pion,
 		// no certificate requirement — a live classroom never depends on it.
-		if e := runWorker(workerOptions{db: db, title: *title, bridge: schoolBridge, healthSocket: *healthSocket, watchdogInterval: *watchdogInterval}); e != nil {
+		if e := runWorker(workerOptions{db: db, title: *title, origin: *origin, bridge: schoolBridge, healthSocket: *healthSocket, watchdogInterval: *watchdogInterval}); e != nil {
 			log.Fatal(e)
 		}
 		return

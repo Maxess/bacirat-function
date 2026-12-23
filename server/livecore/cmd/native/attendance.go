@@ -380,6 +380,9 @@ func (p *portal) sendAttendance(ctx context.Context, epoch string, filtered bool
 		p.markProgress()
 		return nil
 	}
+	if p.g == nil {
+		return fmt.Errorf("engine journal unavailable")
+	}
 	f, e := p.g.CompletedBell(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, end)
 	if e != nil || f.Active <= 0 || f.Recovered {
 		return fmt.Errorf("incomplete engine journal")

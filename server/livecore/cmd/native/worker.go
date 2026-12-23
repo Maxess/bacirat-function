@@ -14,11 +14,12 @@ import (
 )
 
 // workerOptions carries exactly what the deferred-job half of the binary
-// needs: the shared SQLite file, the brand title and the school bridge.
-// No gateway, no listener, no TLS material.
+// needs: the shared SQLite file, the brand title, origin and school bridge.
+// It has no listener or TLS material; its Gateway is only a journal reader.
 type workerOptions struct {
 	db               *sql.DB
 	title            string
+	origin           string
 	bridge           bridge
 	healthSocket     string
 	watchdogInterval time.Duration
@@ -45,6 +46,33 @@ func runWorker(opts workerOptions) error {
 	return runWorkerContext(ctx, opts)
 }
 
+// newWorkerPortal builds the deferred-job portal with a read-only view of the
+// core's durable journal. In particular, attendance cannot succeed with a nil
+// gateway merely because the worker has no Pion listener of its own.
+func newWorkerPortal(opts workerOptions) (*portal, error) {
+	if opts.db == nil {
+		return nil, fmt.Errorf("worker database is required")
+	}
+	// Attendance and report archiving read the same durable journal as the
+	// core. The worker deliberately does not configure Pion or open a listener;
+	// this Gateway is only a read-only journal/report reader for deferred jobs.
+	if err := os.MkdirAll("journal", 0700); err != nil {
+		return nil, err
+	}
+	g := livecore.NewGateway(opts.origin, "journal")
+	g.Movies = "movies"
+	return &portal{
+		db:           opts.db,
+		g:            g,
+		title:        opts.title,
+		schoolBridge: opts.bridge,
+		lessonDir:    "lessons",
+		resourceDir:  "resources",
+		jobs:         make(chan struct{}, 2),
+		progress:     make(chan struct{}, 1),
+	}, nil
+}
+
 func runWorkerContext(ctx context.Context, opts workerOptions) error {
 	if opts.db == nil {
 		return fmt.Errorf("worker database is required")
@@ -63,15 +91,11 @@ func runWorkerContext(ctx context.Context, opts workerOptions) error {
 	if err := os.MkdirAll("resources", 0700); err != nil {
 		return err
 	}
-	p := &portal{
-		db:           opts.db,
-		title:        opts.title,
-		schoolBridge: opts.bridge,
-		lessonDir:    "lessons",
-		resourceDir:  "resources",
-		jobs:         make(chan struct{}, 2),
-		progress:     make(chan struct{}, 1),
+	p, err := newWorkerPortal(opts)
+	if err != nil {
+		return err
 	}
+	defer p.g.Stop()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	health, err := listenHealthSocket(opts.healthSocket, healthHandler("worker", func() bool { return runCtx.Err() == nil }))

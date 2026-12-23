@@ -96,12 +96,14 @@
   es.onerror = () => { if (es.readyState === EventSource.CLOSED) es.close(); };
  }
  // 2) The loading flight: a separate phrase travels from the footer to the
- // centre of the screen, growing three-fold. The footer credit stays intact;
+ // centre of the screen, growing two-fold. That final size is one-third
+ // smaller than the former three-fold flight. The footer credit stays intact;
  // a hidden source supplies text metrics for the loading phrase. Every clone
  // keeps the whole phrase as ONE text node — Persian stays joined — and is
  // clipped to a single letter, so the letters arrive one by one while the
  // words never break apart.
  const loadingText = 'در حال بارگذاری کلاس...';
+ const loadingScale = 2;
  const creditFlight = () => {
   const line = document.querySelector('.site-credit .credit-line');
   if (!line) return null;

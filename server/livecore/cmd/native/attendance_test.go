@@ -2,12 +2,16 @@ package main
 
 import (
 	"baci/livecore"
+	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -191,5 +195,91 @@ func TestNativeAdaptiveOptionsRoundTrip(t *testing.T) {
 	}
 	if c := p.adaptiveConfig(); c == nil || c.YellowVoiceMs != 180 {
 		t.Fatalf("stored config changed on rejection: %+v", c)
+	}
+}
+
+// The worker has no Pion listener, but it must still read the core's durable
+// report and send a real attendance acknowledgement through the school bridge.
+func TestWorkerAttendanceUsesDurableJournal(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fixture := newJobFixture(t)
+	const key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	reportID := strings.Repeat("a", 32)
+	type bridgeRequest struct {
+		Action string         `json:"action"`
+		Nonce  string         `json:"nonce"`
+		Data   map[string]any `json:"data"`
+	}
+	requests := make(chan bridgeRequest, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req bridgeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		requests <- req
+		body, _ := json.Marshal(map[string]string{"accepted": reportID})
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"Body": string(body),
+			"Mac":  sign(key, req.Nonce+string(body)),
+		})
+	}))
+	defer server.Close()
+	oldTransport := http.DefaultTransport
+	http.DefaultTransport = server.Client().Transport
+	defer func() { http.DefaultTransport = oldTransport }()
+
+	p, err := newWorkerPortal(workerOptions{
+		db:     fixture.db,
+		origin: "https://worker.invalid",
+		bridge: bridge{URL: server.URL, Key: key},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.g.Stop()
+
+	// A published report is the same durable artifact produced by the core.
+	// Its path is derived from the room key exactly as livecore does.
+	room := livecore.Key{Lesson: "pion:bell-1-" + jobEpoch, Epoch: jobEpoch}
+	rawRoom, _ := json.Marshal(room)
+	digest := sha256.Sum256(rawRoom)
+	report := map[string]any{
+		"Room": room, "Started": 100, "Ended": 160, "Active": 60,
+		"Seconds": map[string]int64{"student-1": 60},
+		"First":   map[string]int64{"student-1": 100},
+	}
+	rawReport, _ := json.Marshal(report)
+	reportPath := filepath.Join("journal", fmt.Sprintf("%x.jsonl.report", digest))
+	if err := os.WriteFile(reportPath, rawReport, 0600); err != nil {
+		t.Fatal(err)
+	}
+	meta := rollCall{
+		ID: reportID, Class: "7/1", Year: "1405", Subject: "ریاضی",
+		Date: "2026/12/19", Period: "1", ClassID: 3, Minimum: 0,
+		Roster: map[string]string{"student-1": "دانش‌آموز"},
+	}
+	rawMeta, _ := json.Marshal(meta)
+	now := time.Now().Unix()
+	if _, err := p.db.Exec(`INSERT INTO lessons(epoch,title,started,deadline,closed) VALUES(?,?,?,?,1)`, jobEpoch, "ریاضی", now-120, now-1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.db.Exec(`INSERT INTO roll(epoch,meta,sent) VALUES(?,?,0)`, jobEpoch, string(rawMeta)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.sendAttendance(context.Background(), jobEpoch, false); err != nil {
+		t.Fatalf("worker attendance was not sent: %v", err)
+	}
+	var sent int64
+	if err := p.db.QueryRow(`SELECT sent FROM roll WHERE epoch=?`, jobEpoch).Scan(&sent); err != nil || sent == 0 {
+		t.Fatalf("attendance receipt was not recorded: sent=%d err=%v", sent, err)
+	}
+	select {
+	case req := <-requests:
+		if req.Action != "attendance" || req.Data["id"] != reportID {
+			t.Fatalf("unexpected bridge request: %+v", req)
+		}
+	default:
+		t.Fatal("school bridge received no attendance request")
 	}
 }

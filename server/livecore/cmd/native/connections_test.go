@@ -142,23 +142,67 @@ func TestWorkerLoopPanicIsFailure(t *testing.T) {
 	}
 }
 
-func TestWorkerLoopDrainTimeout(t *testing.T) {
+func TestWorkerLoopDrainTimeoutStartsAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	finished := make(chan struct{})
-	err := superviseWorkerLoopsWithTimeout(ctx, []workerLoop{{"stuck", func(context.Context) {
-		close(started)
-		<-release
-		close(finished)
-	}}}, nil, 20*time.Millisecond)
+	done := make(chan error, 1)
+	go func() {
+		done <- superviseWorkerLoopsWithTimeout(ctx, []workerLoop{{"stuck", func(context.Context) {
+			close(started)
+			<-release
+			close(finished)
+		}}}, nil, 20*time.Millisecond)
+	}()
 	<-started
-	if err == nil {
-		t.Fatal("ignored cancellation did not produce a drain timeout")
+	// A healthy worker must remain alive beyond the drain deadline. The old
+	// implementation cancelled it here and made systemd restart every 30 s.
+	select {
+	case err := <-done:
+		t.Fatalf("worker was cancelled while still healthy: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("ignored cancellation did not produce a drain timeout")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("drain deadline did not fire after cancellation")
 	}
 	close(release)
 	<-finished
+}
+
+func TestWorkerLoopDrainTimeoutAllowsCleanShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- superviseWorkerLoopsWithTimeout(ctx, []workerLoop{{"healthy", func(ctx context.Context) {
+			close(started)
+			<-ctx.Done()
+		}}}, nil, 20*time.Millisecond)
+	}()
+	<-started
+	time.Sleep(60 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("healthy loop stopped before cancellation: %v", err)
+	default:
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("clean shutdown failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("healthy loop did not drain")
+	}
 }
 
 func TestRunWithProgressHeartbeatsDuringBoundedWork(t *testing.T) {
