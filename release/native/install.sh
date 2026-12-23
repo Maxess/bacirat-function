@@ -710,9 +710,10 @@ UNIT
 }
 
 # Phase-2 worker unit: the same binary's deferred-job mode. It shares the
-# state directory (one SQLite) but gets scheduling and resource limits that
-# keep rendering, delivery and reporting from competing with live classes —
-# core always wins (CPUWeight 100 default vs 30, uncapped vs CPUQuota 200%).
+# state directory (one SQLite) and remains separate from live classes. It does
+# not impose the Phase-2 CPU, memory or I/O throttles, restoring the renderer's
+# earlier available-core conditions. Process sandboxing, watchdog and task/file
+# limits remain in place; production timing needs a separate benchmark.
 write_worker_unit() {
   cat >"$worker_unit_path" <<UNIT
 [Unit]
@@ -747,10 +748,6 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 ReadWritePaths=$state
 UMask=0077
-CPUWeight=30
-CPUQuota=200%
-MemoryMax=1024M
-IOWeight=10
 TasksMax=256
 LimitNOFILE=4096
 

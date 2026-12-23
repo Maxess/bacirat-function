@@ -85,6 +85,8 @@ state_changed=0
 committed=0
 worker_was_active=0
 worker_created=0
+worker_unit_changed=0
+worker_unit_backed_up=0
 host=
 port=
 connect=
@@ -487,13 +489,43 @@ verify_preserved() {
   fi
 }
 
+# Save a pre-existing worker unit before the narrow render-resource repair.
+# The core unit remains byte-preserved; the worker backup is used only if the
+# update rolls back after changing those four directives.
+snapshot_worker_unit() {
+  [[ -e $worker_unit_path ]] || return 0
+  snapshot_tree "$worker_unit_path" "$backup_dir/etc/systemd/system/baci-worker.service" || fail 'could not back up worker unit'
+  worker_unit_backed_up=1
+}
+
+# Phase 2 added CPU, memory and I/O throttles to the worker after the renderer
+# had been changed to use available cores without nice or pinned threads.
+# Remove only the exact generated values to restore those conditions; custom
+# units and every other directive are left untouched. Production timing still
+# needs a separate benchmark.
+reconcile_worker_render_limits() {
+  grep -q '^Description=Baci worker (film rendering, delivery, deferred jobs)$' "$worker_unit_path" || return 0
+  grep -q ' worker ' "$worker_unit_path" || return 0
+  local temporary
+  temporary=$(mktemp)
+  sed -E '/^(CPUWeight=30|CPUQuota=200%|MemoryMax=1024M|IOWeight=10)[[:space:]]*$/d' \
+    "$worker_unit_path" >"$temporary"
+  if ! cmp -s -- "$temporary" "$worker_unit_path"; then
+    worker_unit_changed=1
+    cat "$temporary" >"$worker_unit_path" || {
+      rm -f -- "$temporary"
+      fail 'could not restore worker render resources'
+    }
+  fi
+  rm -f -- "$temporary"
+}
+
 # Phase-2 worker unit: created beside an existing baci.service and derived
-# from it (account, group, state, binary path), so an upgraded installation
-# gains rendering/delivery/reporting without touching the preserved core
-# unit. An existing worker unit is never rewritten — same contract as
-# baci.service itself.
+# from it (account, group, state, binary path). Existing generated workers
+# receive only the render-resource repair above; the core unit is preserved.
 ensure_worker_unit() {
   if [[ -e $worker_unit_path ]]; then
+    reconcile_worker_render_limits
     return 0
   fi
   if [[ ! -f $unit_path ]]; then
@@ -540,10 +572,6 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 ReadWritePaths=$state_dir
 UMask=0077
-CPUWeight=30
-CPUQuota=200%
-MemoryMax=1024M
-IOWeight=10
 TasksMax=256
 LimitNOFILE=4096
 
@@ -611,10 +639,19 @@ rollback() {
   fi
   # A worker unit created by this update must not survive the rollback:
   # the previous binary has no `worker` subcommand and would run a second
-  # full service from this unit. Pre-existing worker units are untouched.
+  # full service from this unit. Restore a pre-existing unit if its narrow
+  # render-resource repair was applied before the failure.
   if ((worker_created)); then
     systemctl disable baci-worker.service >/dev/null 2>&1 || true
     rm -f -- "$worker_unit_path" || failed=1
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  elif ((worker_unit_changed && worker_unit_backed_up)); then
+    if [[ -f $backup_dir/etc/systemd/system/baci-worker.service ]]; then
+      cat "$backup_dir/etc/systemd/system/baci-worker.service" >"$worker_unit_path" || failed=1
+    else
+      printf 'Native update: worker-unit backup is missing; recover it from %s\n' "$backup_dir" >&2
+      failed=1
+    fi
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
   # Never start a mixture of an unrestored executable and restored state.
@@ -640,7 +677,7 @@ on_exit() {
   exit "$rc"
 }
 
-for cmd in gzip sha256sum ss stat systemctl curl findmnt tar du df python3 readlink find diff cp cmp mktemp flock openssl; do
+for cmd in gzip sha256sum ss stat systemctl curl findmnt tar du df python3 readlink find diff cp cmp mktemp flock openssl sed; do
   command -v "$cmd" >/dev/null || fail "missing $cmd"
 done
 trap on_exit EXIT
@@ -679,7 +716,11 @@ if systemctl is-active --quiet baci-worker.service; then worker_was_active=1; fi
 if ((service_was_active || worker_was_active)); then
   systemctl stop baci-worker.service >/dev/null 2>&1 || true
 fi
+snapshot_worker_unit
 ensure_worker_unit
+if ((worker_created || worker_unit_changed)); then
+  systemctl daemon-reload || fail 'could not reload the worker unit after the render-resource repair'
+fi
 if ((service_was_active)); then
   systemctl stop baci.service || fail 'could not stop baci.service'
 fi

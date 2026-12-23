@@ -1,9 +1,9 @@
 // Pupil panel: the live «ورود به کلاس» button, the transition into the
 // class, and the portal footer credit. One server-sent stream replaces
 // page refreshes — the class itself pushes the button alive — and the
-// tap morphs the button into the platform mark, lifts the credit from
-// the footer up to the centre (connected Persian, letters rising one by
-// one), blooms a cheap transform-only veil, and crosses over only once
+// tap morphs the button into the platform mark, lifts the class-loading
+// phrase from the footer up to the centre (connected Persian, letters rising
+// one by one), blooms a cheap transform-only veil, and crosses over only once
 // the classroom has had time to load behind it.
 (() => {
  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -95,44 +95,63 @@
   // session) leaves the last known state alone.
   es.onerror = () => { if (es.readyState === EventSource.CLOSED) es.close(); };
  }
- // 2) The credit flight: the connected footer line travels from its
- // place up to the centre of the screen, growing three-fold. Every
- // clone keeps the whole string as ONE text node — Persian stays
- // joined — and is clipped to a single letter, so the letters arrive
- // one by one while the word never breaks apart.
+ // 2) The loading flight: a separate phrase travels from the footer to the
+ // centre of the screen, growing three-fold. The footer credit stays intact;
+ // a hidden source supplies text metrics for the loading phrase. Every clone
+ // keeps the whole phrase as ONE text node — Persian stays joined — and is
+ // clipped to a single letter, so the letters arrive one by one while the
+ // words never break apart.
+ const loadingText = 'در حال بارگذاری کلاس...';
  const creditFlight = () => {
   const line = document.querySelector('.site-credit .credit-line');
-  if (!line || !line.firstChild || !line.textContent.trim()) return null;
-  const text = line.textContent;
-  const r0 = line.getBoundingClientRect();
-  if (!r0.width || !r0.height) return null;
-  const tn = line.firstChild;
-  const range = document.createRange();
-  const tx = innerWidth / 2 - r0.left - 1.5 * r0.width;
-  const ty = innerHeight / 2 - r0.top - 1.5 * r0.height;
+  if (!line) return null;
+  const footerRect = line.getBoundingClientRect();
+  if (!footerRect.width || !footerRect.height) return null;
+  const source = line.cloneNode(false);
+  source.className = 'credit-line join-loading-source';
+  source.textContent = loadingText;
+  source.setAttribute('aria-hidden', 'true');
+  source.style.position = 'fixed';
+  source.style.left = '0px';
+  source.style.top = '0px';
+  source.style.visibility = 'hidden';
+  source.style.pointerEvents = 'none';
+  line.parentElement.append(source);
   let n = 0;
-  for (let i = 0; i < text.length; i++) {
-   if (text[i] === ' ') continue;
-   range.setStart(tn, i);
-   range.setEnd(tn, i + 1);
-   const lr = range.getBoundingClientRect();
-   if (!lr.width && !lr.height) continue;
-   const clone = line.cloneNode(true);
-   clone.className = 'credit-line fly-letter';
-   clone.style.left = r0.left + 'px';
-   clone.style.top = r0.top + 'px';
-   clone.style.clipPath = 'inset(' + (lr.top - r0.top) + 'px ' + (r0.right - lr.right) + 'px ' + (r0.bottom - lr.bottom) + 'px ' + (lr.left - r0.left) + 'px)';
-   clone.style.setProperty('--tx', tx + 'px');
-   clone.style.setProperty('--ty', ty + 'px');
-   clone.style.animationDelay = (i * 0.06).toFixed(2) + 's';
-   document.body.append(clone);
-   n++;
+  const clones = [];
+  try {
+   const sourceRect = source.getBoundingClientRect();
+   if (!sourceRect.width || !sourceRect.height) return null;
+   const tn = source.firstChild;
+   const range = document.createRange();
+   const tx = innerWidth / 2 - footerRect.left - 1.5 * sourceRect.width;
+   const ty = innerHeight / 2 - footerRect.top - 1.5 * sourceRect.height;
+   for (let i = 0; i < loadingText.length; i++) {
+    if (loadingText[i] === ' ') continue;
+    range.setStart(tn, i);
+    range.setEnd(tn, i + 1);
+    const lr = range.getBoundingClientRect();
+    if (!lr.width && !lr.height) continue;
+    const clone = source.cloneNode(true);
+    clone.className = 'credit-line fly-letter';
+    clone.style.visibility = 'visible';
+    clone.style.left = footerRect.left + 'px';
+    clone.style.top = footerRect.top + 'px';
+    clone.style.clipPath = 'inset(' + (lr.top - sourceRect.top) + 'px ' + (sourceRect.right - lr.right) + 'px ' + (sourceRect.bottom - lr.bottom) + 'px ' + (lr.left - sourceRect.left) + 'px)';
+    clone.style.setProperty('--tx', tx + 'px');
+    clone.style.setProperty('--ty', ty + 'px');
+    clone.style.animationDelay = (i * 0.06).toFixed(2) + 's';
+    clones.push(clone);
+    document.body.append(clone);
+    n++;
+   }
+   return n ? 1750 : null;
+  } catch (error) {
+   clones.forEach(el => el.remove());
+   throw error;
+  } finally {
+   source.remove();
   }
-  if (n) {
-   line.style.visibility = 'hidden';
-   return 1750;
-  }
-  return null;
  };
  // 3) The transition: morph, credit flight, veil bloom, crossing.
  document.addEventListener('click', ev => {
@@ -165,7 +184,7 @@
  // 4) Returning via back/forward must not leave the veil or the flight
  // of letters over the page.
  addEventListener('pageshow', () => {
-  document.querySelectorAll('.join-veil,.fly-letter').forEach(el => el.remove());
+  document.querySelectorAll('.join-veil,.fly-letter,.join-loading-source').forEach(el => el.remove());
   const line = document.querySelector('.site-credit .credit-line');
   if (line) line.style.visibility = '';
  });

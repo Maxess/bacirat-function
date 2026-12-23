@@ -471,10 +471,6 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 ReadWritePaths=$state
 UMask=0077
-CPUWeight=30
-CPUQuota=200%
-MemoryMax=1024M
-IOWeight=10
 TasksMax=256
 LimitNOFILE=4096
 

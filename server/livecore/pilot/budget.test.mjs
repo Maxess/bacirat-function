@@ -66,17 +66,17 @@ test('capacity waits for samples, applies 20% reserve, ignores seats, network, U
  })})});
  await new Promise(setImmediate);await poll();await poll();
  const result=()=>ids.extra.textContent.trim();assert.equal(result(),'—');
- await poll();assert.equal(result(),'۸۰');assert.match(ids['estimate-note'].textContent,/محاسبه نشده/);
- for(let n=0;n<24;n++){await poll();assert.equal(result(),"۸۰","transport churn must not reset capacity");}
- const speed=ids['port-speed'];speed.value='15';speed.oninput();assert.equal(result(),'۴');
- speed.value='100';memFree=10*2**20;await poll();assert.equal(result(),'۲');
- idleStep=50;await poll();assert.equal(result(),'۰');
+ await poll();assert.equal(result(),'۴۰');assert.match(ids['estimate-note'].textContent,/محاسبه نشده/);
+ for(let n=0;n<24;n++){await poll();assert.equal(result(),"۴۰","transport churn must not reset capacity");}
+ const speed=ids['port-speed'];speed.value='15';speed.oninput();assert.equal(result(),'۲۴');
+ speed.value='100';memFree=10*2**20;await poll();assert.equal(result(),'۲۲');
+ idleStep=50;await poll();assert.equal(result(),'۲۰');
  udp++;await poll();assert.match(ids['estimate-note'].textContent,/UDP/);
  recording=true;await poll();assert.equal(result(),'—');
  connected=false;await poll();assert.equal(result(),'—');
 });
 
-test('server window: matched marginal costs, idle baseline, stale rejection and CPU quota',()=>{
+test('server window: matched marginal costs, idle baseline, stale rejection and whole-VPS CPU',()=>{
  const php=readFileSync(new URL('monitor.php',import.meta.url),'utf8');
  const profile=vm.runInNewContext('('+php.slice(php.indexOf('function profile(d)'),php.indexOf('function scenarios('))+')');
  const series=[];let at=0,cpu=0;
@@ -84,7 +84,7 @@ test('server window: matched marginal costs, idle baseline, stale rejection and 
  period([0,0,0,0,0,0],1);period([1,2,0,0,0,0],4);period([1,2,1,0,0,0],6);period([1,2,1,1,0,0],9);
  const d={at,series,cores:4,cpuLimit:1,rooms:[{Online:2,Mics:1,Cameras:1}]};
  const p=profile(d);assert.equal(p.base[1],1);assert.equal(p.costs[2][1],2);assert.equal(p.costs[3][1],3);assert.equal(p.costs[1],null);
- assert.equal(p.recent.length,7);assert.ok(Math.abs(p.recent[0].cpuFree-.71)<1e-6);
+ assert.equal(p.recent.length,7);assert.ok(Math.abs(p.recent[0].cpuFree-2.7)<1e-6);
  assert.equal(profile({...d,at:at+20}).recent.length,0);
 });
 
@@ -99,13 +99,13 @@ test('weak transport cannot raise planned capacity; history restores first poll 
  let poll;const d={at:40,total:4000,idle:3200,cpu:2000000,tx:400000,rx:400000,udp:0,steal:0,cpuLimit:1,cores:1,memory:12*2**20,memFree:2**30,connected:true,rooms:[{Online:4,Mics:4,Cameras:4,Poor:2}],series,models:[{At:5,N:10,X,Mean:[.1,12,.3]}]};
  vm.runInNewContext(script,{document,setTimeout:f=>poll=f,AbortSignal,fetch:async()=>({ok:true,json:async()=>d})});
  await new Promise(setImmediate);
- assert.match(ids.pulse.textContent,/تاریخچه/);assert.equal(ids.extra.textContent.trim(),'۲۲');
+ assert.match(ids.pulse.textContent,/تاریخچه/);assert.equal(ids.extra.textContent.trim(),'۱۲');
  assert.match(ids['estimate-note'].textContent,/مرجع سالم/);
  d.models=[];await poll();assert.match(ids['estimate-note'].textContent,/برای پذیرش معتبر نیست/);
  assert.equal(ids.forecast.children.length,1);assert.equal(ids.extra.textContent,'نامعتبر');
  Object.assign(d.rooms[0],{Poor:0,Warning:1,Samples:4,LossSamples:4,MediaReports:4,Audio:200,Video:100,Frames:60,Subscriptions:8});await poll();
  assert.match(ids['estimate-note'].textContent,/هشدار منفرد/);assert.notEqual(ids.extra.textContent,'نامعتبر');
- assert.ok(ids.forecast.children.some(c=>/با ضبط: نامعلوم/.test(c.textContent)));
+ assert.ok(ids.forecast.children.some(c=>/سقف هر کلاس/.test(c.textContent)));
  d.models=[{At:5,N:10,X,Mean:[.1,12,.3],TrafficN:10,Traffic:[150,30,4]}];await poll();
  assert.match(ids['estimate-note'].textContent,/ذخیرهٔ اضافه/);
 });

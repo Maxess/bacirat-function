@@ -286,6 +286,7 @@ grep -q 'Fresh native installation complete' "$work/success.log"
 [[ -f $root/active/baci.service && -f $root/active/baci-worker.service ]]
 grep -q -- '-origin https://school.example.org -listen :443 -udp 18969' "$root/etc/systemd/system/baci.service"
 grep -q 'baci worker ' "$root/etc/systemd/system/baci-worker.service"
+! grep -Eq '^(CPUWeight=30|CPUQuota=200%|MemoryMax=1024M|IOWeight=10)$' "$root/etc/systemd/system/baci-worker.service"
 grep -Eq '^password=[0-9a-f]{32}$' "$work/success/backup/initial-admin.txt"
 python3 "$repo/release/native/sqlite_state.py" check "$root/var/lib/baci/baci.db" >/dev/null
 if [[ -n ${BACI_NATIVE_TEST_ARCHIVE:-} ]]; then

@@ -55,6 +55,13 @@ cat >"$fakebin/findmnt" <<'EOF'
 #!/usr/bin/env bash
 exit 1
 EOF
+cat >"$fakebin/diff" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n ${FAKE_SNAPSHOT_FAIL:-} && " $* " == *" $FAKE_ROOT/etc/systemd/system/baci.service "* ]]; then
+  exit 1
+fi
+exec /usr/bin/diff "$@"
+EOF
 chmod +x "$fakebin"/*
 
 root=
@@ -101,6 +108,27 @@ EOF
   cp -a "$root/opt/baci/baci" "$work/$name/expected-binary"
 }
 
+make_worker_fixture() {
+  local name=$1
+  make_fixture "$name"
+  cat >"$root/etc/systemd/system/baci-worker.service" <<'EOF'
+[Unit]
+Description=Baci worker (film rendering, delivery, deferred jobs)
+[Service]
+Type=notify
+User=baci
+Group=baci
+WorkingDirectory=/var/lib/baci
+ExecStart=/opt/baci/baci worker -health-socket /run/baci-worker/worker-health.sock
+CPUWeight=30
+CPUQuota=200%
+MemoryMax=1024M
+IOWeight=10
+Environment=BACI_CUSTOM_RENDER_SENTINEL=keep
+EOF
+  cp -a "$root/etc/systemd/system/baci-worker.service" "$work/$name/original-worker-unit"
+}
+
 run_update() {
   local -a package_environment
   if [[ -n ${BACI_NATIVE_TEST_ARCHIVE:-} ]]; then
@@ -112,7 +140,7 @@ run_update() {
   fi
   env FAKE_ROOT="$root" FAKE_LOG="$log" \
     FAKE_CURL_FAIL="${FAKE_CURL_FAIL:-}" FAKE_START_FAIL="${FAKE_START_FAIL:-}" \
-    FAKE_SS_BUSY="${FAKE_SS_BUSY:-}" \
+    FAKE_SS_BUSY="${FAKE_SS_BUSY:-}" FAKE_SNAPSHOT_FAIL="${FAKE_SNAPSHOT_FAIL:-}" \
     BACI_NATIVE_ROOT="$root" BACI_NATIVE_PATH="$fakebin:/usr/bin:/bin" \
     "${package_environment[@]}" \
     bash "$installer" --update "$@"
@@ -158,6 +186,17 @@ sha256sum "$root/opt/baci/baci" | awk '{print $1"  baci-linux-amd64"}' >"$work/i
 ! grep -Eq '^(disable|enable)( |$)' "$log"
 ! find "$root/opt/baci" -maxdepth 1 -name '.baci-update.*' | grep -q .
 
+# A generated Phase-2 worker is reconciled narrowly, and systemd is reloaded
+# so the removed resource limits actually take effect. Custom settings survive.
+make_worker_fixture worker-success
+expect_success_state worker-success
+run_update --apply --confirm UPDATE_NATIVE --backup-dir "$work/worker-success/backup" >"$work/worker-success.log"
+! grep -Eq '^(CPUWeight=30|CPUQuota=200%|MemoryMax=1024M|IOWeight=10)$' "$root/etc/systemd/system/baci-worker.service"
+grep -q '^Environment=BACI_CUSTOM_RENDER_SENTINEL=keep$' "$root/etc/systemd/system/baci-worker.service"
+grep -q '^daemon-reload$' "$log"
+cmp "$work/worker-success/expected-unit" "$root/etc/systemd/system/baci.service"
+diff -r "$work/worker-success/expected-state" "$root/var/lib/baci" >/dev/null
+
 # A failed health check restores the old executable, state and active state.
 make_fixture rollback
 if FAKE_CURL_FAIL=1 run_update --apply --confirm UPDATE_NATIVE --backup-dir "$work/rollback/backup" >"$work/rollback.log" 2>&1; then
@@ -168,6 +207,18 @@ grep -q 'rolling back' "$work/rollback.log"
 assert_unchanged rollback
 [[ -f $root/active ]]
 [[ -f $work/rollback/backup/var/lib/baci/baci.db ]]
+
+# The worker repair is backed up before the installation snapshot. If that
+# snapshot fails, the original worker unit is restored even though the general
+# installation backup is not ready yet.
+make_worker_fixture worker-rollback
+if FAKE_SNAPSHOT_FAIL=1 run_update --apply --confirm UPDATE_NATIVE --backup-dir "$work/worker-rollback/backup" >"$work/worker-rollback.log" 2>&1; then
+  echo 'expected worker-repair snapshot failure' >&2
+  exit 1
+fi
+cmp "$work/worker-rollback/original-worker-unit" "$root/etc/systemd/system/baci-worker.service"
+assert_unchanged worker-rollback
+[[ -f $root/active ]]
 
 # An originally inactive service is started only for the check and stopped again.
 make_fixture inactive
