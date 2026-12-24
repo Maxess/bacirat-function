@@ -36,15 +36,19 @@ sudo env BACI_NATIVE_REF="$REF" BACI_NATIVE_UNSIGNED=1 \
 
 ### آرشیو unsigned برای نصب offline
 
-آرشیو و checksum را از release `class45-parity.27` بگیرید:
+آرشیو و checksum را از همان ref در repository بگیرید (بدون نیاز به asset release):
 
 ```bash
+REF=class45-parity.27
+BASE='https://api.github.com/repos/Maxess/bacirat-function/contents'
 cd /tmp
-curl -fL \
-  https://github.com/Maxess/bacirat-function/releases/download/class45-parity.27/baci-native-replacement-0.2.31-unsigned.tar.gz \
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' \
+  --get --data-urlencode "ref=$REF" \
+  "$BASE/artifacts/baci-native-replacement-0.2.31-unsigned.tar.gz" \
   -o baci-native-replacement-0.2.31-unsigned.tar.gz
-curl -fL \
-  https://github.com/Maxess/bacirat-function/releases/download/class45-parity.27/baci-native-replacement-0.2.31-unsigned.tar.gz.sha256 \
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' \
+  --get --data-urlencode "ref=$REF" \
+  "$BASE/artifacts/baci-native-replacement-0.2.31-unsigned.tar.gz.sha256" \
   -o baci-native-replacement-0.2.31-unsigned.tar.gz.sha256
 sha256sum -c baci-native-replacement-0.2.31-unsigned.tar.gz.sha256
 mkdir -p /tmp/baci-native-0.2.31
