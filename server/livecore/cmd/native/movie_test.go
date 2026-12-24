@@ -383,8 +383,10 @@ func TestRenderUsesAutomaticFFmpegParallelism(t *testing.T) {
 	}
 	bin := t.TempDir()
 	argsPath := filepath.Join(t.TempDir(), "ffmpeg-args")
+	callsPath := filepath.Join(t.TempDir(), "ffmpeg-calls")
 	niceMarker := filepath.Join(t.TempDir(), "nice-called")
 	script := `#!/bin/sh
+printf 'called\n' >> "$FFMPEG_CALLS"
 printf '%s\n' "$@" > "$FFMPEG_ARGS"
 for last do :; done
 printf 'fake mp4' > "$last"
@@ -398,6 +400,7 @@ printf 'fake mp4' > "$last"
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FFMPEG_ARGS", argsPath)
+	t.Setenv("FFMPEG_CALLS", callsPath)
 	t.Setenv("NICE_MARKER", niceMarker)
 	if err := render(context.Background(), dir, "school", "subject"); err != nil {
 		t.Fatal(err)
@@ -421,11 +424,202 @@ printf 'fake mp4' > "$last"
 	if value("-preset") != "superfast" {
 		t.Fatalf("fast pre-split encoder preset changed: %v", args)
 	}
+	calls, err := os.ReadFile(callsPath)
+	if err != nil || strings.Count(string(calls), "called\n") != 1 {
+		t.Fatalf("healthy FFmpeg calls = %q, err=%v; want exactly one", calls, err)
+	}
 	if _, err := os.Stat(niceMarker); !os.IsNotExist(err) {
 		t.Fatal("render invoked nice")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "film.mp4")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRenderRetriesResourceFailureWithBoundedThreads(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UnixMilli()
+	name := fmt.Sprintf("track-%013d-%013d-4-62111111.ivf", now+5000, now)
+	if err := writeMinimalIVF(filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	argsDir := t.TempDir()
+	countPath := filepath.Join(t.TempDir(), "count")
+	script := `#!/bin/sh
+count=0
+if [ -f "$FFMPEG_COUNT" ]; then
+  count=$(cat "$FFMPEG_COUNT")
+fi
+count=$((count + 1))
+printf '%s\n' "$count" > "$FFMPEG_COUNT"
+printf '%s\n' "$@" > "$FFMPEG_ARGS_DIR/args-$count"
+for last do :; done
+if [ "$count" -eq 1 ]; then
+  printf 'partial' > "$last"
+  printf '%s\n' \
+    '[auto_scale_25 @ 0x1] Failed to configure output pad on auto_scale_25' \
+    '[fc#0 @ 0x1] Error reinitializing filters!' \
+    'Failed to inject frame into filter network: Resource temporarily unavailable' \
+    'Assertion 0 failed at src/fftools/ffmpeg_filter.c:2472' >&2
+  exit 1
+fi
+if [ -e "$last" ]; then
+  printf 'partial output was not removed\n' >&2
+  exit 90
+fi
+printf 'fake mp4' > "$last"
+`
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FFMPEG_COUNT", countPath)
+	t.Setenv("FFMPEG_ARGS_DIR", argsDir)
+	if err := render(context.Background(), dir, "school", "subject"); err != nil {
+		t.Fatal(err)
+	}
+	count, err := os.ReadFile(countPath)
+	if err != nil || strings.TrimSpace(string(count)) != "2" {
+		t.Fatalf("FFmpeg invocations = %q, err=%v; want 2", count, err)
+	}
+	value := func(args []string, flag string) string {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == flag {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	for i, want := range []string{"0", "1"} {
+		raw, err := os.ReadFile(filepath.Join(argsDir, fmt.Sprintf("args-%d", i+1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if got := value(args, "-filter_complex_threads"); got != want {
+			t.Fatalf("attempt %d filter threads = %q, want %q", i+1, got, want)
+		}
+		if got := value(args, "-threads"); got != want {
+			t.Fatalf("attempt %d encoder threads = %q, want %q", i+1, got, want)
+		}
+	}
+	film, err := os.ReadFile(filepath.Join(dir, "film.mp4"))
+	if err != nil || string(film) != "fake mp4" {
+		t.Fatalf("fallback film = %q, err=%v", film, err)
+	}
+}
+
+func TestRunRenderDoesNotRetryUnrelatedFFmpegError(t *testing.T) {
+	bin := t.TempDir()
+	countPath := filepath.Join(t.TempDir(), "count")
+	script := `#!/bin/sh
+printf 'called\n' >> "$FFMPEG_COUNT"
+printf 'invalid input\n' >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FFMPEG_COUNT", countPath)
+	tmp := filepath.Join(t.TempDir(), "film.mp4")
+	err := runRender(context.Background(), []string{"-filter_complex_threads", "0", "-threads", "0", tmp}, tmp)
+	if err == nil {
+		t.Fatal("unrelated FFmpeg error unexpectedly succeeded")
+	}
+	raw, readErr := os.ReadFile(countPath)
+	if readErr != nil || strings.Count(string(raw), "called\n") != 1 {
+		t.Fatalf("FFmpeg was retried for an unrelated error: %q, err=%v", raw, readErr)
+	}
+}
+
+func TestRunRenderRetriesResourceFailureOnlyOnce(t *testing.T) {
+	bin := t.TempDir()
+	countPath := filepath.Join(t.TempDir(), "count")
+	script := `#!/bin/sh
+printf 'called\n' >> "$FFMPEG_COUNT"
+for last do :; done
+printf 'partial' > "$last"
+printf '%s\n' \
+  '[auto_scale_25 @ 0x1] Failed to configure output pad on auto_scale_25' \
+  '[fc#0 @ 0x1] Error reinitializing filters!' \
+  'Failed to inject frame into filter network: Resource temporarily unavailable' >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FFMPEG_COUNT", countPath)
+	tmp := filepath.Join(t.TempDir(), "film.mp4")
+	err := runRender(context.Background(), []string{"-filter_complex_threads", "0", "-threads", "0", tmp}, tmp)
+	if err == nil {
+		t.Fatal("persistent resource error unexpectedly succeeded")
+	}
+	raw, readErr := os.ReadFile(countPath)
+	if readErr != nil || strings.Count(string(raw), "called\n") != 2 {
+		t.Fatalf("FFmpeg calls = %q, err=%v; want exactly two", raw, readErr)
+	}
+}
+
+func TestRunRenderCancellationDoesNotRetry(t *testing.T) {
+	bin := t.TempDir()
+	countPath := filepath.Join(t.TempDir(), "count")
+	script := `#!/bin/sh
+printf 'called\n' >> "$FFMPEG_COUNT"
+exec sleep 60
+`
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FFMPEG_COUNT", countPath)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tmp := filepath.Join(t.TempDir(), "film.mp4")
+	done := make(chan error, 1)
+	go func() {
+		done <- runRender(ctx, []string{tmp}, tmp)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(countPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("FFmpeg did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled render returned success")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("render ignored context cancellation")
+	}
+	raw, err := os.ReadFile(countPath)
+	if err != nil || strings.Count(string(raw), "called\n") != 1 {
+		t.Fatalf("cancelled render made %q; want one FFmpeg call", raw)
+	}
+}
+
+func TestFFmpegResourceFailureSignature(t *testing.T) {
+	observed := "[auto_scale_25] Failed to configure output pad\n" +
+		"Failed to inject frame into filter network: Resource temporarily unavailable"
+	if !isFFmpegResourceFailure(observed) {
+		t.Fatal("observed auto_scale resource failure was not recognized")
+	}
+	for _, stderr := range []string{
+		"Failed to inject frame into filter network: Resource temporarily unavailable",
+		"[auto_scale_25] Failed to configure output pad: Invalid argument",
+	} {
+		if isFFmpegResourceFailure(stderr) {
+			t.Fatalf("unrelated error matched retry signature: %q", stderr)
+		}
 	}
 }
 

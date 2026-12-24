@@ -2,10 +2,13 @@ package main
 
 import (
 	"baci/livecore"
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -547,7 +550,63 @@ func filmFonts(scratch string) (string, string) {
 	return out[0], out[1]
 }
 
-// Use one low-priority encoder. No client-supplied paths or filter expressions.
+// runFFmpeg keeps FFmpeg's diagnostics visible while retaining them for the
+// resource-retry decision below.
+func runFFmpeg(ctx context.Context, args []string) (string, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
+	err := cmd.Run()
+	return stderr.String(), err
+}
+
+// isFFmpegResourceFailure recognizes the filtergraph setup failure seen on
+// resource-constrained VPS units. Other FFmpeg errors must not trigger a
+// second encode: corrupt media and invalid arguments need different handling.
+func isFFmpegResourceFailure(stderr string) bool {
+	if !strings.Contains(stderr, "Resource temporarily unavailable") ||
+		!strings.Contains(stderr, "auto_scale") {
+		return false
+	}
+	return strings.Contains(stderr, "Failed to configure output pad") ||
+		strings.Contains(stderr, "Error reinitializing filters!") ||
+		strings.Contains(stderr, "Failed to inject frame into filter network")
+}
+
+// boundedFFmpegArgs preserves the command shape while making the fallback
+// safe for a small systemd task/pids limit. The normal path keeps automatic
+// parallelism; only this explicit fallback selects one thread.
+func boundedFFmpegArgs(args []string) []string {
+	out := append([]string(nil), args...)
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] == "-filter_complex_threads" || out[i] == "-threads" {
+			out[i+1] = "1"
+		}
+	}
+	return out
+}
+
+// runRender retries only the specific auto_scale/EAGAIN failure. A failed
+// attempt can leave a partial output, so remove it before the single bounded
+// retry. Cancellation always wins over a retry.
+func runRender(ctx context.Context, args []string, tmp string) error {
+	stderr, err := runFFmpeg(ctx, args)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil || !isFFmpegResourceFailure(stderr) {
+		return err
+	}
+	log.Printf("ffmpeg filtergraph resource failure; retrying with bounded threads")
+	if e := os.Remove(tmp); e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	_, err = runFFmpeg(ctx, boundedFFmpegArgs(args))
+	return err
+}
+
+// Render only validated local tracks. Normal renders use automatic
+// parallelism; runRender has a narrow bounded-thread fallback.
 func render(ctx context.Context, dir, school, subject string) error {
 	list, start, end, e := tracks(dir)
 	if e != nil {
@@ -561,10 +620,10 @@ func render(ctx context.Context, dir, school, subject string) error {
 	tmp := filepath.Join(scratch, "film.mp4")
 	regular, bold := filmFonts(scratch)
 	duration := float64(end-start) / 1000
-	// Encoding runs long after the bell (recordDelay), on purpose, so it
-	// may take every core and all the RAM it wants: no nice and no pinned
-	// thread counts. Zero explicitly selects FFmpeg's automatic parallelism
-	// for the filter graph and libx264, rather than a single-thread fallback.
+	// Encoding runs long after the bell (recordDelay), on purpose. Zero keeps
+	// FFmpeg's automatic parallelism for the filter graph and libx264. If the
+	// filtergraph hits the specific resource EAGAIN failure, runRender retries
+	// once with bounded threads instead of losing the film.
 	args := []string{"-nostdin", "-v", "error", "-xerror", "-filter_complex_threads", "0"}
 	var graph []string
 	var sound []string
@@ -634,9 +693,7 @@ func render(ctx context.Context, dir, school, subject string) error {
 		fmt.Sprintf("[%s][hd]overlay=0:0[out]", scene))
 	scene = "out"
 	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-threads", "0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "superfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	cmd.Stderr = os.Stderr
-	if e = cmd.Run(); e != nil {
+	if e = runRender(ctx, args, tmp); e != nil {
 		return e
 	}
 	return os.Link(tmp, filepath.Join(dir, "film.mp4"))
