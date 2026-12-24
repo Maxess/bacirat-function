@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # Reproducible offline native install/update bundle. Existing bundles are never overwritten.
+# BACI_NATIVE_UNSIGNED=1 creates an explicit unsigned directory payload (no
+# RELEASE.json); installers require BACI_NATIVE_ALLOW_UNSIGNED=1 for that mode.
 set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+unsigned=${BACI_NATIVE_UNSIGNED:-0}
+[[ $unsigned == 0 || $unsigned == 1 ]] || { echo 'BACI_NATIVE_UNSIGNED must be 0 or 1' >&2; exit 1; }
+if [[ $unsigned == 1 && -n ${BACI_NATIVE_SIGNING_KEY:-} ]]; then
+  echo 'Choose either BACI_NATIVE_UNSIGNED=1 or BACI_NATIVE_SIGNING_KEY' >&2
+  exit 1
+fi
 out=${1:-$repo/artifacts/baci-native-replacement-0.2.30}
 [[ $out == /* ]] || out=$PWD/$out
 for path in "$out" "$out.tar.gz" "$out.tar.gz.sha256"; do
@@ -31,10 +39,16 @@ install -D -m644 "$repo/release/class45/sqlite-driver-LICENSE" "$bundle/licenses
 install -D -m644 "$repo/release/native/books/pdf.LICENSE.txt" "$bundle/licenses/pdfjs-LICENSE.txt"
 # RELEASE.json is the signed inventory root. A signing key is an external
 # provisioning input and is never copied into the bundle or its manifest.
-python3 "$repo/release/native/verify_release.py" write-manifest "$bundle" --revision "${BACI_NATIVE_REVISION:-1}"
-if [[ -n ${BACI_NATIVE_SIGNING_KEY:-} ]]; then
-  python3 "$repo/release/native/verify_release.py" sign "$bundle/RELEASE.json" \
-    --key "$BACI_NATIVE_SIGNING_KEY" --output "$bundle/RELEASE.sig"
+# An unsigned preview deliberately has no RELEASE.json: fresh-install.sh and
+# update.sh then require the explicit BACI_NATIVE_ALLOW_UNSIGNED=1 opt-in.
+if [[ $unsigned == 1 ]]; then
+  printf 'Unsigned preview: installers require BACI_NATIVE_ALLOW_UNSIGNED=1.\n' >&2
+else
+  python3 "$repo/release/native/verify_release.py" write-manifest "$bundle" --revision "${BACI_NATIVE_REVISION:-1}"
+  if [[ -n ${BACI_NATIVE_SIGNING_KEY:-} ]]; then
+    python3 "$repo/release/native/verify_release.py" sign "$bundle/RELEASE.json" \
+      --key "$BACI_NATIVE_SIGNING_KEY" --output "$bundle/RELEASE.sig"
+  fi
 fi
 tar -C "$stage" --sort=name --mtime=@0 --owner=0 --group=0 \
   -cf - "$(basename "$out")" | gzip -9 -n >"$out.tar.gz"
