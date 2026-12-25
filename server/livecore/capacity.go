@@ -14,7 +14,7 @@ type loadPoint struct {
 	Traffic                                      [3]float64
 	Degraded, TrafficValid                    bool
 	At                                           float64
-	CPU, Memory, Total, Idle, IOWait, TX, UDP, SocketDrops, RX, Steal int64
+	CPU, Memory, Total, Idle, IOWait, TX, UDP, UDPSendErrors, SocketDrops, RX, Steal int64
 	X                                            [6]int // rooms, users, microphones, cameras, screens, recordings
 }
 type loadWindow struct {
@@ -89,7 +89,7 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 }
 func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
 	root := serviceRoot(read)
-	p := loadPoint{At: float64(time.Now().UnixMilli()) / 1000, CPU: -1, UDP: -1, TX: -1, SocketDrops: -1}
+	p := loadPoint{At: float64(time.Now().UnixMilli()) / 1000, CPU: -1, UDP: -1, UDPSendErrors: -1, TX: -1, SocketDrops: -1}
 	valid := true
 	num := func(s string) int64 {
 		n, e := strconv.ParseInt(s, 10, 64)
@@ -129,8 +129,15 @@ func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
 		if strings.HasPrefix(l, "Udp:") && i+1 < len(snmp) {
 			v := strings.Fields(snmp[i+1])
 			for j, k := range strings.Fields(l) {
-				if k == "RcvbufErrors" && j < len(v) {
-					p.UDP = num(v[j])
+				switch k {
+				case "RcvbufErrors":
+					if j < len(v) {
+						p.UDP = num(v[j])
+					}
+				case "SndbufErrors":
+					if j < len(v) {
+						p.UDPSendErrors = num(v[j])
+					}
 				}
 			}
 		}

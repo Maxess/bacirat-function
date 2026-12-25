@@ -22,9 +22,9 @@
         const series=d.series||[];
         for(let i=1;i<series.length;i++){
             const a=series[i-1],b=series[i],dt=b.At-a.At,key=b.X.join(),ticks=b.Total-a.Total;
-            if(dt<4||dt>7||key!==a.X.join()||ticks<=0||b.Idle<a.Idle||b.CPU<a.CPU||b.TX<a.TX||b.UDP<a.UDP||(a.SocketDrops>=0&&b.SocketDrops>=0&&b.SocketDrops<a.SocketDrops)||d.at-b.At>1800){recent.length=0;continue;}
+            if(dt<4||dt>7||key!==a.X.join()||ticks<=0||b.Idle<a.Idle||b.CPU<a.CPU||b.TX<a.TX||b.UDP<a.UDP||(a.UDPSendErrors>=0&&b.UDPSendErrors>=0&&b.UDPSendErrors<a.UDPSendErrors)||(a.SocketDrops>=0&&b.SocketDrops>=0&&b.SocketDrops<a.SocketDrops)||d.at-b.At>1800){recent.length=0;continue;}
             const core=(b.CPU-a.CPU)/1e6/dt,tx=(b.TX-a.TX)*8e-6/dt;
-            if(!a.Degraded&&!b.Degraded&&a.UDP===b.UDP&&a.SocketDrops===b.SocketDrops){
+            if(!a.Degraded&&!b.Degraded&&a.UDP===b.UDP&&a.UDPSendErrors===b.UDPSendErrors&&a.SocketDrops===b.SocketDrops){
                 if(!groups.has(key))groups.set(key,{x:b.X,n:0,sum:[0,0,0]});
                 const g=groups.get(key);g.n++;g.sum[0]+=core;g.sum[1]+=b.Memory/2**20;g.sum[2]+=tx;
             }
@@ -32,6 +32,7 @@
             const users=x[1]||1;
             recent.push({core:core/users,ram:b.Memory/users,traffic:tx/users,tx,udp:b.UDP-a.UDP,
                 socketUdp:a.SocketDrops>=0&&b.SocketDrops>=0?b.SocketDrops-a.SocketDrops:0,
+                udpSend:a.UDPSendErrors>=0&&b.UDPSendErrors>=0?b.UDPSendErrors-a.UDPSendErrors:NaN,
                 cpuFree:Math.min(.8*d.cpuLimit-core,d.cores*(((b.Idle-a.Idle)-(b.Steal-a.Steal))/ticks-.2)),memFree:d.memFree});
         }
         if(!(d.at-series.at(-1)?.At<8))recent.length=0;
@@ -150,7 +151,7 @@
         limit('جای خالی کلاس‌های باز (اطلاعاتی)',d.rooms.reduce((a,r)=>a+Math.max(0,d.seatLimit-r.Online),0),false);
         if(limits.length<(known?3:2)){note.textContent='دادهٔ کافی از پردازنده یا حافظهٔ سرور در دسترس نیست.';return;}
         const lowest=limits.sort((a,b)=>a.n-b.n)[0];
-        const drops=history.some(v=>v.udp>0||v.socketUdp>0);
+        const drops=history.some(v=>v.udp>0||v.socketUdp>0||v.udpSend>0);
         const instant=drops?0:lowest.n;
         // Reserve what current participants would consume again after recovery.
         const restored=k=>ref.sum[k]/ref.n;
@@ -202,10 +203,10 @@
             let dt=d.at-last?.at;
             const prior=d.series?.findLast(p=>d.at-p.At>=4&&d.at-p.At<=10);
             const fallback=(!(dt>0&&dt<20)||d.cpu<last?.cpu)&&prior;
-            const before=fallback?{cpu:prior.CPU,total:prior.Total,idle:prior.Idle,iowait:prior.IOWait,tx:prior.TX,udp:prior.UDP,socketDrops:prior.SocketDrops,rx:prior.RX,steal:prior.Steal}:last;
+            const before=fallback?{cpu:prior.CPU,total:prior.Total,idle:prior.Idle,iowait:prior.IOWait,tx:prior.TX,udp:prior.UDP,udpSendErrors:prior.UDPSendErrors,socketDrops:prior.SocketDrops,rx:prior.RX,steal:prior.Steal}:last;
             if(fallback)dt=d.at-prior.At;
-            const delta=k=>dt>0&&dt<20&&before[k]!=null&&d[k]!=null&&d[k]>=before[k]&&(k!=='socketDrops'||before[k]>=0&&d[k]>=0)?d[k]-before[k]:NaN;
-            const cpu=delta('cpu')/dt/10000,udp=delta('udp'),socketUdp=delta('socketDrops');
+            const delta=k=>dt>0&&dt<20&&before[k]!=null&&d[k]!=null&&d[k]>=before[k]&&(k!=='socketDrops'||before[k]>=0&&d[k]>=0)&&(k!=='udpSendErrors'||before[k]>=0&&d[k]>=0)?d[k]-before[k]:NaN;
+            const cpu=delta('cpu')/dt/10000,udp=delta('udp'),udpSend=delta('udpSendErrors'),socketUdp=delta('socketDrops');
             const alerts=[];
             if(fallback)alerts.push('از تاریخچهٔ '+fmt(dt,'ثانیهٔ اخیر'));
             const host=delta('total'),steal=100*delta('steal')/host;
@@ -231,7 +232,7 @@
             const [avg,min,max,span]=windowCPU(60),[long,,,elapsed]=windowCPU(300);
             if(steal>=5)alerts.push('زمان پردازندهٔ واگذارنشده به VPS');
             if(!d.connected)alerts.push('ارتباط با موتور قطع است');
-            if(udp>0||socketUdp>0)alerts.push('افت بستهٔ UDP/سوکت');
+            if(udp>0||udpSend>0||socketUdp>0)alerts.push('خطای ارسال/دریافت UDP');
             if(d.disk!=null&&d.disk<5*2**30)alerts.push('کمبود فضای ضبط');
             if(d.rooms.some(r=>r.Warning))alerts.push('هشدار کیفیت ارتباط');
             if(d.rooms.some(r=>r.Poor))alerts.push('ارتباط ضعیف در کلاس');
@@ -249,7 +250,7 @@
             card('منابع سرور','رم کل: '+fmt(d.ram/2**30,'GiB')+' · در دسترس: '+fmt(d.free/2**30,'GiB'),'هسته‌ها: '+fmt(d.cores)+' · سقف موتور: '+fmt(d.cpuLimit));
             card('فعالیت صوتی اخیر','صدای فعال: '+fmt(total('Speaking'))+' · میکروفون‌های دارای سنجش: '+fmt(total('VoiceReports')),'بر اساس انرژی صوتی مرورگر در دورهٔ گزارش؛ نویز هم ممکن است شمرده شود.');
             card('سرویس کلاس','پردازنده: '+fmt(cpu,'%')+' (هر هسته ۱۰۰٪)','حافظه: '+fmt((d.memory??NaN)/2**20,'MiB'));
-            card('شبکهٔ میزبان','ورودی: '+fmt(delta('rx')*8e-6/dt,'Mbps')+' · خروجی: '+fmt(delta('tx')*8e-6/dt,'Mbps'),'خطای بافر سراسری UDP: '+fmt(udp)+' · افت سوکت: '+fmt(socketUdp));
+            card('شبکهٔ میزبان','ورودی: '+fmt(delta('rx')*8e-6/dt,'Mbps')+' · خروجی: '+fmt(delta('tx')*8e-6/dt,'Mbps'),'خطای دریافت UDP: '+fmt(udp)+' · خطای ارسال UDP: '+fmt(udpSend)+' · افت صف سوکت: '+fmt(socketUdp),'سقف بافر کرنل: ارسال '+fmt(d.wmemMax/1024,'KiB')+' · دریافت '+fmt(d.rmemMax/1024,'KiB'));
             card('فضای آزاد ضبط: '+fmt((d.disk??NaN)/2**30,'GiB'),'فیلم در صف: '+fmt(d.movies),'در حال ساخت: '+fmt(d.encoding),'ساخت ناموفق: '+fmt(d.failed),'گزارش در انتظار مدرسه: '+fmt(d.notices));
             for(const r of d.rooms){
                 const lines=[
@@ -313,12 +314,12 @@
                     !Number.isFinite(d.memFree)||!(delta('total')>0)||!Number.isFinite(delta('idle'))||!d.cores) history.length=0;
                 else{
                     const cpuFree=Math.min(.8*d.cpuLimit-cpu/100,d.cores*((delta('idle')-delta('steal'))/delta('total')-.2));
-                    history.push({core:cpu/100/users,ram:d.memory/users,traffic:tx/users,tx,udp,socketUdp,cpuFree,memFree:d.memFree});
+                    history.push({core:cpu/100/users,ram:d.memory/users,traffic:tx/users,tx,udp,udpSend,socketUdp,cpuFree,memFree:d.memFree});
                     if(history.length>12)history.shift();
                 }
                 if(d.connected&&users&&d.cores&&Number.isFinite(d.memFree)&&d.series?.length){
                     const {recent}=profile(d);
-                    if(recent.length>history.length&&recent.length>=3&&Number.isFinite(d.memory)&&!history.some(h=>h.udp>0||h.socketUdp>0))history.splice(0,history.length,...recent);
+                    if(recent.length>history.length&&recent.length>=3&&Number.isFinite(d.memory)&&!history.some(h=>h.udp>0||h.udpSend>0||h.socketUdp>0))history.splice(0,history.length,...recent);
                 }
                 estimate(d);
             }

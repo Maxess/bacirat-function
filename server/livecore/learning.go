@@ -30,7 +30,7 @@ func (w *loadWindow) models(now float64) []baseline {
 }
 func (w *loadWindow) learn(a, b loadPoint) {
 	dt := b.At - a.At
-	if dt < 4 || dt > 7 || a.X != b.X || a.Degraded || b.Degraded || b.UDP != a.UDP || (a.SocketDrops >= 0 && b.SocketDrops >= 0 && b.SocketDrops != a.SocketDrops) || b.TX < a.TX || b.CPU < a.CPU || b.Total <= a.Total {
+	if dt < 4 || dt > 7 || a.X != b.X || a.Degraded || b.Degraded || b.UDP != a.UDP || (a.UDPSendErrors >= 0 && b.UDPSendErrors >= 0 && b.UDPSendErrors != a.UDPSendErrors) || (a.SocketDrops >= 0 && b.SocketDrops >= 0 && b.SocketDrops != a.SocketDrops) || b.TX < a.TX || b.CPU < a.CPU || b.Total <= a.Total {
 		return
 	}
 	values := [3]float64{float64(b.CPU-a.CPU) / dt / 1e6, float64(b.Memory) / (1 << 20), float64(b.TX-a.TX) * 8e-6 / dt}

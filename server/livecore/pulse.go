@@ -53,9 +53,14 @@ func (g *Gateway) NativePulse(ctx context.Context, titles map[string]string) map
 		d["socketDrops"] = p.SocketDrops
 		d["socketPort"] = g.udpPort()
 	}
-	for key, value := range map[string]int64{"cpu": p.CPU, "memory": p.Memory, "rx": p.RX, "tx": p.TX, "udp": p.UDP} {
+	for key, value := range map[string]int64{"cpu": p.CPU, "memory": p.Memory, "rx": p.RX, "tx": p.TX, "udp": p.UDP, "udpSendErrors": p.UDPSendErrors} {
 		if value >= 0 {
 			d[key] = value
+		}
+	}
+	for key, path := range map[string]string{"wmemMax": "/proc/sys/net/core/wmem_max", "rmemMax": "/proc/sys/net/core/rmem_max"} {
+		if n, e := strconv.ParseInt(read(path), 10, 64); e == nil && n > 0 {
+			d[key] = n
 		}
 	}
 	var ram, free int64
