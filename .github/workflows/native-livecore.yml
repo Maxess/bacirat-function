@@ -31,7 +31,8 @@ jobs:
         env:
           GOTOOLCHAIN: local
           CGO_ENABLED: '1'
-        run: go test -run '^
+        run: go test -run=NoTests -bench=BenchmarkMonitor -benchmem -count=3
+      - name: Compare baseline and optimized inactive recording hot path on one runner
         env:
           GOTOOLCHAIN: local
           CGO_ENABLED: '1'
