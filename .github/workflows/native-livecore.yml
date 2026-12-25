@@ -25,12 +25,127 @@ jobs:
           GOTOOLCHAIN: local
           CGO_ENABLED: '1'
         run: go test -race ./...
-      - name: Measure the inactive recording hot-path baseline
+      - name: Compare baseline and optimized inactive recording hot path on one runner
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/baci-v029-baseline"
+          git fetch --no-tags --depth=1 origin 948584369870fdb3c547e910fd626046f8e6ba8d
+          git worktree add --detach "$baseline" 948584369870fdb3c547e910fd626046f8e6ba8d
+          cp server/livecore/timeline_perf_test.go "$baseline/server/livecore/timeline_perf_test.go"
+          (cd "$baseline/server/livecore" && go test -run '^      - name: Vet and build the exact native entry point
         working-directory: server/livecore
         env:
           GOTOOLCHAIN: local
           CGO_ENABLED: '1'
-        run: go test -run '^$' -bench '^BenchmarkTrackRecorderWriteInactive$' -benchmem -count=7
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go build -mod=readonly -trimpath -buildvcs=false \
+            -tags 'sqlite_omit_load_extension netgo osusergo' \
+            -ldflags '-s -w -extldflags=-static' \
+            -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
+          test -x "$RUNNER_TEMP/baci-linux-amd64"
+          sha256sum "$RUNNER_TEMP/baci-linux-amd64" > "$RUNNER_TEMP/baci-linux-amd64.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: baci-native-cpu-profile-diagnostic
+          path: |
+            ${{ runner.temp }}/baci-linux-amd64
+            ${{ runner.temp }}/baci-linux-amd64.sha256
+          if-no-files-found: error
+          retention-days: 7
+ -bench '^BenchmarkTrackRecorderWriteInactive      - name: Vet and build the exact native entry point
+        working-directory: server/livecore
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go build -mod=readonly -trimpath -buildvcs=false \
+            -tags 'sqlite_omit_load_extension netgo osusergo' \
+            -ldflags '-s -w -extldflags=-static' \
+            -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
+          test -x "$RUNNER_TEMP/baci-linux-amd64"
+          sha256sum "$RUNNER_TEMP/baci-linux-amd64" > "$RUNNER_TEMP/baci-linux-amd64.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: baci-native-cpu-profile-diagnostic
+          path: |
+            ${{ runner.temp }}/baci-linux-amd64
+            ${{ runner.temp }}/baci-linux-amd64.sha256
+          if-no-files-found: error
+          retention-days: 7
+ -benchmem -count=7) | tee "$RUNNER_TEMP/baseline-bench.txt"
+          (cd server/livecore && go test -run '^      - name: Vet and build the exact native entry point
+        working-directory: server/livecore
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go build -mod=readonly -trimpath -buildvcs=false \
+            -tags 'sqlite_omit_load_extension netgo osusergo' \
+            -ldflags '-s -w -extldflags=-static' \
+            -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
+          test -x "$RUNNER_TEMP/baci-linux-amd64"
+          sha256sum "$RUNNER_TEMP/baci-linux-amd64" > "$RUNNER_TEMP/baci-linux-amd64.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: baci-native-cpu-profile-diagnostic
+          path: |
+            ${{ runner.temp }}/baci-linux-amd64
+            ${{ runner.temp }}/baci-linux-amd64.sha256
+          if-no-files-found: error
+          retention-days: 7
+ -bench '^BenchmarkTrackRecorderWriteInactive      - name: Vet and build the exact native entry point
+        working-directory: server/livecore
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go build -mod=readonly -trimpath -buildvcs=false \
+            -tags 'sqlite_omit_load_extension netgo osusergo' \
+            -ldflags '-s -w -extldflags=-static' \
+            -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
+          test -x "$RUNNER_TEMP/baci-linux-amd64"
+          sha256sum "$RUNNER_TEMP/baci-linux-amd64" > "$RUNNER_TEMP/baci-linux-amd64.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: baci-native-cpu-profile-diagnostic
+          path: |
+            ${{ runner.temp }}/baci-linux-amd64
+            ${{ runner.temp }}/baci-linux-amd64.sha256
+          if-no-files-found: error
+          retention-days: 7
+ -benchmem -count=7) | tee "$RUNNER_TEMP/optimized-bench.txt"
+          python3 - "$RUNNER_TEMP/baseline-bench.txt" "$RUNNER_TEMP/optimized-bench.txt" <<'PY'
+          import re, statistics, sys
+          values=[]
+          for path in sys.argv[1:]:
+              text=open(path, encoding="utf-8").read()
+              samples=[float(x) for x in re.findall(r'BenchmarkTrackRecorderWriteInactive-\d+\s+\d+\s+([0-9.]+) ns/op', text)]
+              if len(samples) != 7:
+                  raise SystemExit(f"expected seven benchmark samples in {path}, got {len(samples)}")
+              values.append(statistics.median(samples))
+          before, after=values
+          reduction=(1-after/before)*100 if before else 0
+          print(f"baseline_median_ns_op={before:.3f}")
+          print(f"optimized_median_ns_op={after:.3f}")
+          print(f"relative_reduction_pct={reduction:.1f}")
+          if after >= before:
+              raise SystemExit("inactive recording fast path did not beat baseline")
+          PY
       - name: Vet and build the exact native entry point
         working-directory: server/livecore
         env:
