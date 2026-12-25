@@ -219,7 +219,50 @@ func main() {
 	g.QualityConfig = p.qualityConfig
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
+
+	// Offline CPU profiling is opt-in and local-only. SIGUSR1 starts a bounded
+	// profile; SIGUSR2 stops it. No HTTP/debug port is opened.
+	profileSignals := make(chan os.Signal, 2)
+	signal.Notify(profileSignals, syscall.SIGUSR1, syscall.SIGUSR2)
+	defer signal.Stop(profileSignals)
+	profileControl := &cpuProfileController{dir: "profiles"}
+	profileDone := make(chan struct{})
+	go func() {
+		defer close(profileDone)
+		for {
+			select {
+			case sig := <-profileSignals:
+				switch sig {
+				case syscall.SIGUSR1:
+					path, err := profileControl.Start()
+					if err != nil {
+						log.Printf("CPU profile start failed: %v", err)
+					} else {
+						log.Printf("CPU profile started: %s", path)
+					}
+				case syscall.SIGUSR2:
+					path, err := profileControl.Stop()
+					if err != nil {
+						log.Printf("CPU profile stop failed: %v", err)
+					} else if path != "" {
+						log.Printf("CPU profile saved: %s", path)
+					}
+				}
+			case <-ctx.Done():
+				path, err := profileControl.Stop()
+				if err != nil {
+					log.Printf("CPU profile shutdown failed: %v", err)
+				} else if path != "" {
+					log.Printf("CPU profile saved during shutdown: %s", path)
+				}
+				return
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		<-profileDone
+	}()
 	go p.filmLoop(ctx)
 	sampled := make(chan struct{})
 	go func() { defer close(sampled); g.SampleCapacity(ctx.Done()) }()
