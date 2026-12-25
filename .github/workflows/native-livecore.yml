@@ -73,8 +73,8 @@ jobs:
           install -m755 "$RUNNER_TEMP/baci-linux-amd64" "$package/baci-linux-amd64"
           gzip -9 -n -c "$package/baci-linux-amd64" > "$package/baci-linux-amd64.gz"
           rm "$package/baci-linux-amd64"
-          install -m755 release/native/install.sh "$package/install.sh"
-          install -m755 release/native/update.sh "$package/update.sh"
+          install -m755 ../../release/native/install.sh "$package/install.sh"
+          install -m755 ../../release/native/update.sh "$package/update.sh"
           (cd "$package" && sha256sum baci-linux-amd64.gz > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
           cat > "$package/README-CPU-PROFILE.fa.md" <<'DOC'
           # بستهٔ تشخیصی CPU برای Baci native 0.2.29
