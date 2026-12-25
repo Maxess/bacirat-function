@@ -15,6 +15,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/crypto/bcrypt"
 	"html/template"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -82,17 +83,12 @@ type portal struct {
 	schoolCacheValid    bool
 	lessonDir           string
 	resourceDir         string
-	// recovered holds the boot-time crash-recovery summary, surfaced on
-	// the monitor pulse so partial reconstructions are never invisible.
-	recovered livecore.RecoverSummary
 	// joinSubs wakes the pupils' «ورود به کلاس» streams the moment a
 	// class opens or closes; joinTick is their recheck period (tests
 	// shrink it).
 	joinMu   sync.Mutex
 	joinSubs map[chan struct{}]struct{}
 	joinTick time.Duration
-	// progress feeds the process watchdog; it is never used for job ordering.
-	progress chan struct{}
 }
 type actor struct {
 	Guest         bool
@@ -120,7 +116,7 @@ func readNetworkConfig(path string, base livecore.Network) (livecore.Network, er
 		return base, nil
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !privateRegularFile(info) || info.Size() > 4096 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
 		return base, fmt.Errorf("private network config required")
 	}
 	raw, err := os.ReadFile(path)
@@ -128,46 +124,19 @@ func readNetworkConfig(path string, base livecore.Network) (livecore.Network, er
 		return base, err
 	}
 	cfg := base
-	if err := decodeStrictJSON(raw, &cfg, true); err != nil {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return base, fmt.Errorf("invalid network config")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
 		return base, fmt.Errorf("invalid network config")
 	}
 	return cfg, nil
 }
 
-// splitMode selects the execution mode from the first argument: `baci core`
-// (default, identical to the pre-split invocation) or `baci worker`. The
-// subcommand is stripped before flag.Parse so every existing flag, unit and
-// script keeps working unchanged.
-func splitMode(args []string) (string, []string) {
-	if len(args) > 1 && (args[1] == "core" || args[1] == "worker") {
-		return args[1], append(args[:1:1], args[2:]...)
-	}
-	return "core", args
-}
-
-// filmMigrations add cross-process job ownership to the existing queue. Each
-// statement is idempotent-guarded (duplicate column tolerated) so upgrades of
-// an existing baci.db and fresh installs converge on the same schema, and a
-// rollback to an older binary simply ignores the extra columns.
-var filmMigrations = []string{
-	`ALTER TABLE films ADD COLUMN owner TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE films ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE films ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE films ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE films ADD COLUMN send_target TEXT NOT NULL DEFAULT ''`,
-}
-
-func migrateFilms(db *sql.DB) {
-	for _, migration := range filmMigrations {
-		if _, e := db.Exec(migration); e != nil && !strings.Contains(strings.ToLower(e.Error()), "duplicate column") {
-			log.Fatal(e)
-		}
-	}
-}
-
 func main() {
-	mode, args := splitMode(os.Args)
-	os.Args = args
 	syscall.Umask(0077)
 	origin := flag.String("origin", "", "HTTPS origin")
 	listen := flag.String("listen", ":8443", "TLS address")
@@ -175,8 +144,6 @@ func main() {
 	udp := flag.Uint("udp", 18969, "shared UDP port (0 disables the shared mux)")
 	networkConfig := flag.String("network-config", "", "private JSON Network for NAT/TURN; overrides -udp/-ip")
 	schoolConfig := flag.String("school-config", defaultSchoolBridgeConfig, "private school bridge URL/key JSON; optional")
-	healthSocket := flag.String("health-socket", "", "private Unix health socket (systemd units set a per-process path)")
-	watchdogInterval := flag.Duration("watchdog-interval", 10*time.Second, "maximum interval between progress watchdog notifications")
 	ip := flag.String("ip", "", "public IPv4 for NAT")
 	title := flag.String("title", "کلاس ۴۵", "room name")
 	add := flag.String("add", "", "create user and print generated password")
@@ -203,7 +170,6 @@ func main() {
 	}
 	_, e = db.Exec(schema)
 	check(e)
-	migrateFilms(db)
 	check(ensureSchoolStage(db))
 	for _, migration := range []string{`ALTER TABLE lessons ADD COLUMN closed_at INTEGER`} {
 		if _, e = db.Exec(migration); e != nil && !strings.Contains(strings.ToLower(e.Error()), "duplicate column") {
@@ -232,98 +198,44 @@ func main() {
 		fmt.Println(pass)
 		return
 	}
-	if mode == "core" {
-		u, e := url.Parse(*origin)
-		if e != nil || u.Hostname() == "" || *origin != "https://"+u.Host {
-			log.Fatal("expected HTTPS origin")
-		}
+	u, e := url.Parse(*origin)
+	if e != nil || u.Hostname() == "" || *origin != "https://"+u.Host {
+		log.Fatal("expected HTTPS origin")
 	}
 	schoolBridge, e := loadSchoolBridge(*schoolConfig)
 	check(e)
-	if mode == "worker" {
-		// Deferred-job half of the same binary: no HTTPS listener, no Pion,
-		// no certificate requirement — a live classroom never depends on it.
-		if e := runWorker(workerOptions{db: db, title: *title, origin: *origin, bridge: schoolBridge, healthSocket: *healthSocket, watchdogInterval: *watchdogInterval}); e != nil {
-			log.Fatal(e)
-		}
-		return
-	}
 	check(os.MkdirAll("journal", 0700))
 	g := livecore.NewGateway(*origin, "journal")
 	netCfg, e := readNetworkConfig(*networkConfig, livecore.Network{SharedUDP: uint16(*udp), PublicIP: *ip})
 	check(e)
 	check(g.ConfigureNetwork(netCfg))
-	// The server drain has its own deadline. Never let a second, deferred
-	// synchronous Stop wait forever on a room actor after that deadline.
-	stopFinished := make(chan struct{})
-	var stopOnce sync.Once
-	stopGateway := func() {
-		stopOnce.Do(func() {
-			defer close(stopFinished)
-			g.Stop()
-		})
-	}
-	defer func() {
-		select {
-		case <-stopFinished:
-		default:
-			go stopGateway()
-		}
-	}()
+	defer g.Stop()
 	check(os.MkdirAll("movies", 0700))
 	g.Movies = "movies"
-	// Crash recovery before any room opens: valid .part files are finalized
-	// under their recovered names, invalid ones parked as .corrupt, live
-	// writers untouched. Idempotent — the worker runs the same scan.
-	recSum := livecore.RecoverMovies("movies")
-	if recSum.Finalized+recSum.Corrupt > 0 {
-		log.Printf("recovery: %d finalized, %d corrupt, %d skipped", recSum.Finalized, recSum.Corrupt, recSum.Skipped)
-	}
 	check(os.MkdirAll("lessons", 0700))
 	check(os.MkdirAll("resources", 0700))
 	books, bookList := readBooks()
-	p := &portal{books: books, bookList: bookList, db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources", recovered: recSum}
+	p := &portal{books: books, bookList: bookList, db: db, g: g, title: *title, jobs: make(chan struct{}, 2), schoolBridge: schoolBridge, lessonDir: "lessons", resourceDir: "resources"}
 	g.QualityConfig = p.qualityConfig
-	// Phase-4 adaptive capacity: validated config from preferences (safe
-	// default = shadow) and the worker backlog feed. Enforcement changes
-	// only through the administrator setting.
-	if cfg := p.adaptiveConfig(); cfg != nil {
-		if e := g.SetAdaptive(*cfg); e != nil {
-			log.Printf("adaptive config rejected, keeping defaults: %v", e)
-		}
-	}
 	srv := http.Server{Addr: *listen, Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 240 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	// Worker backlog → controller: one aggregate SELECT every 30 s, never a
-	// write; core and worker measurements stay separate (worker cgroup is
-	// read by the engine's own telemetry).
-	go func() {
-		t := time.NewTicker(30 * time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				var working, queued int
-				if p.db.QueryRow(`SELECT count(*) FILTER (WHERE state='working'), count(*) FILTER (WHERE state IS NULL) FROM films`).Scan(&working, &queued) == nil {
-					g.SetBacklog(int64(working), int64(queued))
-				}
-			}
-		}
-	}()
-	// Film rendering returns to the core, as it was before the execution-mode
-	// split: the core service has no worker CPU, memory, I/O or task quota.
-	// Attendance, delivery and cleanup remain in `baci worker`.
-	p.progress = make(chan struct{}, 1)
-	g.SetSampleHook(p.markProgress)
 	go p.filmLoop(ctx)
 	sampled := make(chan struct{})
 	go func() { defer close(sampled); g.SampleCapacity(ctx.Done()) }()
 	defer func() { cancel(); <-sampled }()
 	go p.syncLoop(ctx)
-	if e := runCoreServer(ctx, &srv, *listen, *proxy, *healthSocket, p.progress, *watchdogInterval, stopGateway); e != nil {
+	go p.attendanceLoop(ctx)
+	go p.keepSweep(ctx)
+	go func() { <-ctx.Done(); srv.Close() }()
+	if *proxy {
+		srv.Addr = "127.0.0.1:7896"
+		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+		return
+	}
+	if e := srv.ListenAndServeTLS("cert.pem", "key.pem"); e != http.ErrServerClosed {
 		log.Fatal(e)
 	}
 }

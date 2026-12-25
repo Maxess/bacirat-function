@@ -19,7 +19,6 @@ type captureClock struct {
 	driftAt         time.Time
 	drift           int64
 	inFrame         bool
-	q               *captureQueue // live discontinuity metrics (nil in tests)
 }
 
 // Follow RTP between server anchors. A delayed burst is not a media gap:
@@ -34,9 +33,6 @@ func (c *captureClock) position(ts uint32, rate int64) int64 {
 		c.origin = ts
 		c.offset = wall
 		c.drift = 0
-		if c.q != nil {
-			c.q.noteReanchor(diff, rate)
-		}
 		return wall
 	case diff < rate/25 && diff > -rate/25:
 		c.drift = 0
@@ -52,9 +48,6 @@ func (c *captureClock) position(ts uint32, rate int64) int64 {
 		if c.at.Sub(c.driftAt) >= 350*time.Millisecond {
 			pos += c.drift
 			c.offset += c.drift
-			if c.q != nil {
-				c.q.noteDriftApply(c.drift, rate)
-			}
 			c.drift = 0
 		}
 	}

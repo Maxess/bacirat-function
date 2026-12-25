@@ -3,7 +3,6 @@
 package livecore
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -185,10 +184,6 @@ type state struct {
 	movie          *Capture
 	levels         map[string]string
 	profiles       map[string]VideoProfile
-	// Phase-4 adaptive quality: the staff's original levels are held while
-	// the controller forces student sources low, then restored verbatim.
-	adaptiveForced bool
-	adaptiveSaved  map[string]string
 	exclusions     map[string]Rights
 	lanes          [voiceSlots]audioLane
 	view           View
@@ -299,18 +294,11 @@ func (r *Room) run(st *state) {
 	}
 }
 func (r *Room) do(fn func(*state) error) error {
-	return r.doContext(context.Background(), fn)
-}
-
-// doContext is the cancellable form used by health and capacity snapshots.
-// Once an operation has been queued it may still run in the room actor, but
-// its reply is buffered, so returning on cancellation cannot strand a sender.
-func (r *Room) doContext(ctx context.Context, fn func(*state) error) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	reply := make(chan error, 1)
-	op := func(st *state) {
+	select {
+	case <-r.done:
+		return ErrClosed
+	case r.inbox <- func(st *state) {
 		if st.ended {
 			reply <- ErrClosed
 		} else {
@@ -325,36 +313,9 @@ func (r *Room) doContext(ctx context.Context, fn func(*state) error) error {
 			}
 			reply <- err
 		}
+	}:
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-r.done:
-		return ErrClosed
-	case r.inbox <- op:
-	}
-	select {
-	case err := <-reply:
-		return err
-	case <-ctx.Done():
-		// The operation may have completed at the same instant as
-		// cancellation; prefer its durable result when one is available.
-		select {
-		case err := <-reply:
-			return err
-		default:
-			return ctx.Err()
-		}
-	case <-r.done:
-		// st.end closes the room after queueing its reply. Never discard
-		// that successful reply merely because done became ready too.
-		select {
-		case err := <-reply:
-			return err
-		default:
-			return ErrClosed
-		}
-	}
+	return <-reply
 }
 
 // Only transport transitions and detachments invalidate the media projection.

@@ -85,9 +85,6 @@ func (p *portal) archiveLesson(epoch string) (*historical, error) {
 	if json.Unmarshal([]byte(metaRaw), &m) != nil {
 		return nil, errors.New("incomplete report meta")
 	}
-	if p.g == nil {
-		return nil, errors.New("engine journal unavailable")
-	}
 	f, e := p.g.CompletedBell(livecore.Key{Lesson: "pion:bell-1-" + epoch, Epoch: epoch}, deadline)
 	if e != nil {
 		return nil, e

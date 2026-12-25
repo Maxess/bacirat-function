@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -13,7 +16,13 @@ const defaultSchoolBridgeConfig = "/etc/baci-native/school.json"
 // database credentials to the native process.
 func decodeSchoolBridge(raw []byte) (bridge, error) {
 	var cfg bridge
-	if err := decodeStrictJSON(raw, &cfg, true); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return bridge{}, errors.New("invalid school bridge configuration")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
 		return bridge{}, errors.New("invalid school bridge configuration")
 	}
 	if err := cfg.validate(); err != nil {
@@ -27,7 +36,7 @@ func decodeSchoolBridge(raw []byte) (bridge, error) {
 // still replace it without making the key readable by other accounts.
 func readSchoolBridge(path string) (bridge, error) {
 	info, err := os.Lstat(path)
-	if err != nil || !privateRegularFile(info) || info.Size() > 8192 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 8192 {
 		return bridge{}, fmt.Errorf("private school bridge configuration required")
 	}
 	raw, err := os.ReadFile(path)

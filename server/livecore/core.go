@@ -15,23 +15,6 @@ type Core struct {
 	workers    sync.WaitGroup
 }
 
-// hasRoom reports whether an active (not yet finished) room exists for k —
-// the admission controller's "new classroom vs join" discriminator.
-func (c *Core) hasRoom(k Key) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	r := c.rooms[k.Lesson]
-	if r == nil || r.key != k {
-		return false
-	}
-	select {
-	case <-r.Done():
-		return false
-	default:
-		return true
-	}
-}
-
 func (c *Core) Open(k Key, deadline time.Time) (*Room, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

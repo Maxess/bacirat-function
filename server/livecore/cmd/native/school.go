@@ -19,8 +19,6 @@ import (
 )
 
 // Class42 signs the exact JSON bytes with the ASCII key, not the decoded hex.
-const schoolCallTimeout = 45 * time.Second
-
 type bridge struct {
 	URL string `json:"url"`
 	Key string `json:"key"`
@@ -101,7 +99,7 @@ func (b bridge) exchange(ctx context.Context, tr http.RoundTripper, action strin
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Baci", sign(b.Key, string(body)))
-	client := http.Client{Timeout: schoolCallTimeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Timeout: 45 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, e := client.Do(req)
 	if e != nil {
 		return "", errors.New("school HTTPS connection failed")
@@ -129,7 +127,7 @@ type summary struct {
 func inspect(raw string) (summary, error) {
 	var data map[string]json.RawMessage
 	var s summary
-	if rejectDuplicateJSONKeys([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &data) != nil {
+	if json.Unmarshal([]byte(raw), &data) != nil {
 		return s, errors.New("invalid snapshot")
 	}
 	s.Rows = map[string]int{}
@@ -202,8 +200,7 @@ func schoolCommand(db *sql.DB, op string) error {
 	switch op {
 	case "sync", "bootstrap":
 		var cfg bridge
-		input, readErr := io.ReadAll(io.LimitReader(os.Stdin, 8193))
-		if readErr != nil || len(input) > 8192 || decodeStrictJSON(input, &cfg, true) != nil {
+		if json.NewDecoder(io.LimitReader(os.Stdin, 8192)).Decode(&cfg) != nil {
 			return errors.New("expected bridge configuration on stdin")
 		}
 		raw, e = cfg.fetch(context.Background(), &http.Transport{})
@@ -290,17 +287,7 @@ func (p *portal) settings(w http.ResponseWriter, r *http.Request) {
 var errActive = errors.New("active lessons")
 
 func (p *portal) refresh(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	b := p.bridge()
-	callCtx, cancelCall := context.WithTimeout(ctx, schoolCallTimeout)
-	var raw string
-	var err error
-	p.runWithProgress(callCtx, func() {
-		raw, err = b.fetch(callCtx, http.DefaultTransport)
-	})
-	cancelCall()
+	raw, err := p.bridge().fetch(ctx, http.DefaultTransport)
 	if err != nil {
 		return err
 	}
@@ -314,9 +301,6 @@ func (p *portal) refresh(ctx context.Context) error {
 		return err
 	}
 	_, err = stage(p.db, raw)
-	if err == nil {
-		p.markProgress()
-	}
 	return err
 }
 func (p *portal) syncLoop(ctx context.Context) {

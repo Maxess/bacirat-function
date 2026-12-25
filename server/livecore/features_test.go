@@ -62,16 +62,16 @@ func TestPages(t *testing.T) {
 	}
 }
 func TestCapture(t *testing.T) {
-	c := Capture{Room: Key{"pion:lab", "one"}, Directory: t.TempDir()}
+	c := Capture{Key{"pion:lab", "one"}, t.TempDir()}
 	l := &link{source: ScreenSound}
 	if c.start(Key{}, l, false) != nil {
 		t.Fatal("scope")
 	}
 	q := c.start(c.Room, l, false)
 	for i := 1; i <= 4; i++ {
-		q.push(arrival{at: time.Now(), p: &rtp.Packet{Header: rtp.Header{Timestamp: uint32(i * 960), SequenceNumber: uint16(i)}, Payload: []byte{0xf8, 0xff, 0xfe}}})
+		q <- arrival{at: time.Now(), p: &rtp.Packet{Header: rtp.Header{Timestamp: uint32(i * 960), SequenceNumber: uint16(i)}, Payload: []byte{0xf8, 0xff, 0xfe}}}
 	}
-	q.Close()
+	close(q)
 	for i := 0; i < 100; i++ {
 		time.Sleep(10 * time.Millisecond)
 		files, _ := filepath.Glob(c.Directory + "/*.ogg")

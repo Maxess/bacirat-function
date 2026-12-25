@@ -30,15 +30,8 @@
             }
             if(key!==x.join()||d.at-b.At>61){recent.length=0;continue;}
             const users=x[1]||1;
-            // The class engine is only one part of VPS load. Price the current
-            // load from every process on the host (including the worker and
-            // unrelated services); the engine quota remains diagnostic only.
-            const hostUsed=d.cores>0?Math.max(0,Math.min(d.cores,d.cores*(1-(b.Idle-a.Idle)/ticks))):NaN;
-            const hostFree=Number.isFinite(hostUsed)?Math.max(0,.8*d.cores-hostUsed):NaN;
-            recent.push({core:core/users,hostCore:hostUsed/users,hostUsed,ram:b.Memory/users,traffic:tx/users,tx,udp:b.UDP-a.UDP,
-                // Total server capacity is bounded by whole-VPS CPU, not by
-                // the class engine's cgroup quota or by class seat limits.
-                cpuFree:hostFree,memFree:d.memFree});
+            recent.push({core:core/users,ram:b.Memory/users,traffic:tx/users,tx,udp:b.UDP-a.UDP,
+                cpuFree:Math.min(.8*d.cpuLimit-core,d.cores*((b.Idle-a.Idle)/ticks-.2)),memFree:d.memFree});
         }
         if(!(d.at-series.at(-1)?.At<8))recent.length=0;
         // The engine already includes this window: never count it twice.
@@ -84,19 +77,38 @@
         const idle=groups.get('0,0,0,0,0,0');
         return {reference:groups.get(x.join()),costs,recent:recent.slice(-12),base:idle?.n>=6?idle.sum.map(v=>v/idle.n):null,x};
     }
-    function scenarios(model,cap,known,drops){
+    function scenarios(d,model,cap,known,mbps,available,tx,drops){
         const panel=document.getElementById('forecast');if(!panel)return;
         const {base,costs,x}=model;
         const line=text=>{const p=document.createElement('p');p.textContent=text;panel.append(p);};
         const measured=costs.every(c=>c&&c[0]>0&&c[1]>0)&&base;
         const fair=!model.warning&&!model.weak&&measured&&history.length>=10&&x[1]>=10&&known&&!drops;
         const margin=fair ? .2 : .5;
-        if(model.weak&&!model.reference){line('به علت کیفیت نامناسب یا گزارش ناقص و نبود مرجع سالم، بازهٔ ظرفیت کل سرور فعلاً معتبر نیست.');return;}
-        line('بازهٔ جای خالی بر اساس مصرف کاربران متصل: '+fmt(Math.floor(cap*(1-margin)))+' تا '+fmt(cap,'نفر دیگر')+' · اطمینان '+(fair?'متوسط':'کم')+' · حاشیهٔ احتیاط '+fmt(margin*100,'%')+'، نه فاصلهٔ اطمینان آماری');
-        line('سقف هر کلاس به عنوان محدودیت ظرفیت کل سرور لحاظ نشده است.');
+        if(model.weak&&!model.reference){line('به علت کیفیت نامناسب یا گزارش ناقص و نبود مرجع سالم، پیش‌بینی کلاس و بازهٔ ظرفیت فعلاً معتبر نیست.');return;}
+        line('بازهٔ برنامه‌ریزی: '+fmt(Math.floor(cap*(1-margin)))+' تا '+fmt(cap,'نفر')+' · اطمینان '+(fair?'متوسط':'کم')+' · حاشیهٔ احتیاط '+fmt(margin*100,'%')+'، نه فاصلهٔ اطمینان آماری');
         const show=c=>c?[(c[0]>0?fmt(c[0]*100,'% هسته'):'نامشخص'),(c[1]>0?fmt(c[1],'MiB'):'نامشخص')].join(' · '):'کالیبره‌نشده';
         line('پایهٔ موتور بدون کلاس: '+show(base));
         ['اتاق','شنونده','میکروفون','دوربین','اشتراک صفحه','ضبط زنده'].forEach((label,i)=>line(label+': '+show(costs[i])));
+        const budget=[available('cpuFree'),available('memFree')/2**20,known?mbps*.8-tx:Infinity];
+        function count(weights){
+            // Until matched activity samples exist, retain observed full-load
+            // per-person expense as a floor for the entire room.
+            const floor=weights[1],unit=[Math.max(.0025,...history.map(h=>h.core)),Math.max(3,...history.map(h=>h.ram/2**20)),Math.max(.45,...history.map(h=>h.traffic))];
+            const limits=budget.map((v,k)=>{
+                const load=weights.reduce((n,w,i)=>n+w*Math.max(0,costs[i]?.[k]||0),0);
+                return v/Math.max(unit[k]*floor,load);
+            });
+            return drops?0:Math.max(0,Math.floor(Math.min(cap/floor,...limits)));
+        }
+        line('کلاس جدید با ۲۹ دانش‌آموز، یک مدرس، یک میکروفون، یک دوربین و یک صفحه:');
+        for(const rec of [0,1]){
+            const weights=[1,30,1,1,1,rec];
+            if(rec&&!(costs[5]?.[0]>0&&costs[5]?.[1]>0)){
+                line('با ضبط: نامعلوم؛ هزینهٔ ضبط هنوز مستقل اندازه‌گیری نشده است.');continue;
+            }
+            const ready=weights.every((w,i)=>!w||costs[i]?.[0]>0&&costs[i]?.[1]>0);
+            line((rec?'با ضبط: ':'بدون ضبط: ')+fmt(count(weights),'کلاس')+(ready?'':' · تقریبی بر پایهٔ بار فعلی؛ هزینه‌های نامعلوم ممکن است ظرفیت را کاهش دهند'));
+        }
         line('تاریخچهٔ زنده: ۳۰ دقیقه؛ خلاصهٔ بار سالم: تا ۷ روز از آخرین مشاهده. هزینه‌ها از دوره‌های همسان یا برازش چندمتغیره با تغییر مستقل با حداقل ۶ نمونه در هر حالت برآورد می‌شوند. تبدیل نهایی فیلم و فضای دیسک لحاظ نشده‌اند.');
     }
     function estimate(d){
@@ -114,13 +126,6 @@
         model.weak=warnings>1||d.rooms.some(r=>r.Poor||r.Stalls||r.Samples<r.Online||r.LossSamples<r.Online||r.MediaReports<r.Online);
         const ref=model.reference?.n>=6?model.reference:null;
         const mean=k=>history.reduce((a,v)=>a+v[k],0)/history.length;
-        // Older in-memory samples may predate the host measurement. Use the
-        // available host samples, falling back to the engine-only baseline
-        // rather than turning the estimate into NaN during an upgrade.
-        const cpuMean=()=>{
-            const values=history.map(h=>h.hostCore).filter(Number.isFinite);
-            return values.length?values.reduce((a,v)=>a+v,0)/values.length:mean('core');
-        };
         const latest=history.at(-1);
         const available=(k)=>Math.min(latest[k],mean(k));
         const limits=[];
@@ -129,21 +134,18 @@
             item.textContent=label;
             if(Number.isFinite(n)){
                 n=Math.max(0,Math.floor(n+1e-9));if(resource)limits.push({label,n});
-                // Resource rows show total supported students; the internal
-                // value stays additional so the existing scenario math and
-                // limiting-resource ordering remain unchanged.
-                number.textContent=fmt(resource?n+users:n,'نفر');
+                number.textContent=fmt(n,'نفر');
             }else number.textContent='نامشخص';
             item.append(number);list.append(item);
         }
         // Keep the observed per-user floor until attribution has been validated at scale.
         const marginal=k=>model.costs.reduce((n,c,i)=>n+Math.max(0,c?.[k]||0)*model.x[i]/users,0);
-        limit('پردازندهٔ کل VPS',available('cpuFree')/Math.max(.0025,cpuMean(),marginal(0)));
+        limit('پردازنده',available('cpuFree')/Math.max(.0025,mean('core'),marginal(0)));
         limit('حافظه',available('memFree')/Math.max(3*2**20,mean('ram'),marginal(1)*2**20));
         const mbps=Number(speed.value);
         const known=mbps>0&&Number.isFinite(mbps)&&Number.isFinite(mean('traffic'));
         limit('خروجی شبکه',known?(mbps*.8-Math.max(latest.tx,mean('tx')))/Math.max(.45,mean('traffic'),marginal(2)):NaN);
-        // Class seat limits are deliberately not a server-capacity constraint.
+        limit('جای خالی کلاس‌های باز (اطلاعاتی)',d.rooms.reduce((a,r)=>a+Math.max(0,d.seatLimit-r.Online),0),false);
         if(limits.length<(known?3:2)){note.textContent='دادهٔ کافی از پردازنده یا حافظهٔ سرور در دسترس نیست.';return;}
         const lowest=limits.sort((a,b)=>a.n-b.n)[0];
         const drops=history.some(v=>v.udp>0);
@@ -155,24 +157,19 @@
         const current=d.rooms.reduce((v,r)=>[v[0]+r.Audio+r.Video,v[1]+r.Frames,v[2]+r.Subscriptions],[0,0,0]);
         const pressure=ref?.traffic?.reduce((sum,v,i)=>sum+(v>0&&Number.isFinite(current[i])?Math.max(0,current[i]/v-1):0),0)/3||0;
         const cpuCost=ref?restored(0)*(1+pressure):0;
-        // Apply the healthy-engine adjustment to the whole-host measurement,
-        // never letting a weaker current stream make capacity look better.
-        const hostUsed=Number.isFinite(latest.hostUsed)?latest.hostUsed:mean('core')*users;
-        const hostCost=Number.isFinite(latest.hostUsed)?Math.max(hostUsed,hostUsed+cpuCost-mean('core')*users):cpuCost;
-        const normalCpu=(available('cpuFree')-Math.max(0,hostCost-hostUsed))/Math.max(.0025,hostCost/users);
         const normal=ref?Math.max(0,Math.floor(Math.min(
-            normalCpu,
+            (available('cpuFree')-Math.max(0,cpuCost-mean('core')*users))/Math.max(.0025,cpuCost/users),
             (available('memFree')/2**20-Math.max(0,restored(1)-mean('ram')*users/2**20))/Math.max(3,restored(1)/users),
             known?(mbps*.8-Math.max(latest.tx,mean('tx'),restored(2)))/Math.max(.45,restored(2)/users):Infinity
         ))):NaN;
         const planned=ref?Math.min(instant,normal):instant;
-        limit('جای خالی لحظه‌ای (منابع)',instant,false);
-        limit('جای خالی با کیفیت عادی'+(ref?.at?' · '+fmt(Math.floor((d.at-ref.at)/60),'دقیقه قبل'):''),normal,false);
-        if(!model.weak||ref)limit('جای خالی محافظه‌کارانه',Math.floor(planned*.5),false);
-        value.textContent=model.weak&&!ref&&!drops?'نامعتبر':fmt(planned+users);
-        scenarios(model,planned,known,drops);
+        limit('لحظه‌ای (منابع)',instant,false);
+        limit('کیفیت عادی'+(ref?.at?' · '+fmt(Math.floor((d.at-ref.at)/60),'دقیقه قبل'):''),normal,false);
+        if(!model.weak||ref)limit('محافظه‌کارانه',Math.floor(planned*.5),false);
+        value.textContent=model.weak&&!ref&&!drops?'نامعتبر':fmt(planned);
+        scenarios(d,model,planned,known,mbps,available,Math.max(latest.tx,mean('tx')),drops);
         note.textContent=(model.warning&&!model.weak?'هشدار منفرد؛ برآورد اولیه با اطمینان کم. ':'')+(pressure>0?'ذخیرهٔ اضافه برای نرخ بسته، فریم و اشتراک: '+fmt(pressure*100,'%')+' · ':'')+(model.weak?(ref?'ارتباط نامناسب؛ محدود به مرجع سالم. ':'فقط لحظه‌ای؛ برای پذیرش معتبر نیست. '):'')+(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
-            (known?'':' سقف شبکه محاسبه نشده است.')+' عدد اصلی ظرفیت کل سرور و شامل حاضرین فعلی است؛ ردیف‌های «جای خالی» فقط ظرفیت اضافی را نشان می‌دهند.'+(users<5?' نمونهٔ کم؛ هزینهٔ ثابت کلاس و ضبط بین تعداد کمی تقسیم شده است.':'');
+            (known?'':' سقف شبکه محاسبه نشده است.')+' این برآورد برای کل سرور با الگوی مصرف فعلی است.'+(users<5?' نمونهٔ کم؛ هزینهٔ ثابت کلاس و ضبط بین تعداد کمی تقسیم شده است.':'');
     }
     async function poll(){
         try{
@@ -236,7 +233,6 @@
             if(d.disk!=null&&d.disk<5*2**30)alerts.push('کمبود فضای ضبط');
             if(d.rooms.some(r=>r.Warning))alerts.push('هشدار کیفیت ارتباط');
             if(d.rooms.some(r=>r.Poor))alerts.push('ارتباط ضعیف در کلاس');
-            if(d.adaptive&&d.adaptive.state==='RED')alerts.push('کنترلر ظرفیت: قرمز — فشار بحرانی');
             status.textContent=new Date().toLocaleTimeString('fa-IR',{hour:'2-digit',minute:'2-digit'})+' · '+(alerts.join(' · ')||'دریافت آمار');
             status.style.color=alerts.length?'#9c3540':'';
             const fragment=document.createDocumentFragment();
@@ -248,21 +244,6 @@
             }
             const total=k=>d.connected&&d.rooms.every(r=>r[k]!=null)?d.rooms.reduce((a,r)=>a+r[k],0):NaN;
             card('کلاس‌ها: '+fmt(d.rooms.length),'متصل: '+fmt(total('Online')),'میکروفون: '+fmt(total('Mics'))+' · دوربین: '+fmt(total('Cameras'))+' · صفحه: '+fmt(total('Screens')));
-            if(d.adaptive){
-                const a=d.adaptive;
-                const zh={GREEN:'سبز',YELLOW:'زرد',RED:'قرمز'};
-                const md={off:'خاموش',shadow:'سایه',enforce:'اجرا'};
-                const lines=['حالت: '+(zh[a.state]||a.state)+' · مدت در این حالت: '+fmt(a.duration,'ثانیه')+' · کنترلر: '+(md[a.mode]||a.mode)];
-                if(a.reasons&&a.reasons.length)lines.push('علت: '+a.reasons.join(' · '));
-                lines.push('اقدام فعال: '+(a.gates?'محدودیت ویدیوی دانش‌آموز (ماسک '+a.gates+')':'بدون محدودیت'));
-                if(a.backlog)lines.push('صف ساخت فیلم: '+fmt(a.backlog.working)+' در حال ساخت · '+fmt(a.backlog.queued)+' در انتظار');
-                if(a.history&&a.history.length){const t=a.history[a.history.length-1];
-                    lines.push('آخرین تغییر حالت: '+(zh[t.From]||t.From)+' → '+(zh[t.To]||t.To));}
-                if(a.decisions&&a.decisions.length){const d2=a.decisions[a.decisions.length-1];
-                    lines.push('آخرین تصمیم: '+d2.kind+' · '+d2.verdict+' — '+d2.reason);}
-                lines.push('ظرفیت‌های نمایش‌داده‌شده پیش‌بینی‌شده‌اند، نه سقف اثبات‌شده.');
-                card('کنترلر ظرفیت · '+(zh[a.state]||a.state),...lines);
-            }
             card('منابع سرور','رم کل: '+fmt(d.ram/2**30,'GiB')+' · در دسترس: '+fmt(d.free/2**30,'GiB'),'هسته‌ها: '+fmt(d.cores)+' · سقف موتور: '+fmt(d.cpuLimit));
             card('فعالیت صوتی اخیر','صدای فعال: '+fmt(total('Speaking'))+' · میکروفون‌های دارای سنجش: '+fmt(total('VoiceReports')),'بر اساس انرژی صوتی مرورگر در دورهٔ گزارش؛ نویز هم ممکن است شمرده شود.');
             card('سرویس کلاس','پردازنده: '+fmt(cpu,'%')+' (هر هسته ۱۰۰٪)','حافظه: '+fmt((d.memory??NaN)/2**20,'MiB'));
@@ -326,12 +307,8 @@
                 if(!d.connected||!last?.connected||shape(d)!==shape(last)||!users||!(dt>0&&dt<20)||!Number.isFinite(cpu)||!Number.isFinite(d.memory)||
                     !Number.isFinite(d.memFree)||!(delta('total')>0)||!Number.isFinite(delta('idle'))||!d.cores) history.length=0;
                 else{
-                    const hostUsed=Math.max(0,Math.min(d.cores,d.cores*(1-delta('idle')/delta('total'))));
-                    const hostFree=Math.max(0,.8*d.cores-hostUsed);
-                    // The headline is total VPS capacity. The engine quota is
-                    // diagnostic only; it must not cap the whole server.
-                    const cpuFree=hostFree;
-                    history.push({core:cpu/100/users,hostCore:hostUsed/users,hostUsed,ram:d.memory/users,traffic:tx/users,tx,udp,cpuFree,memFree:d.memFree});
+                    const cpuFree=Math.min(.8*d.cpuLimit-cpu/100,d.cores*(delta('idle')/delta('total')-.2));
+                    history.push({core:cpu/100/users,ram:d.memory/users,traffic:tx/users,tx,udp,cpuFree,memFree:d.memFree});
                     if(history.length>12)history.shift();
                 }
                 if(d.connected&&users&&d.cores&&Number.isFinite(d.memFree)&&d.series?.length){

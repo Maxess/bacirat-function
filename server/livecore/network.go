@@ -11,7 +11,6 @@ import (
 	"github.com/pion/webrtc/v4"
 	"net/netip"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -27,9 +26,6 @@ type pionNetwork struct {
 	api, down, audio *webrtc.API
 	cfg              Network
 	mux              ice.UDPMux
-	// Phase-4 adaptive class mask shared with every egress binding created
-	// through this network (nil-safe: tests construct networks without it).
-	gates *atomic.Uint32
 }
 
 func (g *Gateway) ConfigureNetwork(n Network) error {
@@ -88,7 +84,7 @@ func (g *Gateway) ConfigureNetwork(n Network) error {
 		}
 		return err
 	}
-	g.network = &pionNetwork{api: webrtc.NewAPI(webrtc.WithSettingEngine(se)), down: down, audio: audio, cfg: n, mux: mux, gates: g.gateMask()}
+	g.network = &pionNetwork{webrtc.NewAPI(webrtc.WithSettingEngine(se)), down, audio, n, mux}
 	return nil
 }
 func (n Network) ice(until time.Time) []webrtc.ICEServer {

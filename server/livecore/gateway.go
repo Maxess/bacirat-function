@@ -30,40 +30,16 @@ type Gateway struct {
 	// QualityConfig supplies the admin's per-source quality defaults
 	// (features.quality) when set-quality resolves its profiles.
 	QualityConfig func() map[string]string
-	// sampleHook runs after each successful capacity sample. Native Core uses
-	// it as a progress heartbeat for systemd's watchdog.
-	sampleHook   func()
-	sampleHookMu sync.RWMutex
-	core         Core
-	mu           sync.Mutex
-	pending      map[string]ticket
-	closed       map[Key]time.Time
-	// Phase-4 adaptive capacity controller (never nil after NewGateway).
-	adaptive *Adaptive
+	core          Core
+	mu            sync.Mutex
+	pending       map[string]ticket
+	closed        map[Key]time.Time
 }
 
 func NewGateway(origin, dir string) *Gateway {
 	g := &Gateway{Origin: origin}
 	g.core.JournalDir = dir
-	g.adaptive = NewAdaptive(DefaultAdaptiveConfig(), dir, g.applyAdaptiveState)
 	return g
-}
-
-// SetSampleHook installs the optional native lifecycle heartbeat. It is set
-// before sampling starts and is safe to replace while a sample is in flight.
-func (g *Gateway) SetSampleHook(hook func()) {
-	g.sampleHookMu.Lock()
-	g.sampleHook = hook
-	g.sampleHookMu.Unlock()
-}
-
-func (g *Gateway) sampleProgress() {
-	g.sampleHookMu.RLock()
-	hook := g.sampleHook
-	g.sampleHookMu.RUnlock()
-	if hook != nil {
-		hook()
-	}
 }
 
 type ticket struct {
@@ -117,21 +93,6 @@ func (g *Gateway) issueWithCapture(req Request, capture *Capture) (string, error
 	}
 	if len(g.pending) >= 2048 {
 		return "", ErrFull
-	}
-	// Adaptive admission (Phase 4): every mode records the verdict; only
-	// ModeEnforce changes the outcome. Joins to existing classrooms are
-	// never blocked by state — established rooms stay intact.
-	kind := "join"
-	if !g.core.hasRoom(k) {
-		kind = "new_room"
-	}
-	if req.Timeline && capture != nil {
-		kind = "recording"
-	}
-	if g.adaptive != nil {
-		if verdict, _ := g.adaptive.admitTicket(kind, float64(time.Now().UnixMilli())/1000); verdict == VerdictDeferred || verdict == VerdictRejected {
-			return "", ErrFull
-		}
 	}
 	if _, err := g.core.Open(k, until); err != nil {
 		return "", err

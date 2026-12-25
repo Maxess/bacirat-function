@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # One-command remote launcher for a FRESH native replacement only.
-# WARNING: this is the legacy Class42 replacement path, not a clean-VPS native
-# installer. For a clean VPS use fresh-install-from-github.sh; for an existing
-# native installation use install.sh --update. Never use this as an update path.
-# BACI_NATIVE_REF may pin downloads to a commit.
+# For an existing native installation use install.sh --update; never use this
+# launcher as an update path. BACI_NATIVE_REF may pin downloads to a commit.
 set -Eeuo pipefail
 ref=${BACI_NATIVE_REF:-arena/2d94c576-bacirat-function}
 base='https://api.github.com/repos/Maxess/bacirat-function/contents/release/native'

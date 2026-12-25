@@ -126,9 +126,6 @@ func (p *portal) loadSchool() *school {
 }
 func parseSchool(raw string) *school {
 	var s school
-	if rejectDuplicateJSONKeys([]byte(raw)) != nil {
-		return nil
-	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
 	if dec.Decode(&s) != nil {

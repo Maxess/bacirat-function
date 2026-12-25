@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Install a fresh native stack or update an existing native baci.service.
-# --fresh is the non-destructive clean-VPS path; --replace is destructive;
-# --update preserves the existing native state.
+# --replace is destructive; --update preserves the existing native state.
 set -Eeuo pipefail
 export PATH=${BACI_NATIVE_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
 umask 077
@@ -11,16 +10,10 @@ if [[ ${1:-} == --update ]]; then
   shift
   exec bash "$script_dir/update.sh" "$@"
 fi
-if [[ ${1:-} == --fresh ]]; then
-  shift
-  exec bash "$script_dir/fresh-install.sh" "$@"
-fi
 
 usage() {
   cat <<'EOF'
 Usage:
-  bash install.sh --fresh --check --host HOST --cert FULLCHAIN.pem --key PRIVATE.pem
-  bash install.sh --fresh --apply --confirm INSTALL_NATIVE --host HOST --cert FULLCHAIN.pem --key PRIVATE.pem
   bash install.sh --update --check
   bash install.sh --update --apply --confirm UPDATE_NATIVE [--backup-dir PATH]
   bash install.sh --check [TLS options]
@@ -29,7 +22,6 @@ Usage:
     [--admin-user admin] --confirm REPLACE_NATIVE
 
 Options:
-  --fresh                 Install on a clean VPS without retiring legacy services
   --update                Update an existing native installation (use with --check or --apply)
   --check                 Read-only preflight; makes no changes
   --replace               Back up, replace and retire the legacy Baci stack
@@ -46,7 +38,6 @@ Options:
 
 The package directory must contain baci-linux-amd64.gz and SHA256SUMS.
 Set BACI_NATIVE_PACKAGE_DIR to use a different extracted package directory.
---fresh uses the adjacent fresh-install.sh and refuses any existing native target.
 --update uses the adjacent update.sh and preserves the existing native service/state.
 --replace requires the recognized Class42 layout on Ubuntu 24.04 amd64.
 It starts with fresh SQLite; legacy data is archived, never imported.
@@ -66,11 +57,6 @@ backup_dir=${BACI_NATIVE_BACKUP_DIR:-}
 admin_user=${BACI_NATIVE_ADMIN_USER:-admin}
 confirm=
 package_dir=${BACI_NATIVE_PACKAGE_DIR:-$script_dir}
-archive=${BACI_NATIVE_ARCHIVE:-}
-public_key=${BACI_NATIVE_PUBLIC_KEY:-}
-package_work=
-package_signed=0
-package_revision=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --check) mode=--check; shift ;;
@@ -106,7 +92,6 @@ p() { if [[ -n $root ]]; then printf '%s%s' "$root" "$1"; else printf '%s' "$1";
 base=$(p /opt/baci)
 state=$(p /var/lib/baci)
 unit_path=$(p /etc/systemd/system/baci.service)
-worker_unit_path=$(p /etc/systemd/system/baci-worker.service)
 account=baci
 stage_port=18443
 binary_gz=$package_dir/baci-linux-amd64.gz
@@ -143,78 +128,12 @@ work=
 stage_created=0
 stage_started=0
 account_created=0
-worker_created=0
 cutover=0
-
-prepare_package() {
-  if [[ -n $archive ]]; then
-    [[ -z ${BACI_NATIVE_PACKAGE_DIR:-} ]] || fail 'choose either BACI_NATIVE_ARCHIVE or BACI_NATIVE_PACKAGE_DIR'
-    [[ -n $public_key ]] || fail 'BACI_NATIVE_PUBLIC_KEY is required for a signed archive'
-    package_work=$(mktemp -d)
-    local result
-    result=$(python3 "$script_dir/verify_release.py" verify-archive "$archive" --public-key "$public_key" --output-dir "$package_work") || \
-      fail 'signed archive verification failed before extraction'
-    [[ $result == revision=* ]] || fail 'invalid verifier response'
-    package_revision=${result#revision=}
-    package_signed=1
-    package_dir=$package_work
-  fi
-  [[ -d $package_dir && ! -L $package_dir ]] || fail "invalid package directory: $package_dir"
-  if [[ -e $package_dir/RELEASE.json || -L $package_dir/RELEASE.json || -e $package_dir/RELEASE.sig || -L $package_dir/RELEASE.sig ]]; then
-    [[ -n $public_key ]] || fail 'BACI_NATIVE_PUBLIC_KEY is required for a signed package'
-    local result
-    result=$(python3 "$script_dir/verify_release.py" verify-directory "$package_dir" --public-key "$public_key") || \
-      fail 'signed package verification failed'
-    [[ $result == revision=* ]] || fail 'invalid verifier response'
-    package_revision=${result#revision=}
-    package_signed=1
-  elif [[ ${BACI_NATIVE_ALLOW_UNSIGNED:-0} != 1 ]]; then
-    fail 'unsigned package directory requires explicit BACI_NATIVE_ALLOW_UNSIGNED=1 legacy mode'
-  fi
-  binary_gz=$package_dir/baci-linux-amd64.gz
-  checksums=$package_dir/SHA256SUMS
-}
-
-write_installed_revision() {
-  ((package_signed)) || return 0
-  local temporary
-  temporary=$(mktemp "$state/.native-release.XXXXXX") || fail 'could not stage installed revision'
-  printf '{"format":"baci-native-installed/1","revision":%s}\n' "$package_revision" >"$temporary" || fail 'could not write installed revision'
-  chmod 600 "$temporary"
-  mv -fT -- "$temporary" "$state/native-release.json" || fail 'could not install revision metadata'
-}
 
 verify_package() {
   [[ -d $package_dir && ! -L $package_dir ]] || fail "invalid package directory: $package_dir"
   [[ -f $binary_gz && ! -L $binary_gz && -f $checksums && ! -L $checksums ]] || \
     fail 'package must contain regular baci-linux-amd64.gz and SHA256SUMS files'
-  python3 - "$checksums" <<'PY' || fail 'package checksum paths are unsafe'
-import re, sys
-seen = set()
-binary = False
-for raw in open(sys.argv[1], 'rb').read().splitlines():
-    if not raw:
-        continue
-    if raw.startswith(b'\\') or any(c < 32 or c == 127 for c in raw):
-        raise SystemExit(1)
-    try:
-        line = raw.decode('utf-8')
-    except UnicodeError:
-        raise SystemExit(1)
-    match = re.fullmatch(r'([0-9a-fA-F]{64}) ([ *])(.+)', line)
-    if not match:
-        raise SystemExit(1)
-    name = match.group(3)
-    parts = name.split('/')
-    if (name in seen or name.startswith('/') or '\\' in name or
-            any(part in ('', '.', '..') for part in parts) or
-            parts[0] in ('etc', 'opt', 'var', 'root', 'run')):
-        raise SystemExit(1)
-    seen.add(name)
-    binary = binary or name == 'baci-linux-amd64.gz'
-if not binary:
-    raise SystemExit(1)
-PY
   (cd "$package_dir" && sha256sum -c --strict SHA256SUMS >/dev/null) || \
     fail 'package checksum verification failed'
   gzip -t "$binary_gz" || fail 'compressed binary is invalid'
@@ -309,59 +228,26 @@ check_network_config() {
   [[ -n $network_config ]] || return 0
   [[ $network_config == /* && -f $network_config && ! -L $network_config ]] || \
     fail 'network config must be an absolute regular non-symlink file'
-  local mode size owner
+  local mode size
   mode=$(stat -c '%a' "$network_config") || fail 'cannot inspect network config permissions'
   size=$(stat -c '%s' "$network_config") || fail 'cannot inspect network config size'
-  owner=$(stat -c '%u' "$network_config") || fail 'cannot inspect network config owner'
   (( (8#$mode & 077) == 0 && size <= 4096 )) || \
     fail 'network config must be owner-only and no larger than 4096 bytes'
-  [[ $owner == 0 || $owner == $EUID ]] || fail 'network config must be owned by root or the invoking user'
-  python3 - "$network_config" "$udp_port" <<'PY' || fail 'network config must be strict JSON with a matching SharedUDP'
+  python3 - "$network_config" "$udp_port" <<'PY' || fail 'network config SharedUDP must match --udp-port'
 import json, sys
-
-def pairs(items):
-    result = {}
-    folded = set()
-    for key, value in items:
-        normalized = key.lower()
-        if normalized in folded:
-            raise ValueError('duplicate field')
-        folded.add(normalized)
-        result[key] = value
-    return result
-
-def constant(_):
-    raise ValueError('non-finite JSON number')
-
-try:
-    with open(sys.argv[1], encoding='utf-8') as f:
-        cfg = json.load(f, object_pairs_hook=pairs, parse_constant=constant)
-except (OSError, UnicodeError, ValueError):
-    raise SystemExit(1)
+with open(sys.argv[1], encoding='utf-8') as f:
+    cfg = json.load(f)
 if not isinstance(cfg, dict):
     raise SystemExit(1)
-allowed = {'publicip', 'sharedudp', 'minudp', 'maxudp', 'turn', 'secret', 'relayonly'}
-strings = {'publicip', 'turn', 'secret'}
-ports = {'sharedudp', 'minudp', 'maxudp'}
-for key, value in cfg.items():
-    normalized = key.lower()
-    if normalized not in allowed:
-        raise SystemExit(1)
-    if normalized in strings and not isinstance(value, str):
-        raise SystemExit(1)
-    if normalized in ports and (type(value) is not int or not 0 <= value <= 65535):
-        raise SystemExit(1)
-    if normalized == 'relayonly' and type(value) is not bool:
-        raise SystemExit(1)
 values = [v for k, v in cfg.items() if k.lower() == 'sharedudp']
-if values and values[0] != int(sys.argv[2]):
+if len(values) > 1 or (values and values[0] != int(sys.argv[2])):
     raise SystemExit(1)
 PY
 }
 
 check_new_paths() {
   local path
-  for path in "$base" "$state" "$unit_path" "$worker_unit_path"; do
+  for path in "$base" "$state" "$unit_path"; do
     [[ ! -e $path && ! -L $path ]] || fail "new installation path already exists: $path"
   done
   if id "$account" >/dev/null 2>&1; then fail "new account already exists: $account"; fi
@@ -444,16 +330,6 @@ check_ports() {
   if [[ -n $tcp ]] && ! systemctl is-active --quiet school-classroom-https.service; then
     fail 'TCP 443 is occupied by an unrecognized service'
   fi
-}
-
-acquire_lock() {
-  local lock_dir lock_file
-  lock_dir=$(p /run/lock)
-  mkdir -p "$lock_dir"
-  lock_file=$lock_dir/baci-native-update.lock
-  [[ ! -L $lock_file ]] || fail 'refusing to follow a symlinked update lock'
-  exec 9>"$lock_file"
-  flock -n 9 || fail 'another native update or install operation holds the lock'
 }
 
 prepare_backup_dir() {
@@ -554,11 +430,6 @@ remove_new_install() {
       fi
     done
   done
-  if ((worker_created)); then
-    systemctl stop baci-worker.service >/dev/null 2>&1
-    systemctl disable baci-worker.service >/dev/null 2>&1
-    rm -f -- "$worker_unit_path"
-  fi
   rm -f -- "$unit_path"
   rm -rf -- "$base" "$state"
   if ((account_created)); then userdel "$account" >/dev/null 2>&1; fi
@@ -624,7 +495,6 @@ on_exit() {
     if ((cutover)); then rollback; else cleanup_stage; fi
   fi
   [[ -z $work ]] || rm -rf -- "$work"
-  [[ -z $package_work ]] || rm -rf -- "$package_work"
   exit "$rc"
 }
 trap on_exit EXIT
@@ -674,22 +544,15 @@ write_unit() {
 Description=Baci native Go/Pion/SQLite replacement
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
 
 [Service]
-Type=notify
-NotifyAccess=main
-WatchdogSec=30s
-RuntimeDirectory=baci
-RuntimeDirectoryMode=0755
+Type=simple
 User=$account
 Group=$account
 WorkingDirectory=$state
-ExecStart=$base/baci -origin $origin -listen $listen -udp $udp_arg $network_arg -health-socket /run/baci/core-health.sock -watchdog-interval 10s
+ExecStart=$base/baci -origin $origin -listen $listen -udp $udp_arg $network_arg
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=45s
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
@@ -709,54 +572,6 @@ UNIT
   chmod 644 "$unit_path"
 }
 
-# Phase-2 worker unit: the same binary's deferred-job mode. Film rendering
-# remains in the core service; this worker handles delivery, attendance and
-# cleanup. It shares the state directory (one SQLite) and does not impose the
-# Phase-2 CPU, memory or I/O throttles. Process sandboxing, watchdog and
-# task/file limits remain in place for deferred jobs.
-write_worker_unit() {
-  cat >"$worker_unit_path" <<UNIT
-[Unit]
-Description=Baci worker (delivery, deferred jobs)
-After=network-online.target baci.service
-Wants=network-online.target
-PartOf=baci.service
-StartLimitIntervalSec=60
-StartLimitBurst=3
-
-[Service]
-Type=notify
-NotifyAccess=main
-WatchdogSec=30s
-# Do not share RuntimeDirectory with the core: systemd removes a runtime
-# directory when its owning service stops.
-RuntimeDirectory=baci-worker
-RuntimeDirectoryMode=0755
-User=$account
-Group=$account
-WorkingDirectory=$state
-ExecStart=$base/baci worker -health-socket /run/baci-worker/worker-health.sock -watchdog-interval 10s
-Restart=on-failure
-RestartSec=5
-TimeoutStopSec=45s
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectHome=true
-ProtectSystem=strict
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-ReadWritePaths=$state
-UMask=0077
-TasksMax=256
-LimitNOFILE=4096
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-  chmod 644 "$worker_unit_path"
-}
-
 health_check() {
   local port=$1
   curl --noproxy '*' --retry 4 --retry-connrefused --max-time 10 \
@@ -764,10 +579,9 @@ health_check() {
     grep -q '/web/portal.css' "$work/health-$port.html"
 }
 
-for cmd in openssl gzip sha256sum ss stat systemctl curl useradd runuser install findmnt tar du df python3 readlink find mktemp flock; do
+for cmd in openssl gzip sha256sum ss stat systemctl curl useradd runuser install findmnt tar du df python3 readlink find; do
   command -v "$cmd" >/dev/null || fail "missing $cmd"
 done
-prepare_package
 verify_package
 auto_detect
 check_new_paths
@@ -800,7 +614,6 @@ if [[ $mode == --check ]]; then
   exit 0
 fi
 
-acquire_lock
 prepare_backup_dir
 backup_legacy
 work=$(mktemp -d)
@@ -814,7 +627,6 @@ install -m755 "$work/baci" "$base/baci"
 install -d -m700 -o "$account" -g "$account" "$state"
 install -d -m700 -o "$account" -g "$account" "$state/books"
 install -d -m700 -o "$account" -g "$account" "$state/movies"
-write_installed_revision
 # pdf.js runtime: without it no PDF renders on the board. New packages
 # carry books/pdf-resources.zip (enforced through SHA256SUMS); an older
 # package without it installs exactly as before.
@@ -831,9 +643,6 @@ fi
 runuser -u "$account" -- "$base/baci" -h >/dev/null 2>&1
 admin_pass=$(runuser -u "$account" -- sh -c 'cd "$1" && exec "$2" -add "$3" -admin' sh "$state" "$base/baci" "$admin_user")
 [[ $admin_pass =~ ^[0-9a-f]{32}$ ]] || fail 'could not create the fresh local administrator'
-if [[ -f $script_dir/sqlite_state.py ]]; then
-  python3 "$script_dir/sqlite_state.py" check "$state/baci.db" >/dev/null || fail 'fresh SQLite database failed integrity or foreign-key checks'
-fi
 printf 'url=https://%s\nusername=%s\npassword=%s\n' "$host" "$admin_user" "$admin_pass" >"$backup_dir/initial-admin.txt"
 chmod 600 "$backup_dir/initial-admin.txt"
 write_unit ":$stage_port" "https://$host:$stage_port" 0 ''
@@ -858,14 +667,6 @@ systemctl daemon-reload
 systemctl restart baci.service
 health_check 443 || fail 'final HTTPS health check failed; rolling back legacy services'
 systemctl enable baci.service
-# Phase-2: the deferred-job half installs beside the healthy core and is
-# enabled immediately so delivery and report retries resume; rendering runs in
-# the already-healthy core service.
-write_worker_unit
-worker_created=1
-systemctl daemon-reload
-systemctl enable baci-worker.service
-systemctl start baci-worker.service || fail 'baci-worker.service did not start'
 for unit in "${legacy_units[@]}"; do
   if skip_mysql_alias "$unit"; then continue; fi
   if systemctl is-active --quiet "$unit"; then fail "legacy unit is still active: $unit"; fi

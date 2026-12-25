@@ -38,7 +38,6 @@ type link struct {
 	stopped     atomic.Bool
 	ssrc        atomic.Uint32
 	lastPLI     atomic.Int64
-	inDrops     atomic.Uint64 // ingress queue overflows (reader goroutine only)
 }
 
 const (
@@ -174,20 +173,14 @@ func (s *Session) offer(c command) (string, error) {
 	}
 	l := &link{pc: pc, source: c.Rights}
 	if pub || c.Slot != 0 {
+		t, e := webrtc.NewTrackLocalStaticRTP(codec, c.ID, "class")
+		if e != nil {
+			pc.Close()
+			return "", e
+		}
+		l.track = t
 		if c.Slot != 0 {
-			// A lane listener owns a dedicated voice track: async bounded
-			// queue inside voiceTrack so a stalled socket cannot hold the
-			// lane clock.
-			t, e := webrtc.NewTrackLocalStaticRTP(codec, c.ID, "class")
-			if e != nil {
-				pc.Close()
-				return "", e
-			}
 			l.track = &voiceTrack{TrackLocalStaticRTP: t}
-		} else {
-			// Publisher track shared by every subscriber of this source:
-			// per-binding bounded egress instead of a synchronous fanout.
-			l.track = newEgressTrack(codec, c.ID, "class", l.keyframe, gatesOf(s.network))
 		}
 	}
 	err = s.apply(func(st *state) error {
@@ -337,28 +330,27 @@ func (s *Session) offer(c command) (string, error) {
 			defer cleanup()
 			go s.reports(l, receiver)
 			q := s.capture.start(s.room.key, l, c.Composite)
-			defer q.Close() // nil-safe: unselected publishers drain nothing
+			if q != nil {
+				defer close(q)
+			}
 			pprof.Do(context.Background(), pprof.Labels("lesson", s.room.key.Lesson, "source", strconv.Itoa(int(l.source))), func(context.Context) { l.receive(t, q) })
 
 		})
 	} else {
-		// Phase-4: each subscription carries its sheddable class (student
-		// camera / student screen) into the binding; teacher content and
-		// audio stay unclassed and can never be gated.
-		sender, e := pc.AddTrack(classedTrack(l.track, subVideoClass(s, l.upstream)))
+		sender, e := pc.AddTrack(l.track)
 		if e != nil {
 			return "", e
 		}
 		go handleFeedback(sender, l.upstream)
 		for _, v := range l.extra {
-			tx, e := pc.AddTrack(classedTrack(v.track, subVideoClass(s, v)))
+			tx, e := pc.AddTrack(v.track)
 			if e != nil {
 				return "", e
 			}
 			go handleFeedback(tx, nil)
 		}
 		if bundle {
-			l.videoSender, e = pc.AddTrack(classedTrack(l.camera.track, subVideoClass(s, l.camera)))
+			l.videoSender, e = pc.AddTrack(l.camera.track)
 			if e != nil {
 				return "", e
 			}

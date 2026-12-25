@@ -1,14 +1,10 @@
 package main
 
 import (
-	"baci/livecore"
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
-	"log"
 	"math"
 	"net/http"
 	"os"
@@ -69,33 +65,7 @@ func tracks(dir string) ([]segment, int64, int64, error) {
 		return nil, 0, 0, errors.New("unsupported timeline")
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].start < list[j].start })
-	// Render pre-validation: no FFmpeg process may start on a structurally
-	// invalid segment, and any segment the manifest recorded with a hash
-	// must still match byte-for-byte. Failures reach films.last_error
-	// through the existing encodeNext path — the film is never silently
-	// composed of corrupt or unrelated parts.
-	if e := validateTracks(dir, list); e != nil {
-		return nil, 0, 0, e
-	}
 	return list, first, last, nil
-}
-
-// validateTracks is the render gate: container structure for every input,
-// size match for every hashed close event in the session manifest.
-func validateTracks(dir string, list []segment) error {
-	manifest := livecore.ManifestCloseBytes(dir)
-	for _, s := range list {
-		if e := livecore.ValidateSegment(s.path, strings.HasSuffix(s.path, ".ogg")); e != nil {
-			return fmt.Errorf("corrupt segment %s: %w", filepath.Base(s.path), e)
-		}
-		if want, ok := manifest[filepath.Base(s.path)]; ok {
-			st, err := os.Stat(s.path)
-			if err != nil || st.Size() != want {
-				return fmt.Errorf("segment changed after close: %s", filepath.Base(s.path))
-			}
-		}
-	}
-	return nil
 }
 
 // The archival frame mirrors the previous Chromium recorder
@@ -550,63 +520,7 @@ func filmFonts(scratch string) (string, string) {
 	return out[0], out[1]
 }
 
-// runFFmpeg keeps FFmpeg's diagnostics visible while retaining them for the
-// resource-retry decision below.
-func runFFmpeg(ctx context.Context, args []string) (string, error) {
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
-	err := cmd.Run()
-	return stderr.String(), err
-}
-
-// isFFmpegResourceFailure recognizes the filtergraph setup failure seen on
-// resource-constrained VPS units. Other FFmpeg errors must not trigger a
-// second encode: corrupt media and invalid arguments need different handling.
-func isFFmpegResourceFailure(stderr string) bool {
-	if !strings.Contains(stderr, "Resource temporarily unavailable") ||
-		!strings.Contains(stderr, "auto_scale") {
-		return false
-	}
-	return strings.Contains(stderr, "Failed to configure output pad") ||
-		strings.Contains(stderr, "Error reinitializing filters!") ||
-		strings.Contains(stderr, "Failed to inject frame into filter network")
-}
-
-// boundedFFmpegArgs preserves the command shape while making the fallback
-// safe for a small systemd task/pids limit. The normal path keeps automatic
-// parallelism; only this explicit fallback selects one thread.
-func boundedFFmpegArgs(args []string) []string {
-	out := append([]string(nil), args...)
-	for i := 0; i+1 < len(out); i++ {
-		if out[i] == "-filter_complex_threads" || out[i] == "-threads" {
-			out[i+1] = "1"
-		}
-	}
-	return out
-}
-
-// runRender retries only the specific auto_scale/EAGAIN failure. A failed
-// attempt can leave a partial output, so remove it before the single bounded
-// retry. Cancellation always wins over a retry.
-func runRender(ctx context.Context, args []string, tmp string) error {
-	stderr, err := runFFmpeg(ctx, args)
-	if err == nil {
-		return nil
-	}
-	if ctx.Err() != nil || !isFFmpegResourceFailure(stderr) {
-		return err
-	}
-	log.Printf("ffmpeg filtergraph resource failure; retrying with bounded threads")
-	if e := os.Remove(tmp); e != nil && !os.IsNotExist(e) {
-		return e
-	}
-	_, err = runFFmpeg(ctx, boundedFFmpegArgs(args))
-	return err
-}
-
-// Render only validated local tracks. Normal renders use automatic
-// parallelism; runRender has a narrow bounded-thread fallback.
+// Use one low-priority encoder. No client-supplied paths or filter expressions.
 func render(ctx context.Context, dir, school, subject string) error {
 	list, start, end, e := tracks(dir)
 	if e != nil {
@@ -620,11 +534,10 @@ func render(ctx context.Context, dir, school, subject string) error {
 	tmp := filepath.Join(scratch, "film.mp4")
 	regular, bold := filmFonts(scratch)
 	duration := float64(end-start) / 1000
-	// Encoding runs long after the bell (recordDelay), on purpose. Zero keeps
-	// FFmpeg's automatic parallelism for the filter graph and libx264. If the
-	// filtergraph hits the specific resource EAGAIN failure, runRender retries
-	// once with bounded threads instead of losing the film.
-	args := []string{"-nostdin", "-v", "error", "-xerror", "-filter_complex_threads", "0"}
+	// Encoding runs long after the bell (recordDelay), on purpose, so it
+	// may take every core and all the RAM it wants: no nice, no pinned
+	// thread counts — filters and libx264 pick the machine's parallelism.
+	args := []string{"-nostdin", "-v", "error", "-xerror"}
 	var graph []string
 	var sound []string
 	for i, t := range list {
@@ -692,8 +605,10 @@ func render(ctx context.Context, dir, school, subject string) error {
 		fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s,format=yuv420p[hd]", filmW, filmTop, duration, strings.Join(filmHeader(tx), ",")),
 		fmt.Sprintf("[%s][hd]overlay=0:0[out]", scene))
 	scene = "out"
-	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-threads", "0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "superfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
-	if e = runRender(ctx, args, tmp); e != nil {
+	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "superfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd.Stderr = os.Stderr
+	if e = cmd.Run(); e != nil {
 		return e
 	}
 	return os.Link(tmp, filepath.Join(dir, "film.mp4"))
@@ -722,54 +637,38 @@ func samePicture(a, b filmSlice) bool {
 }
 func filmPath(id string) string { return filepath.Join("movies", id, "film.mp4") }
 func (p *portal) encodeNext(ctx context.Context) {
-	// Pending = no films row yet, OR a working row whose lease expired
-	// below the attempt bound (crashed worker). Collect first, then claim:
-	// the single-connection pool must not be held open across Exec calls.
-	var candidates []string
-	rows, e := p.db.Query(`SELECT l.epoch FROM lessons l LEFT JOIN films f ON f.epoch=l.epoch
-		WHERE l.recording=1 AND (l.closed=1 OR l.deadline<=unixepoch())
-		AND unixepoch()>=coalesce(l.closed_at,l.deadline)+(SELECT coalesce(json_extract(features,'$.recordDelay'),180)*60 FROM preferences WHERE id=1)
-		AND (f.epoch IS NULL OR (f.state='working' AND f.lease_until<=unixepoch() AND f.attempts<3))
-		ORDER BY l.started`)
+	var id string
+	rows, e := p.db.Query(`SELECT epoch FROM lessons WHERE recording=1 AND (closed=1 OR deadline<=unixepoch()) AND unixepoch()>=coalesce(closed_at,deadline)+(SELECT coalesce(json_extract(features,'$.recordDelay'),180)*60 FROM preferences WHERE id=1) AND NOT EXISTS(SELECT 1 FROM films WHERE films.epoch=lessons.epoch) ORDER BY started`)
 	if e != nil {
 		return
 	}
 	for rows.Next() {
 		var candidate string
-		if rows.Scan(&candidate) == nil && epochPattern.MatchString(candidate) {
-			candidates = append(candidates, candidate)
+		if rows.Scan(&candidate) != nil || !epochPattern.MatchString(candidate) {
+			continue
 		}
-	}
-	rows.Close()
-	id := ""
-	for _, candidate := range candidates {
-		if parts, _ := filepath.Glob(filepath.Join("movies", candidate, "*.part")); len(parts) > 0 {
-			continue // capture still writing this epoch
-		}
-		if p.claimFilm(candidate) {
+		if parts, _ := filepath.Glob(filepath.Join("movies", candidate, "*.part")); len(parts) == 0 {
 			id = candidate
 			break
 		}
 	}
+	rows.Close()
 	if id == "" {
 		return
 	}
 	dir := filepath.Dir(filmPath(id))
 	p.encoderMu.Lock()
+	if _, e := p.db.Exec(`INSERT INTO films(epoch,state) VALUES(?,'working')`, id); e != nil {
+		p.encoderMu.Unlock()
+		return
+	}
 	timeout, cancel := context.WithTimeout(ctx, 3*time.Hour)
 	defer cancel()
 	p.encoding = id
 	p.stopEncoder = cancel
 	p.encoderMu.Unlock()
 	defer func() { p.encoderMu.Lock(); p.encoding = ""; p.stopEncoder = nil; p.encoderMu.Unlock() }()
-	// Heartbeat: extends the lease every 5 s and cancels the render as soon
-	// as the claim is lost (admin stop, another claimant's reclaim, or process
-	// shutdown — shutdown leaves state='working' for reclaim).
-	finishWatch := p.stopRenderWatch(ctx, id, cancel)
-	defer finishWatch()
 	state := "ready"
-	var failure string
-	var renderErr error
 	if _, e := os.Stat(filmPath(id)); e != nil {
 		var title string
 		p.db.QueryRow(`SELECT title FROM lessons WHERE epoch=?`, id).Scan(&title)
@@ -777,34 +676,17 @@ func (p *portal) encodeNext(ctx context.Context) {
 		if subject == "" {
 			subject = title
 		}
-		renderErr = render(timeout, dir, p.brand(), subject)
+		if render(timeout, dir, p.brand(), subject) != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			state = "failed"
+		}
 	}
-	// Stop renewal before publishing the outcome. A cancellation caused by
-	// admin stop or lease loss is not a successful render; leave the claim
-	// for its owner guard/reclaim path instead of clobbering it with ready.
-	finishWatch()
-	if ctx.Err() != nil || timeout.Err() == context.Canceled {
-		return
-	}
-	if renderErr != nil {
-		state = "failed"
-		failure = renderErr.Error()
-	}
-	// The owner guard means a stopped or reclaimed job never gets clobbered
-	// by this render's outcome. A ready result additionally needs a live
-	// lease, so a late ffmpeg success cannot confirm an expired claim.
-	query := `UPDATE films SET state=?, last_error=? WHERE epoch=? AND state='working' AND owner=?`
-	if state == "ready" {
-		query += ` AND lease_until>unixepoch()`
-	}
-	p.db.Exec(query, state, failure, id, workerID)
+	p.db.Exec(`UPDATE films SET state=? WHERE epoch=? AND state='working'`, state, id)
 }
 func (p *portal) filmLoop(ctx context.Context) {
-	// No global DELETE of working rows any more: cross-process leases make
-	// crashed renders reclaimable without disturbing a live worker. Make the
-	// first pass immediately so a restart or an already-eligible recordDelay
-	// does not add a full polling interval before FFmpeg can start.
-	p.encodeNext(ctx)
+	p.db.Exec(`DELETE FROM films WHERE state='working'`)
 	ticker := time.NewTicker(12 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -812,7 +694,6 @@ func (p *portal) filmLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p.markProgress()
 			p.encodeNext(ctx)
 		}
 	}

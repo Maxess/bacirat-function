@@ -1,11 +1,5 @@
 # Class42 — Go/Pion
 
-## نصب native 0.2.30 از صفر روی VPS خالی
-
-برای نصب **pilot** روی Ubuntu 24.04 LTS amd64 تازه، مسیر non-destructive `fresh` را ببینید: [راهنمای فارسی نصب از صفر](docs/native-fresh-install-vps.fa.md) · [launcher](release/native/fresh-install-from-github.sh) · [شاخص preservation](docs/native-0.2.30-preservation.fa.md).
-
-`install.sh --fresh` و `fresh-install.sh` destination موجود را رد می‌کنند و سرویس legacy را retire نمی‌کنند. `--replace` و `easy-install.sh` فقط مسیر legacy Class42 هستند؛ `--update` فقط نصب native موجود را به‌روز می‌کند. SQLite تازه است و دادهٔ legacy import نمی‌شود. این نصب هنوز production acceptance ندارد.
-
 مسیر اصلی توسعهٔ رسانه در این شاخه `server/livecore` است. [راهنمای ارتقای Class42](release/class42/README.fa.md) · [انتشار](https://github.com/Maxess/bacirat-function/releases/tag/class42)
 
 این نسخه **ارتقای نصب موجود Pion** است، نه نصب روی سیستم‌عامل خالی. مدیریت مدرسه هنوز PHP/MariaDB است. قبل از اجرا روی ماشین اختصاصی، snapshot بگیرید، ورود به کلاس‌ها را ببندید و ابتدا روی کپی تست کنید. نصب‌کننده‌های زیر برای نسل قدیم هستند و نباید روی Class42 اجرا شوند.

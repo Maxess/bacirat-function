@@ -31,32 +31,3 @@ func TestSenderClockAV(t *testing.T) {
 		t.Fatal("accepted obsolete report")
 	}
 }
-
-// The uint32 RTP timestamp wrap maps through the same anchor without a
-// jump: signed modular difference keeps continuity across zero.
-func TestSenderClockStampWraparound(t *testing.T) {
-	s := new(Session)
-	v := &link{source: Screen}
-	v.ssrc.Store(9)
-	now := time.Now()
-	const base = uint64(98) << 32
-	s.observeReport(v, &rtcp.SenderReport{SSRC: 9, NTPTime: base, RTPTime: 0xffffff00}, now)
-	// 2 s of 90 kHz video later the clock has wrapped past zero.
-	stamp := uint32(0xffffff00)
-	ts := stamp + 180000 // runtime wrap
-	at, ok := v.mediaTime(ts, now.Add(2*time.Second))
-	if !ok {
-		t.Fatal("wrap mapping rejected")
-	}
-	if d := at.Sub(now.Add(2 * time.Second)); d < -50*time.Millisecond || d > 50*time.Millisecond {
-		t.Fatalf("wrapped mapping off by %v", d)
-	}
-	// And a pre-wrap timestamp still resolves backwards through the anchor.
-	at2, ok := v.mediaTime(0xffffff00-90000, now.Add(-time.Second))
-	if !ok {
-		t.Fatal("pre-wrap mapping rejected")
-	}
-	if d := at2.Sub(now.Add(-time.Second)); d < -50*time.Millisecond || d > 50*time.Millisecond {
-		t.Fatalf("pre-wrap mapping off by %v", d)
-	}
-}

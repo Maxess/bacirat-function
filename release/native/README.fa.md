@@ -1,43 +1,14 @@
-# Baci native install/update — preview 0.2.30
+# Baci native install/update — preview 0.2.16
 
 > این بسته فعلاً pilot است و معادل کامل Class42 نیست. برای scope کامل UI و امکانات، [PARITY.fa.md](PARITY.fa.md) و phaseهای آن را ببینید؛ تا pass شدن acceptanceها نباید از این installer برای production استفاده شود.
 
-## نصب از صفر روی VPS خالی (مسیر تازه و غیرمخرب)
+این بسته برای **جایگزینی کامل معماری قبلی** ساخته شده است، نه sidecar. پس از نصب جدید، `baci.service` تنها سرویس Baci است و پرتال، Pion و SQLite در همان یک باینری اجرا می‌شوند. نصب جدید با SQLite خالی شروع می‌شود و هیچ حساب، گزارش، کتاب یا ضبط قدیمی به آن وارد نمی‌شود.
 
-برای Ubuntu 24.04 LTS amd64 خالی، از [`fresh-install.sh`](fresh-install.sh) یا `install.sh --fresh` استفاده کنید. launcher مستقیم از GitHub نیز [`fresh-install-from-github.sh`](fresh-install-from-github.sh) است. راهنمای کامل مرحله‌به‌مرحله: [نصب native از صفر](../../docs/native-fresh-install-vps.fa.md). دستورهای زیر از **repository root** اجرا می‌شوند.
-
-```bash
-sudo bash release/native/fresh-install.sh --check \
-  --host school.example.org --cert /root/tls/fullchain.pem --key /root/tls/privkey.pem
-sudo bash release/native/fresh-install.sh --apply --confirm INSTALL_NATIVE \
-  --host school.example.org --cert /root/tls/fullchain.pem --key /root/tls/privkey.pem
-```
-
-برای استفاده از signed archive، مسیر absolute آن و public key را بدهید:
-
-```bash
-sudo env \
-  BACI_NATIVE_ARCHIVE="$PWD/artifacts/baci-native-replacement-0.2.30.tar.gz" \
-  BACI_NATIVE_PUBLIC_KEY="$PWD/artifacts/baci-native-replacement-0.2.30.public-key.pem" \
-  bash release/native/fresh-install.sh --check \
-  --host school.example.org --cert /root/tls/fullchain.pem --key /root/tls/privkey.pem
-```
-
-این مسیر destination، unitها و حساب `baci` موجود را رد می‌کند، core و worker را می‌سازد، SQLite تازه و administrator محلی ایجاد می‌کند و هیچ سرویس legacy را stop/disable یا حذف نمی‌کند. FFmpeg با `libx264` و `books/pdf-resources.zip` پیش‌نیاز هستند. credential اولیه فقط در backup root-only نوشته می‌شود.
-
-## سه مسیر نصب/update را قاطی نکنید
-
-- **`--fresh`**: نصب تازه روی VPS خالی و non-destructive؛ هیچ migration legacy انجام نمی‌دهد.
-- **`--update`**: update binary نصب native موجود با backup و health check؛ unit، SQLite، accounts، TLS، network، books و recordings را preserve می‌کند.
-- **`--replace` و `easy-install.sh`**: فقط legacy replacement برای چیدمان شناخته‌شدهٔ Class42؛ برای VPS خالی استفاده نکنید. این مسیر destructive است و داده را import نمی‌کند.
-
-این بسته برای **جایگزینی کامل معماری قبلی** در مسیر legacy ساخته شده است، نه sidecar. پس از نصب legacy replacement، `baci.service` تنها سرویس Baci است و پرتال، Pion و SQLite در همان یک باینری اجرا می‌شوند. نصب تازه با SQLite خالی شروع می‌شود و هیچ حساب، گزارش، کتاب یا ضبط قدیمی به آن وارد نمی‌شود.
-
-`--update` فقط binaryِ `/opt/baci/baci` را به‌روزرسانی می‌کند و unit، SQLite، حساب‌ها، TLS، network، کتاب‌ها، ضبط‌ها و سایر state را جایگزین یا بازنویسی نمی‌کند. `--replace` هرگز به‌عنوان update نصب native موجود استفاده نشود.
+این نسخه همچنین مسیر جداگانهٔ **update برای نصب native موجود** دارد. `--update` فقط binaryِ `/opt/baci/baci` را به‌روزرسانی می‌کند و unit، SQLite، حساب‌ها، TLS، network، کتاب‌ها، ضبط‌ها و سایر state را جایگزین یا بازنویسی نمی‌کند. `--replace` هرگز به‌عنوان update نصب native موجود استفاده نشود.
 
 > هشدار: `--replace` عملیاتی تخریبی و maintenance-window است. فقط روی VPS اختصاصی کلاس با چیدمان شناخته‌شدهٔ Class42 اجرا شود. قبل از آن snapshot خارجی ماشین و دیتابیس نیز بگیرید. حتی مسیر `--update` هم به maintenance-window و backup نیاز دارد. این نسخه هنوز acceptance مرورگر واقعی، TURN/WAN و ظرفیت VPS را اثبات نکرده است.
 
-## چه چیزی در مسیر legacy `--replace` حذف می‌شود
+## چه چیزی حذف می‌شود
 
 پس از backup و health check موقت روی `18443`، installer سرویس‌های شناخته‌شدهٔ قدیمی را stop/disable می‌کند؛ از جمله LiveKit، موتور Go قدیم، Recorder، Caddy/HTTPS قدیم، PHP-FPM، MariaDB و sidecar آزمایشی قبلی. مسیرها و unitهای سفارشی Baci به بکاپ منتقل می‌شوند و unitهای سفارشی از `/etc/systemd/system` برداشته می‌شوند. cron فایل‌های `baci-portal` و `baci-pion-school` نیز منتقل می‌شوند.
 
@@ -55,7 +26,7 @@ sudo env \
 
 ## نصب مستقیم از ریپو
 
-`install.sh`، `fresh-install.sh`، `fresh-install-from-github.sh`، `update-from-github.sh`، `update.sh`، `easy-install.sh`، `school-bridge.sh`، `baci-linux-amd64.gz` و `SHA256SUMS` در همین مسیر نسخه‌بندی شده‌اند. بعد از انتشار، فایل‌های package را از یک commit مشخص دانلود و کنار هم بگذارید؛ installer checksum binary را بررسی می‌کند و در بستهٔ signed، signature را هم verify می‌کند. برای ساخت مجدد بسته نیز:
+`install.sh`، `update.sh`، `easy-install.sh`، `school-bridge.sh`، `baci-linux-amd64.gz` و `SHA256SUMS` در همین مسیر نسخه‌بندی شده‌اند. بعد از انتشار، فایل‌های package را از یک commit مشخص دانلود و کنار هم بگذارید؛ installer checksum binary را بررسی می‌کند. برای ساخت مجدد بسته نیز:
 
 ```bash
 bash release/native/package.sh /tmp/baci-native-replacement
@@ -99,27 +70,6 @@ sudo bash install.sh --update --apply --confirm UPDATE_NATIVE
 
 می‌توان `update.sh` را مستقیم نیز فراخواند؛ همان گزینه‌ها را دارد. مسیر backup پیش‌فرض `/root/baci-native-update-TIMESTAMP` است و با `--backup-dir PATH` می‌توان مسیر تازهٔ دیگری انتخاب کرد.
 
-### به‌روزرسانی مستقیم از GitHub
-
-برای نصب native موجود، launcher زیر را از همان ref دانلود و preflight را اجرا کنید:
-
-```bash
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' \
-  'https://api.github.com/repos/Maxess/bacirat-function/contents/release/native/update-from-github.sh?ref=arena/2d94c576-bacirat-function' \
-  -o /tmp/baci-update-from-github.sh
-sudo env BACI_NATIVE_REF=arena/2d94c576-bacirat-function \
-  bash /tmp/baci-update-from-github.sh --check
-```
-
-در maintenance-window و پس از backup خارجی ماشین، apply را بزنید:
-
-```bash
-sudo env BACI_NATIVE_REF=arena/2d94c576-bacirat-function \
-  bash /tmp/baci-update-from-github.sh --apply --confirm UPDATE_NATIVE
-```
-
-launcher فایل‌های `update.sh`، `sqlite_state.py`، `baci-linux-amd64.gz`، `SHA256SUMS` و `books/pdf-resources.zip` را از همان ref دانلود و checksumها را بررسی می‌کند. برای production مقدار `BACI_NATIVE_REF` را با **full commit hash** همان نسخه جایگزین کنید. بستهٔ repository امضای `RELEASE.json` ندارد و launcher صریحاً حالت سازگاری legacy با `BACI_NATIVE_ALLOW_UNSIGNED=1` را فعال می‌کند؛ برای مسیر signed release از `BACI_NATIVE_ARCHIVE` و public key مربوط به همان release استفاده کنید. این launcher نه نصب تازه است و نه `--replace`.
-
 ### چه چیزی حفظ می‌شود
 
 - `baci.service` و drop-inهای آن، از جمله `ExecStart`، کاربر، گروه، قابلیت‌ها و تنظیمات hardening؛ unit بازنویسی نمی‌شود.
@@ -129,15 +79,13 @@ launcher فایل‌های `update.sh`، `sqlite_state.py`، `baci-linux-amd64.g
 
 فقط `/opt/baci/baci` با binary تازه جایگزین می‌شود. قبل از stop شدن سرویس، package checksum و gzip بررسی می‌شوند؛ بعد از stop، کپی کامل base، state و unit با `diff` تأیید می‌شود. binary تازه داخل همان filesystem staging می‌شود و با rename atomic جایگزین می‌گردد. سپس service start و HTTPS health check انجام می‌شود.
 
-برای آرشیو امضاشدهٔ انتشار، فایل `RELEASE.json` و `RELEASE.sig` داخل بسته هستند، اما کلید خصوصی هرگز در بسته یا ریپو قرار نمی‌گیرد. کلید عمومی انتشار به‌صورت asset جداگانه منتشر می‌شود؛ پیش از `--check` یا `--apply` مسیر مطلق آن را با متغیر `BACI_NATIVE_PUBLIC_KEY` و مسیر مطلق آرشیو را با `BACI_NATIVE_ARCHIVE` بدهید. launcher تازه همین archive را verify می‌کند و installer را از repository می‌گیرد. **آرشیو signed revision 12 برای حفظ امضای موجود بازنویسی نشده است**؛ package.sh برای bundleهای آینده `fresh-install.sh` را هم در inventory قرار می‌دهد.
-
 ### safety و rollback
 
 Preflight نصب موجود، مسیرهای mount یا symlink، unit غیرمنتظره، بستهٔ خراب و connectionهای فعال native را رد می‌کند. اگر start یا health check ناموفق باشد، installer تلاش می‌کند binary قبلی و state را از backup برگرداند و سرویس قبلی را به وضعیت active یا inactive اولیه برگرداند. backup و treeٔ state ناموفق برای بررسی نگه داشته می‌شوند. اگر rollback خودکار ممکن نباشد، سرویس را stop کرده و از مسیر backup گزارش‌شده recovery دستی انجام دهید؛ داده را حذف نکنید.
 
 این update migration از Class42/PHP/MariaDB نیست و acceptance production را اثبات نمی‌کند. پیش از استفادهٔ عملیاتی، backup/restore واقعی، ورود با حساب موجود، browser، recording، TURN/WAN و reboot persistence را جداگانه آزمون کنید.
 
-## یک دستور جایگزینی کامل legacy (فقط Class42 شناخته‌شده)
+## یک دستور جایگزینی کامل
 
 ```bash
 sudo bash install.sh --replace \
@@ -174,7 +122,7 @@ journalctl -u baci.service -n 100 --no-pager
 
 ## ورود اولیه
 
-نصب جدید هیچ حساب مدرسه‌ای نمی‌سازد. یک مدیر محلی با رمز تصادفی ساخته می‌شود. در مسیر legacy `--replace` credentialها در terminal چاپ می‌شوند و در فایل root-only داخل بکاپ نیز ذخیره می‌شوند؛ در مسیر تازهٔ `--fresh` فقط فایل root-only backup credentialها را نگه می‌دارد و رمز در terminal چاپ نمی‌شود. خروجی terminal legacy ممکن است در log ذخیره شود؛ پس از یادداشت کردن رمز، آن را از log پاک کنید:
+نصب جدید هیچ حساب مدرسه‌ای نمی‌سازد. یک مدیر محلی با رمز تصادفی ساخته می‌شود. در پایان نصب، URL، username و password اولیه در خروجی terminal چاپ می‌شوند و همان credentialها در فایل root-only داخل بکاپ نیز ذخیره می‌شوند. خروجی terminal ممکن است در log ذخیره شود؛ پس از یادداشت کردن رمز، آن را از log پاک کنید:
 
 ```bash
 cat /root/baci-native-backup-TIMESTAMP/initial-admin.txt
@@ -210,4 +158,4 @@ systemctl restart baci.service
 
 ## محدودیت‌ها
 
-`--fresh` برای VPS خالی است و migration داده انجام نمی‌دهد. `--replace` فقط legacy replacement است و بکاپ old data برای recovery است، نه import خودکار. `--update` فقط binaryِ نصب native موجود را عوض می‌کند و migration legacy انجام نمی‌دهد. آزمون real-browser، TURN/WAN، backup/restore، ارسال ربات، ضبط طولانی و ظرفیت واقعی VPS هنوز باید قبل از استفادهٔ عملیاتی تأیید شوند.
+`--replace` fresh install است و migration داده را انجام نمی‌دهد؛ بکاپ old data برای recovery است، نه import خودکار. `--update` فقط binaryِ نصب native موجود را عوض می‌کند و migration legacy انجام نمی‌دهد. آزمون real-browser، TURN/WAN، backup/restore، ارسال ربات، ضبط طولانی و ظرفیت واقعی VPS هنوز باید قبل از استفادهٔ عملیاتی تأیید شوند.
