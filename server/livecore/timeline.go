@@ -25,10 +25,15 @@ type trackRecorder struct {
 
 func (l *link) recording(c *Capture) {
 	r := &l.recorder
+	// Publish the transition before taking the mutex. A packet arriving
+	// after this point must wait for the queue state rather than treating a
+	// start-in-progress as inactive and skipping the recording boundary.
+	if c == nil || !l.stopped.Load() {
+		r.active.Store(recorderTransition)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c == nil {
-		r.active.Store(recorderTransition)
 		if r.queue != nil {
 			*r.end = time.Now().UnixMilli()
 			close(r.queue)
@@ -36,9 +41,6 @@ func (l *link) recording(c *Capture) {
 		}
 		r.active.Store(recorderInactive)
 	} else if r.queue == nil && !l.stopped.Load() {
-		// Writers that observe the transition take the mutex and wait until
-		// the queue is installed. This preserves the first recorded packet.
-		r.active.Store(recorderTransition)
 		r.end = new(int64)
 		r.queue = c.segment(c.Room, l, false, r.end)
 		if r.queue != nil {
@@ -49,7 +51,9 @@ func (l *link) recording(c *Capture) {
 		if !l.audio() {
 			go l.keyframe()
 		}
-	} else if r.queue == nil {
+	} else if r.queue != nil {
+		r.active.Store(recorderActive)
+	} else {
 		r.active.Store(recorderInactive)
 	}
 }
