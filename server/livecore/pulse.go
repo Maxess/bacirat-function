@@ -41,13 +41,18 @@ func (g *Gateway) NativePulse(ctx context.Context, titles map[string]string) map
 	read := func(file string) string { b, _ := os.ReadFile(file); return strings.TrimSpace(string(b)) }
 	root := serviceRoot(os.ReadFile)
 	p, _ := readLoad(os.ReadFile)
+	p.SocketDrops = readUDPSocketDrops(os.ReadFile, g.udpPort())
 	cores := strings.Count(read("/proc/stat"), "\ncpu")
 	limit := float64(cores)
 	var quota, period float64
 	if _, e := fmt.Sscan(read(root+"cpu.max"), &quota, &period); e == nil && period > 0 {
 		limit = min(limit, quota/period)
 	}
-	d := map[string]any{"at": p.At, "connected": complete, "rooms": rooms, "series": g.load.snapshot(), "models": g.load.models(p.At), "cores": cores, "cpuLimit": limit, "seatLimit": MaxPeople, "total": p.Total, "idle": p.Idle, "steal": p.Steal}
+	d := map[string]any{"at": p.At, "connected": complete, "rooms": rooms, "series": g.load.snapshot(), "models": g.load.models(p.At), "cores": cores, "cpuLimit": limit, "seatLimit": MaxPeople, "total": p.Total, "idle": p.Idle, "iowait": p.IOWait, "steal": p.Steal}
+	if p.SocketDrops >= 0 {
+		d["socketDrops"] = p.SocketDrops
+		d["socketPort"] = g.udpPort()
+	}
 	for key, value := range map[string]int64{"cpu": p.CPU, "memory": p.Memory, "rx": p.RX, "tx": p.TX, "udp": p.UDP} {
 		if value >= 0 {
 			d[key] = value

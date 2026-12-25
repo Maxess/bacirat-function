@@ -19,14 +19,22 @@ func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
 	names := map[string]string{}
 	for rows.Next() {
 		var id, name string
-		if rows.Scan(&id, &name) == nil {
-			names[id] = name
+		if rows.Scan(&id, &name) != nil {
+			rows.Close()
+			w.WriteHeader(503)
+			return
 		}
+		names[id] = name
+	}
+	if rows.Err() != nil {
+		rows.Close()
+		w.WriteHeader(503)
+		return
 	}
 	rows.Close()
 	// Overdue rows that were never closed are invisible to the live pulse —
 	// exactly the classes an admin must be able to stop.
-	stuckRows, e := p.db.Query(`SELECT epoch,title FROM lessons WHERE closed=0 AND deadline<=unixepoch()`)
+	stuckRows, e := p.db.QueryContext(ctx, `SELECT epoch,title FROM lessons WHERE closed=0 AND deadline<=unixepoch()`)
 	if e != nil {
 		w.WriteHeader(503)
 		return
@@ -34,9 +42,17 @@ func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
 	stuck := map[string]string{}
 	for stuckRows.Next() {
 		var id, name string
-		if stuckRows.Scan(&id, &name) == nil {
-			stuck[id] = name
+		if stuckRows.Scan(&id, &name) != nil {
+			stuckRows.Close()
+			w.WriteHeader(503)
+			return
 		}
+		stuck[id] = name
+	}
+	if stuckRows.Err() != nil {
+		stuckRows.Close()
+		w.WriteHeader(503)
+		return
 	}
 	stuckRows.Close()
 	d := p.g.NativePulse(ctx, names)

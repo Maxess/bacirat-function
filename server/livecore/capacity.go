@@ -14,7 +14,7 @@ type loadPoint struct {
 	Traffic                                      [3]float64
 	Degraded                                     bool
 	At                                           float64
-	CPU, Memory, Total, Idle, TX, UDP, RX, Steal int64
+	CPU, Memory, Total, Idle, IOWait, TX, UDP, SocketDrops, RX, Steal int64
 	X                                            [6]int // rooms, users, microphones, cameras, screens, recordings
 }
 type loadWindow struct {
@@ -57,10 +57,10 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 			if !ok {
 				continue
 			}
+			// Client telemetry and remote link quality do not invalidate
+			// independently measured server resource counters.
+			p.SocketDrops = readUDPSocketDrops(os.ReadFile, g.udpPort())
 			for _, r := range rooms {
-				if r.Poor+r.Warning+r.Stalls > 0 || r.LossSamples < r.Online || r.MediaReports < r.Online {
-					p.Degraded = true
-				}
 				p.Traffic[0] += float64(r.Audio + r.Video)
 				p.Traffic[1] += float64(r.Frames)
 				p.Traffic[2] += float64(r.Subscriptions)
@@ -85,7 +85,7 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 }
 func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
 	root := serviceRoot(read)
-	p := loadPoint{At: float64(time.Now().UnixMilli()) / 1000, CPU: -1, UDP: -1, TX: -1}
+	p := loadPoint{At: float64(time.Now().UnixMilli()) / 1000, CPU: -1, UDP: -1, TX: -1, SocketDrops: -1}
 	valid := true
 	num := func(s string) int64 {
 		n, e := strconv.ParseInt(s, 10, 64)
@@ -109,6 +109,8 @@ func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
 		p.Total += num(v)
 	}
 	p.Idle = num(f[4])
+	p.IOWait = num(f[5])
+	p.Idle += p.IOWait // I/O wait is not CPU execution time.
 	p.Steal = num(f[8])
 	for _, l := range lines("/proc/net/dev") {
 		name, data, ok := strings.Cut(l, ":")
@@ -130,4 +132,54 @@ func readLoad(read func(string) ([]byte, error)) (loadPoint, bool) {
 		}
 	}
 	return p, valid && p.CPU >= 0 && p.Memory > 0 && p.Total > 0 && p.TX >= 0 && p.UDP >= 0
+}
+
+
+// readUDPSocketDrops reads Linux's per-socket drop counter for the configured
+// shared ICE UDP port. The host-wide SNMP counter alone can miss socket-local
+// receive-queue overflow. -1 means the counter could not be measured.
+func readUDPSocketDrops(read func(string) ([]byte, error), port uint16) int64 {
+	if port == 0 {
+		return -1
+	}
+	raw, err := read("/proc/net/udp")
+	if err != nil {
+		return -1
+	}
+	var total int64
+	found := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || strings.HasPrefix(fields[0], "sl") {
+			continue
+		}
+		address := strings.Split(fields[1], ":")
+		if len(address) != 2 {
+			continue
+		}
+		value, err := strconv.ParseUint(address[1], 16, 16)
+		if err != nil || value != uint64(port) {
+			continue
+		}
+		if len(fields) < 13 {
+			return -1
+		}
+		drops, err := strconv.ParseInt(fields[len(fields)-1], 10, 64)
+		if err != nil || drops < 0 {
+			return -1
+		}
+		total += drops
+		found = true
+	}
+	if !found {
+		return 0
+	}
+	return total
+}
+
+func (g *Gateway) udpPort() uint16 {
+	if g == nil || g.network == nil {
+		return 0
+	}
+	return g.network.cfg.SharedUDP
 }

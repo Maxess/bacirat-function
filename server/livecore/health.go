@@ -46,7 +46,7 @@ type roomHealth struct {
 	Subscriptions int
 	Audience      []audience `json:",omitempty"`
 	mediaRates
-	MediaReports                                                                       int
+	MediaReports, MediaExpected, QualityExpected                                      int
 	Missing                                                                            []diagnostic `json:",omitempty"`
 	Recording                                                                          bool
 	Speaking, VoiceReports                                                             int
@@ -85,9 +85,13 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 		h := roomHealth{}
 		err := r.do(func(st *state) error {
 			h.Recording = st.movie != nil
-			counts := map[*link]int{}
+			var counts map[*link]int
+			if details {
+				counts = make(map[*link]int)
+			}
 			for _, s := range st.people {
 				h.Online++
+				hasQualityLink, hasMediaLink := false, false
 				if s.member.Sources&(Mic|Camera|Screen|ScreenSound) != 0 {
 					h.Publishers++
 				}
@@ -96,6 +100,10 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 						continue
 					}
 					h.Connections++
+					hasQualityLink = true
+					if l.track != nil {
+						hasMediaLink = true
+					}
 					add := func(src *link) {
 						if src != nil && !src.stopped.Load() {
 							h.Subscriptions++
@@ -125,6 +133,12 @@ func (g *Gateway) snapshotHealth(ctx context.Context, details bool) (map[string]
 					if l.camera != nil && l.source == Camera|Screen {
 						h.VideoBundles++
 					}
+				}
+				if hasQualityLink {
+					h.QualityExpected++
+				}
+				if hasMediaLink {
+					h.MediaExpected++
 				}
 				if s.member.Sources&Mic != 0 {
 					h.Mics++

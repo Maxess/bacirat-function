@@ -14,7 +14,7 @@ func TestLoadCounters(t *testing.T) {
 	files := map[string]string{"cpu.stat": "usage_usec 987\n", "memory.current": "1234\n", "stat": "cpu 1 2 3 4 5 6 7 8 9 10", "dev": "lo: 0 0 0 0 0 0 0 0 123\neth0: 0 0 0 0 0 0 0 0 456", "snmp": "Udp: X RcvbufErrors\nUdp: 0 9"}
 	read := func(path string) ([]byte, error) { return []byte(files[filepath.Base(path)]), nil }
 	p, ok := readLoad(read)
-	if !ok || p.CPU != 987 || p.Total != 36 || p.Idle != 4 || p.TX != 456 || p.UDP != 9 || p.Memory != 1234 {
+	if !ok || p.CPU != 987 || p.Total != 36 || p.Idle != 9 || p.IOWait != 5 || p.TX != 456 || p.UDP != 9 || p.Memory != 1234 {
 		t.Fatal(p)
 	}
 	delete(files, "cpu.stat")
@@ -123,5 +123,47 @@ func BenchmarkMonitorSnapshot(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+
+
+func TestReadUDPSocketDrops(t *testing.T) {
+	raw := "sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode ref pointer drops\n" +
+		"0: 00000000:4A19 00000000:0000 07 00000000:00000000 00:00000000 00000000 1000 0 12345 2 0000000000000000 7\n" +
+		"1: 00000000:4A19 00000000:0000 07 00000000:00000000 00:00000000 00000000 1000 0 12346 2 0000000000000000 3\n" +
+		"2: 00000000:4A1A 00000000:0000 07 00000000:00000000 00:00000000 00000000 1000 0 12347 2 0000000000000000 99\n"
+	read := func(path string) ([]byte, error) { return []byte(raw), nil }
+	if got := readUDPSocketDrops(read, 18969); got != 10 {
+		t.Fatalf("drops = %d, want 10", got)
+	}
+	if got := readUDPSocketDrops(read, 18970); got != 99 {
+		t.Fatalf("other port drops = %d, want 99", got)
+	}
+	if got := readUDPSocketDrops(read, 0); got != -1 {
+		t.Fatalf("disabled port drops = %d, want -1", got)
+	}
+}
+
+func TestResourceModelLearnsWithoutBrowserTelemetry(t *testing.T) {
+	var w loadWindow
+	for i := 0; i < 6; i++ {
+		a := loadPoint{
+			At: float64(i * 5), X: [6]int{1, 6, 6, 0, 0, 0},
+			CPU: int64(i) * 500000, Memory: 10 << 20,
+			Total: int64(i+1) * 100, Idle: int64(i+1) * 80,
+			TX: int64(i) * 625000, UDP: 0, SocketDrops: 0,
+		}
+		b := a
+		b.At += 5
+		b.CPU += 500000
+		b.Total += 100
+		b.Idle += 80
+		b.TX += 625000
+		w.learn(a, b)
+	}
+	models := w.models(40)
+	if len(models) != 1 || models[0].N != 6 {
+		t.Fatalf("resource baseline should learn from valid host counters independently of browser reports: %#v", models)
 	}
 }
