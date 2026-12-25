@@ -656,7 +656,7 @@ func samePicture(a, b filmSlice) bool {
 func filmPath(id string) string { return filepath.Join("movies", id, "film.mp4") }
 func (p *portal) encodeNext(ctx context.Context) {
 	var id string
-	rows, e := p.db.Query(`SELECT epoch FROM lessons WHERE recording=1 AND (closed=1 OR deadline<=unixepoch()) AND unixepoch()>=coalesce(closed_at,deadline)+(SELECT coalesce(json_extract(features,'$.recordDelay'),180)*60 FROM preferences WHERE id=1) AND NOT EXISTS(SELECT 1 FROM films WHERE films.epoch=lessons.epoch) ORDER BY started`)
+	rows, e := p.db.Query(`SELECT epoch FROM lessons WHERE recording=1 AND (closed=1 OR deadline<=unixepoch()) AND unixepoch()>=coalesce(closed_at,deadline)+(SELECT coalesce(json_extract(features,'$.recordDelay'),180)*60 FROM preferences WHERE id=1) AND NOT EXISTS(SELECT 1 FROM lessons WHERE closed=0) AND NOT EXISTS(SELECT 1 FROM films WHERE films.epoch=lessons.epoch) ORDER BY started`)
 	if e != nil {
 		return
 	}

@@ -371,3 +371,28 @@ func TestFilmEncoderCommandLowPriority(t *testing.T) {
 		t.Fatalf("nice-only fallback = %q", got)
 	}
 }
+
+
+func TestFilmQueueWaitsForOpenLessons(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(schema +
+		`INSERT INTO lessons(epoch,recording,closed,deadline,started,closed_at)
+		 VALUES('aaaaaaaaaaaaaaaaaaaaaaaa',1,1,1,1,1);
+		 INSERT INTO lessons(epoch,recording,closed,deadline,started,closed_at)
+		 VALUES('bbbbbbbbbbbbbbbbbbbbbbbb',0,0,9999999999,2,NULL);`); err != nil {
+		t.Fatal(err)
+	}
+	p := portal{db: db}
+	p.encodeNext(context.Background())
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM films`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("film encoding started while an open lesson remains: %d jobs", n)
+	}
+}
