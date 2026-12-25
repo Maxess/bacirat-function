@@ -68,13 +68,70 @@ jobs:
             -ldflags '-s -w -extldflags=-static' \
             -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
           test -x "$RUNNER_TEMP/baci-linux-amd64"
-          sha256sum "$RUNNER_TEMP/baci-linux-amd64" > "$RUNNER_TEMP/baci-linux-amd64.sha256"
+          package="$RUNNER_TEMP/baci-native-cpu-profile-update"
+          mkdir -m700 "$package"
+          install -m755 "$RUNNER_TEMP/baci-linux-amd64" "$package/baci-linux-amd64"
+          gzip -9 -n -c "$package/baci-linux-amd64" > "$package/baci-linux-amd64.gz"
+          rm "$package/baci-linux-amd64"
+          install -m755 release/native/install.sh "$package/install.sh"
+          install -m755 release/native/update.sh "$package/update.sh"
+          (cd "$package" && sha256sum baci-linux-amd64.gz > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+          cat > "$package/README-CPU-PROFILE.fa.md" <<'DOC'
+          # بستهٔ تشخیصی CPU برای Baci native 0.2.29
+
+          این بسته فقط باینری سرویس را با build تشخیصی جایگزین می‌کند. از گزینهٔ replace استفاده نکنید.
+
+          ## پیش‌پرواز بدون تغییر
+          ```bash
+          cd /root/baci-native-cpu-profile-update
+          bash install.sh --update --check
+          ```
+
+          ## به‌روزرسانی با backup و rollback خودکار
+          فقط در maintenance window و زمانی که هیچ کلاس/اتصال رسانه/ضبط فعالی وجود ندارد:
+          ```bash
+          bash install.sh --update --apply --confirm UPDATE_NATIVE
+          ```
+          installer فقط مسیر /opt/baci/baci را جایگزین می‌کند؛ unit، SQLite، TLS، network و فایل‌های ضبط را حفظ می‌کند. backup پیش‌فرض در /root/baci-native-update-TIMESTAMP ساخته می‌شود.
+
+          ## نمونه‌برداری کوتاه
+          یک بار در هر حالت بار ثابت اجرا کنید؛ بین شروع و پایان تعداد میکروفون‌ها، دوربین‌ها و اشتراک‌ها را تغییر ندهید:
+          ```bash
+          PID=$(systemctl show baci.service -p MainPID --value)
+          test "$PID" -gt 1
+          kill -USR1 "$PID"
+          sleep 35
+          kill -USR2 "$PID"
+          journalctl -u baci.service --since "10 minutes ago" --no-pager | grep 'CPU profile'
+          ls -l /var/lib/baci/profiles
+          ```
+          هر برداشت حداکثر ۹۰ ثانیه است. فایل‌ها با مجوز 0600 در مسیر خصوصی /var/lib/baci/profiles/ ذخیره می‌شوند.
+
+          ## تحلیل
+          فایل pprof را با همان باینری تشخیصی و Go 1.26.2 یا جدیدتر تحلیل کنید:
+          ```bash
+          go tool pprof -top /opt/baci/baci /var/lib/baci/profiles/FILE.pprof
+          go tool pprof -tags /opt/baci/baci /var/lib/baci/profiles/FILE.pprof
+          ```
+          profile ممکن است lesson ID داشته باشد؛ عمومی نکنید. پس از انتقال امن و تحلیل، فایل را از سرور حذف کنید.
+
+          این بسته به‌تنهایی ظرفیت VPS را ثابت نمی‌کند و هیچ تنظیم کیفیت، transport، queue یا recording را تغییر نمی‌دهد.
+          DOC
+          chmod 600 "$package/README-CPU-PROFILE.fa.md"
+          mkdir -p "$RUNNER_TEMP/cpu-profile-artifact"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/cpu-profile-artifact/baci-native-cpu-profile-update.tar.gz" baci-native-cpu-profile-update
+          (cd "$RUNNER_TEMP/cpu-profile-artifact" && sha256sum baci-native-cpu-profile-update.tar.gz > baci-native-cpu-profile-update.tar.gz.sha256)
+          bash -n "$package/install.sh" "$package/update.sh"
+          mkdir -p "$RUNNER_TEMP/baci-native-build"
+          sha256sum "$RUNNER_TEMP/baci-linux-amd64" > "$RUNNER_TEMP/baci-native-build/baci-linux-amd64.sha256"
+          cp "$RUNNER_TEMP/baci-linux-amd64" "$RUNNER_TEMP/baci-native-build/baci-linux-amd64"
+          cp "$package/README-CPU-PROFILE.fa.md" "$RUNNER_TEMP/baci-native-build/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: success()
         with:
           name: baci-native-cpu-profile-diagnostic
           path: |
-            ${{ runner.temp }}/baci-linux-amd64
-            ${{ runner.temp }}/baci-linux-amd64.sha256
+            ${{ runner.temp }}/cpu-profile-artifact/
+            ${{ runner.temp }}/baci-native-build/
           if-no-files-found: error
           retention-days: 7
