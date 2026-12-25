@@ -17,7 +17,8 @@ type cpuProfileController struct {
 	dir   string
 	file  *os.File
 	path  string
-	timer *time.Timer
+	timer      *time.Timer
+	generation uint64
 }
 
 func (p *cpuProfileController) Start() (string, error) {
@@ -52,8 +53,10 @@ func (p *cpuProfileController) Start() (string, error) {
 	}
 	p.file = f
 	p.path = path
+	p.generation++
+	generation := p.generation
 	p.timer = time.AfterFunc(90*time.Second, func() {
-		if saved, err := p.Stop(); err != nil {
+		if saved, err := p.stopGeneration(generation); err != nil {
 			fmt.Fprintf(os.Stderr, "CPU profile auto-stop failed: %v\n", err)
 		} else if saved != "" {
 			fmt.Fprintf(os.Stderr, "CPU profile auto-stopped after 90 seconds: %s\n", saved)
@@ -63,11 +66,21 @@ func (p *cpuProfileController) Start() (string, error) {
 }
 
 func (p *cpuProfileController) Stop() (string, error) {
+	return p.stopGeneration(0)
+}
+
+// stopGeneration prevents an already-fired timer from an older profile from
+// stopping a newer one after a manual stop/start sequence.
+func (p *cpuProfileController) stopGeneration(expected uint64) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if expected != 0 && expected != p.generation {
+		return "", nil
+	}
 	if p.file == nil {
 		return "", nil
 	}
+	p.generation++
 	if p.timer != nil {
 		p.timer.Stop()
 		p.timer = nil

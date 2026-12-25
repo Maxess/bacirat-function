@@ -68,3 +68,30 @@ func TestCPUProfileControllerRejectsNonPrivateDirectory(t *testing.T) {
 		t.Fatal("Start accepted a profile directory accessible to other users")
 	}
 }
+
+
+// A stale auto-stop callback from a previous profile must never stop a new
+// profile started immediately after a manual stop.
+func TestCPUProfileControllerOldTimerCannotStopNewProfile(t *testing.T) {
+	p := &cpuProfileController{dir: filepath.Join(t.TempDir(), "profiles")}
+	if _, err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	oldGeneration := p.generation
+	if _, err := p.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	secondPath, err := p.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.stopGeneration(oldGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if p.file == nil || p.path != secondPath {
+		t.Fatal("stale auto-stop stopped the newer profile")
+	}
+	if _, err := p.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
