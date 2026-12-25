@@ -2,6 +2,7 @@ package livecore
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/rtp"
@@ -9,10 +10,17 @@ import (
 
 // The room actor changes selection. A publisher never waits on disk or FFmpeg.
 // Close the segment at each exclusion, even when the publisher goes silent.
+const (
+	recorderInactive uint32 = iota
+	recorderTransition
+	recorderActive
+)
+
 type trackRecorder struct {
-	mu    sync.Mutex
-	queue chan arrival
-	end   *int64
+	mu     sync.Mutex
+	active atomic.Uint32
+	queue  chan arrival
+	end    *int64
 }
 
 func (l *link) recording(c *Capture) {
@@ -20,17 +28,29 @@ func (l *link) recording(c *Capture) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c == nil {
+		r.active.Store(recorderTransition)
 		if r.queue != nil {
 			*r.end = time.Now().UnixMilli()
 			close(r.queue)
 			r.queue = nil
 		}
+		r.active.Store(recorderInactive)
 	} else if r.queue == nil && !l.stopped.Load() {
+		// Writers that observe the transition take the mutex and wait until
+		// the queue is installed. This preserves the first recorded packet.
+		r.active.Store(recorderTransition)
 		r.end = new(int64)
 		r.queue = c.segment(c.Room, l, false, r.end)
+		if r.queue != nil {
+			r.active.Store(recorderActive)
+		} else {
+			r.active.Store(recorderInactive)
+		}
 		if !l.audio() {
 			go l.keyframe()
 		}
+	} else if r.queue == nil {
+		r.active.Store(recorderInactive)
 	}
 }
 
@@ -41,6 +61,13 @@ func recordPacket(p *rtp.Packet) *rtp.Packet {
 	return &rtp.Packet{Header: rtp.Header{Version: p.Version, Marker: p.Marker, PayloadType: p.PayloadType, SequenceNumber: p.SequenceNumber, Timestamp: p.Timestamp, SSRC: p.SSRC}, Payload: p.Payload[:len(p.Payload):len(p.Payload)]}
 }
 func (r *trackRecorder) write(p *rtp.Packet) {
+	// Recording is opt-in. Avoid taking the recorder mutex for every RTP
+	// packet in ordinary, non-recording classes. The transition state still
+	// enters the mutex, so start/stop cannot race a channel send or lose the
+	// first packet after the recording queue becomes active.
+	if r.active.Load() == recorderInactive {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.queue != nil {
