@@ -83,7 +83,7 @@
         const {base,costs,x}=model;
         const line=text=>{const p=document.createElement('p');p.textContent=text;panel.append(p);};
         const measured=costs.every(c=>c&&c[0]>0&&c[1]>0)&&base;
-        const fair=!model.warning&&!model.weak&&measured&&history.length>=10&&x[1]>=10&&known&&!drops;
+        const fair=!model.warning&&!model.weak&&!model.telemetryMissing&&measured&&history.length>=10&&x[1]>=10&&known&&!drops;
         const margin=fair ? .2 : .5;
         if(model.weak&&!model.reference){line('به علت کیفیت نامناسب یا گزارش ناقص و نبود مرجع سالم، پیش‌بینی کلاس و بازهٔ ظرفیت فعلاً معتبر نیست.');return;}
         line('بازهٔ برنامه‌ریزی: '+fmt(Math.floor(cap*(1-margin)))+' تا '+fmt(cap,'نفر')+' · اطمینان '+(fair?'متوسط':'کم')+' · حاشیهٔ احتیاط '+fmt(margin*100,'%')+'، نه فاصلهٔ اطمینان آماری');
@@ -124,7 +124,8 @@
         const model=profile(d);
         const warnings=d.rooms.reduce((n,r)=>n+(r.Warning||0),0);
         model.warning=warnings>0;
-        model.weak=warnings>1||d.rooms.some(r=>r.Poor||r.Stalls||r.Samples<(r.QualityExpected??r.Online)||r.LossSamples<(r.QualityExpected??r.Online)||r.MediaReports<(r.MediaExpected??r.Online));
+        model.weak=warnings>1||d.rooms.some(r=>r.Poor||r.Stalls);
+        model.telemetryMissing=d.rooms.some(r=>r.Samples<(r.QualityExpected??r.Online)||r.LossSamples<(r.QualityExpected??r.Online)||r.MediaReports<(r.MediaExpected??r.Online));
         const ref=model.reference?.n>=6?model.reference:null;
         const mean=k=>history.reduce((a,v)=>a+v[k],0)/history.length;
         const latest=history.at(-1);
@@ -156,7 +157,7 @@
         // Charge only upward deviations from measured healthy media per
         // identical mix. A broken stream must never make users cheaper.
         const current=d.rooms.reduce((v,r)=>[v[0]+r.Audio+r.Video,v[1]+r.Frames,v[2]+r.Subscriptions],[0,0,0]);
-        const pressure=ref?.traffic?.reduce((sum,v,i)=>sum+(v>0&&Number.isFinite(current[i])?Math.max(0,current[i]/v-1):0),0)/3||0;
+        const pressure=!model.telemetryMissing?(ref?.traffic?.reduce((sum,v,i)=>sum+(v>0&&Number.isFinite(current[i])?Math.max(0,current[i]/v-1):0),0)/3||0):0;
         const cpuCost=ref?restored(0)*(1+pressure):0;
         const normal=ref?Math.max(0,Math.floor(Math.min(
             (available('cpuFree')-Math.max(0,cpuCost-mean('core')*users))/Math.max(.0025,cpuCost/users),
@@ -167,9 +168,9 @@
         limit('لحظه‌ای (منابع)',instant,false);
         limit('کیفیت عادی'+(ref?.at?' · '+fmt(Math.floor((d.at-ref.at)/60),'دقیقه قبل'):''),normal,false);
         if(!model.weak||ref)limit('محافظه‌کارانه',Math.floor(planned*.5),false);
-        value.textContent=model.weak&&!ref&&!drops?'نامعتبر':fmt(planned);
+        value.textContent=fmt(planned);
         scenarios(d,model,planned,known,mbps,available,Math.max(latest.tx,mean('tx')),drops);
-        note.textContent=(model.warning&&!model.weak?'هشدار منفرد؛ برآورد اولیه با اطمینان کم. ':'')+(pressure>0?'ذخیرهٔ اضافه برای نرخ بسته، فریم و اشتراک: '+fmt(pressure*100,'%')+' · ':'')+(model.weak?(ref?'ارتباط نامناسب؛ محدود به مرجع سالم. ':'فقط لحظه‌ای؛ برای پذیرش معتبر نیست. '):'')+(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
+        note.textContent=(model.warning&&!model.weak?'هشدار منفرد؛ برآورد اولیه با اطمینان کم. ':'')+(model.telemetryMissing?'گزارش رسانهٔ برخی مرورگرها ناقص است؛ سلامت مسیر کاربران جداگانه نامشخص است. ':'')+(pressure>0?'ذخیرهٔ اضافه برای نرخ بسته، فریم و اشتراک: '+fmt(pressure*100,'%')+' · ':'')+(model.weak?(ref?'کیفیت ارتباط ضعیف؛ برآورد با احتیاط. ':'کیفیت ارتباط ضعیف؛ فقط برآورد لحظه‌ای، نه مجوز پذیرش. '):'')+(drops?'افت UDP دیده شد؛ فعلاً ورود بیشتر توصیه نمی‌شود.':'عامل محدودکننده: '+lowest.label+' · میانگین '+fmt(history.length)+' نمونه از '+fmt(users)+' کاربر متصل.')+
             (known?'':' سقف شبکه محاسبه نشده است.')+' این برآورد برای کل سرور با الگوی مصرف فعلی است.'+(users<5?' نمونهٔ کم؛ هزینهٔ ثابت کلاس و ضبط بین تعداد کمی تقسیم شده است.':'');
     }
     async function poll(){

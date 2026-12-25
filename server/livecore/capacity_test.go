@@ -163,7 +163,19 @@ func TestResourceModelLearnsWithoutBrowserTelemetry(t *testing.T) {
 		w.learn(a, b)
 	}
 	models := w.models(40)
-	if len(models) != 1 || models[0].N != 6 {
-		t.Fatalf("resource baseline should learn from valid host counters independently of browser reports: %#v", models)
+	if len(models) != 1 || models[0].N != 6 || models[0].TrafficN != 0 {
+		t.Fatalf("resource baseline should learn while incomplete browser reports do not train media counters: %#v", models)
+	}
+	a := loadPoint{At: 50, X: [6]int{1, 6, 6}, CPU: 3500000, Memory: 10 << 20, Total: 800, Idle: 640, TX: 4375000, TrafficValid: true}
+	b := a
+	b.At += 5
+	b.CPU += 500000
+	b.Total += 100
+	b.Idle += 80
+	b.TX += 625000
+	w.learn(a, b)
+	models = w.models(55)
+	if len(models) != 1 || models[0].TrafficN != 1 {
+		t.Fatalf("complete browser telemetry should train media counters: %#v", models)
 	}
 }

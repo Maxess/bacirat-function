@@ -56,9 +56,11 @@ func (w *loadWindow) learn(a, b loadPoint) {
 	for i, v := range values {
 		m.Mean[i] += (v - m.Mean[i]) / float64(m.N)
 	}
-	m.TrafficN = min(120, m.TrafficN+1)
-	for i, v := range b.Traffic {
-		m.Traffic[i] += (v - m.Traffic[i]) / float64(m.TrafficN)
+	if b.TrafficValid {
+		m.TrafficN = min(120, m.TrafficN+1)
+		for i, v := range b.Traffic {
+			m.Traffic[i] += (v - m.Traffic[i]) / float64(m.TrafficN)
+		}
 	}
 	w.learned[b.X] = m
 	if len(w.learned) > 128 {
@@ -86,7 +88,7 @@ func (w *loadWindow) save(dir string) {
 	defer os.Remove(f.Name())
 	_, err = f.Write(data)
 	if f.Close() == nil && err == nil {
-		os.Rename(f.Name(), filepath.Join(dir, "capacity-v1.json"))
+		os.Rename(f.Name(), filepath.Join(dir, "capacity-v2.json"))
 	}
 }
 func (w *loadWindow) restore(dir string) {

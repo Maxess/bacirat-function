@@ -12,7 +12,7 @@ import (
 // Aggregate only. Retain at most 30 minutes, never media, names or room IDs.
 type loadPoint struct {
 	Traffic                                      [3]float64
-	Degraded                                     bool
+	Degraded, TrafficValid                    bool
 	At                                           float64
 	CPU, Memory, Total, Idle, IOWait, TX, UDP, SocketDrops, RX, Steal int64
 	X                                            [6]int // rooms, users, microphones, cameras, screens, recordings
@@ -60,7 +60,11 @@ func (g *Gateway) SampleCapacity(stop <-chan struct{}) {
 			// Client telemetry and remote link quality do not invalidate
 			// independently measured server resource counters.
 			p.SocketDrops = readUDPSocketDrops(os.ReadFile, g.udpPort())
+			p.TrafficValid = true
 			for _, r := range rooms {
+				if r.MediaReports < r.MediaExpected {
+					p.TrafficValid = false
+				}
 				p.Traffic[0] += float64(r.Audio + r.Video)
 				p.Traffic[1] += float64(r.Frames)
 				p.Traffic[2] += float64(r.Subscriptions)
