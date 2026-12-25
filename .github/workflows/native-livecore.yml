@@ -30,33 +30,7 @@ jobs:
         env:
           GOTOOLCHAIN: local
           CGO_ENABLED: '1'
-        run: go test -run '^        working-directory: server/livecore
-        env:
-          GOTOOLCHAIN: local
-          CGO_ENABLED: '1'
-        run: |
-          set -euo pipefail
-          go vet ./...
-          go build -mod=readonly -trimpath -buildvcs=false \
-            -tags 'sqlite_omit_load_extension netgo osusergo' \
-            -ldflags '-s -w -extldflags=-static' \
-            -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
-          test -x "$RUNNER_TEMP/baci-linux-amd64"
-          "$RUNNER_TEMP/baci-linux-amd64" -h >/dev/null 2>&1 || true
- -bench '^BenchmarkTrackRecorderWriteInactive        working-directory: server/livecore
-        env:
-          GOTOOLCHAIN: local
-          CGO_ENABLED: '1'
-        run: |
-          set -euo pipefail
-          go vet ./...
-          go build -mod=readonly -trimpath -buildvcs=false \
-            -tags 'sqlite_omit_load_extension netgo osusergo' \
-            -ldflags '-s -w -extldflags=-static' \
-            -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
-          test -x "$RUNNER_TEMP/baci-linux-amd64"
-          "$RUNNER_TEMP/baci-linux-amd64" -h >/dev/null 2>&1 || true
- -benchmem -count=7
+        run: go test -run '^$' -bench '^BenchmarkTrackRecorderWriteInactive$' -benchmem -count=7
       - name: Vet and build the exact native entry point
         working-directory: server/livecore
         env:
@@ -70,4 +44,13 @@ jobs:
             -ldflags '-s -w -extldflags=-static' \
             -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
           test -x "$RUNNER_TEMP/baci-linux-amd64"
-          "$RUNNER_TEMP/baci-linux-amd64" -h >/dev/null 2>&1 || true
+          sha256sum "$RUNNER_TEMP/baci-linux-amd64" > "$RUNNER_TEMP/baci-linux-amd64.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: baci-native-cpu-profile-diagnostic
+          path: |
+            ${{ runner.temp }}/baci-linux-amd64
+            ${{ runner.temp }}/baci-linux-amd64.sha256
+          if-no-files-found: error
+          retention-days: 7
