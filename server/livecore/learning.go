@@ -95,7 +95,7 @@ func (w *loadWindow) restore(dir string) {
 	if dir == "" {
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "capacity-v1.json"))
+	data, err := os.ReadFile(filepath.Join(dir, "capacity-v2.json"))
 	var rows []baseline
 	if err != nil || json.Unmarshal(data, &rows) != nil || len(rows) > 128 {
 		return
