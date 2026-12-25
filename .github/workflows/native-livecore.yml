@@ -25,6 +25,38 @@ jobs:
           GOTOOLCHAIN: local
           CGO_ENABLED: '1'
         run: go test -race ./...
+      - name: Measure the inactive recording hot-path baseline
+        working-directory: server/livecore
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: go test -run '^        working-directory: server/livecore
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go build -mod=readonly -trimpath -buildvcs=false \
+            -tags 'sqlite_omit_load_extension netgo osusergo' \
+            -ldflags '-s -w -extldflags=-static' \
+            -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
+          test -x "$RUNNER_TEMP/baci-linux-amd64"
+          "$RUNNER_TEMP/baci-linux-amd64" -h >/dev/null 2>&1 || true
+ -bench '^BenchmarkTrackRecorderWriteInactive        working-directory: server/livecore
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go build -mod=readonly -trimpath -buildvcs=false \
+            -tags 'sqlite_omit_load_extension netgo osusergo' \
+            -ldflags '-s -w -extldflags=-static' \
+            -o "$RUNNER_TEMP/baci-linux-amd64" ./cmd/native
+          test -x "$RUNNER_TEMP/baci-linux-amd64"
+          "$RUNNER_TEMP/baci-linux-amd64" -h >/dev/null 2>&1 || true
+ -benchmem -count=7
       - name: Vet and build the exact native entry point
         working-directory: server/livecore
         env:
