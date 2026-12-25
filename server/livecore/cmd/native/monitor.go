@@ -56,12 +56,13 @@ func (p *portal) pulse(w http.ResponseWriter, r *http.Request) {
 	}
 	stuckRows.Close()
 	d := p.g.NativePulse(ctx, names)
-	var movies, notices, failed, review int
-	if p.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE recording=1 AND state IS NULL),count(*) FILTER(WHERE state IN ('failed','working')),count(*) FILTER(WHERE delivery LIKE 'نیازمند بررسی%') FROM lessons LEFT JOIN films USING(epoch)`).Scan(&movies, &failed, &review) != nil || p.db.QueryRowContext(ctx, `SELECT count(*) FROM roll JOIN lessons USING(epoch) WHERE sent=0 AND (closed=1 OR deadline<=unixepoch())`).Scan(&notices) != nil {
+	var movies, encoding, notices, failed, review int
+	if p.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE recording=1 AND state IS NULL),count(*) FILTER(WHERE state='working'),count(*) FILTER(WHERE state='failed'),count(*) FILTER(WHERE delivery LIKE 'نیازمند بررسی%') FROM lessons LEFT JOIN films USING(epoch)`).Scan(&movies, &encoding, &failed, &review) != nil || p.db.QueryRowContext(ctx, `SELECT count(*) FROM roll JOIN lessons USING(epoch) WHERE sent=0 AND (closed=1 OR deadline<=unixepoch())`).Scan(&notices) != nil {
 		w.WriteHeader(503)
 		return
 	}
 	d["movies"] = movies
+	d["encoding"] = encoding
 	d["notices"] = notices
 	d["failed"] = failed
 	d["review"] = review

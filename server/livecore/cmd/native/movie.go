@@ -534,14 +534,14 @@ func render(ctx context.Context, dir, school, subject string) error {
 	tmp := filepath.Join(scratch, "film.mp4")
 	regular, bold := filmFonts(scratch)
 	duration := float64(end-start) / 1000
-	// Encoding runs long after the bell (recordDelay), on purpose, so it
-	// may take every core and all the RAM it wants: no nice, no pinned
-	// thread counts — filters and libx264 pick the machine's parallelism.
-	args := []string{"-nostdin", "-v", "error", "-xerror"}
+	// Encoding runs after the bell, but may overlap the next live class.
+	// Keep it below normal service priority and cap decode/filter/encode
+	// parallelism so it cannot fan out across every CPU core.
+	args := []string{"-nostdin", "-v", "error", "-xerror", "-filter_threads", "1", "-filter_complex_threads", "1"}
 	var graph []string
 	var sound []string
 	for i, t := range list {
-		args = append(args, "-protocol_whitelist", "file", "-reinit_filter", "0", "-i", t.path)
+		args = append(args, "-protocol_whitelist", "file", "-threads", "1", "-reinit_filter", "0", "-i", t.path)
 		if t.kind == 1 || t.kind == 16 {
 			graph = append(graph, fmt.Sprintf("[%d:a]aresample=48000,asetpts=N/SR/TB,atrim=duration=%.3f,adelay=%d:all=1[a%d]", i, float64(t.end-t.start)/1000, t.start-start, i))
 			sound = append(sound, fmt.Sprintf("[a%d]", i))
@@ -605,13 +605,31 @@ func render(ctx context.Context, dir, school, subject string) error {
 		fmt.Sprintf("color=c=0x101b30:s=%dx%d:r=15:d=%.3f,%s,format=yuv420p[hd]", filmW, filmTop, duration, strings.Join(filmHeader(tx), ",")),
 		fmt.Sprintf("[%s][hd]overlay=0:0[out]", scene))
 	scene = "out"
-	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "superfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "["+scene+"]", "-map", "[a]", "-t", fmt.Sprintf("%.3f", duration), "-threads:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "superfast", "-crf", "25", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", tmp)
+	cmd := filmEncoderCommand(ctx, args, exec.LookPath)
 	cmd.Stderr = os.Stderr
 	if e = cmd.Run(); e != nil {
 		return e
 	}
 	return os.Link(tmp, filepath.Join(dir, "film.mp4"))
+}
+
+
+
+// filmEncoderCommand makes post-class rendering yield to interactive services.
+// nice lowers CPU scheduling priority; ionice's idle class defers disk I/O until
+// the device is otherwise idle. Thread limits remain in force if either helper
+// is unavailable on a minimal installation.
+func filmEncoderCommand(ctx context.Context, args []string, lookPath func(string) (string, error)) *exec.Cmd {
+	if nice, err := lookPath("nice"); err == nil {
+		if ionice, err := lookPath("ionice"); err == nil {
+			wrapped := append([]string{"-n", "12", ionice, "-c", "3", "ffmpeg"}, args...)
+			return exec.CommandContext(ctx, nice, wrapped...)
+		}
+		wrapped := append([]string{"-n", "12", "ffmpeg"}, args...)
+		return exec.CommandContext(ctx, nice, wrapped...)
+	}
+	return exec.CommandContext(ctx, "ffmpeg", args...)
 }
 
 // samePicture reports whether two slices render the same frame: an

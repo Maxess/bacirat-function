@@ -249,7 +249,7 @@
             card('فعالیت صوتی اخیر','صدای فعال: '+fmt(total('Speaking'))+' · میکروفون‌های دارای سنجش: '+fmt(total('VoiceReports')),'بر اساس انرژی صوتی مرورگر در دورهٔ گزارش؛ نویز هم ممکن است شمرده شود.');
             card('سرویس کلاس','پردازنده: '+fmt(cpu,'%')+' (هر هسته ۱۰۰٪)','حافظه: '+fmt((d.memory??NaN)/2**20,'MiB'));
             card('شبکهٔ میزبان','ورودی: '+fmt(delta('rx')*8e-6/dt,'Mbps')+' · خروجی: '+fmt(delta('tx')*8e-6/dt,'Mbps'),'خطای بافر سراسری UDP: '+fmt(udp)+' · افت سوکت: '+fmt(socketUdp));
-            card('فضای آزاد ضبط: '+fmt((d.disk??NaN)/2**30,'GiB'),'فیلم در صف: '+fmt(d.movies),'گزارش در انتظار مدرسه: '+fmt(d.notices));
+            card('فضای آزاد ضبط: '+fmt((d.disk??NaN)/2**30,'GiB'),'فیلم در صف: '+fmt(d.movies),'در حال ساخت: '+fmt(d.encoding),'ساخت ناموفق: '+fmt(d.failed),'گزارش در انتظار مدرسه: '+fmt(d.notices));
             for(const r of d.rooms){
                 const lines=[
                     'متصل: '+fmt(r.Online)+' · میکروفون: '+fmt(r.Mics)+' · دوربین: '+fmt(r.Cameras)+' · صفحه: '+fmt(r.Screens),

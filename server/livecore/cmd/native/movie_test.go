@@ -342,3 +342,32 @@ func TestFilmLayout(t *testing.T) {
 		}
 	}
 }
+
+
+func TestFilmEncoderCommandLowPriority(t *testing.T) {
+	look := func(name string) (string, error) {
+		switch name {
+		case "nice":
+			return "/usr/bin/nice", nil
+		case "ionice":
+			return "/usr/bin/ionice", nil
+		default:
+			return "", exec.ErrNotFound
+		}
+	}
+	cmd := filmEncoderCommand(context.Background(), []string{"-threads:v", "1"}, look)
+	want := "/usr/bin/nice -n 12 /usr/bin/ionice -c 3 ffmpeg -threads:v 1"
+	if got := strings.Join(cmd.Args, " "); got != want {
+		t.Fatalf("command = %q, want %q", got, want)
+	}
+	look = func(name string) (string, error) {
+		if name == "nice" {
+			return "/usr/bin/nice", nil
+		}
+		return "", exec.ErrNotFound
+	}
+	cmd = filmEncoderCommand(context.Background(), []string{"-version"}, look)
+	if got := strings.Join(cmd.Args, " "); got != "/usr/bin/nice -n 12 ffmpeg -version" {
+		t.Fatalf("nice-only fallback = %q", got)
+	}
+}
