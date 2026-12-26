@@ -1,0 +1,73 @@
+name: Classroom VPS offline preparation and TCP fallback
+on:
+  push:
+    paths:
+      - .github/workflows/vps-resilience.yml
+      - install-vps.sh
+      - scripts/prepare-vps-swap.sh
+      - scripts/test-vps-offline-vm.sh
+      - tests/test_vps_github_install.py
+      - scripts/vps-tcp-rehearsal.sh
+      - tests/fixtures/vps-ice-tcp.cjs
+permissions:
+  actions: read
+  contents: read
+jobs:
+  offline-and-tcp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Test launcher transport and prepare off-guest browser peers
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/resilience-apt.log"
+          trap 'detail=$(tail -18 "$log" | paste -sd "|"); echo "::error title=CI VM dependencies::${detail:0:3000}"' ERR
+          sudo apt-get -q -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update 2>&1 | tee "$log"
+          sudo apt-get -qy -o Acquire::Retries=3 install --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils libnss3-tools 2>&1 | tee -a "$log"
+          trap - ERR
+          sudo chmod a+rw /dev/kvm
+          bash -n scripts/prepare-vps-swap.sh
+          bash -n install-vps.sh
+          python3 -m unittest discover -s tests -p test_vps_github_install.py
+          npm --prefix "$RUNNER_TEMP/baci-browser" install --ignore-scripts --no-fund --no-audit playwright-core@1.60.0
+          echo "BACI_QA_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          echo "BACI_QA_PLAYWRIGHT=$RUNNER_TEMP/baci-browser/node_modules/playwright-core" >> "$GITHUB_ENV"
+      - name: Use the exact VM-verified archive already built for release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          m=docs/vps-offline-release.json
+          run=$(jq -er .run_id "$m")
+          v=$(jq -er .version "$m")
+          sha=$(jq -er .installer_sha256 "$m")
+          digest=$(jq -er .artifact_sha256 "$m")
+          archive="baci-classroom-vps-offline-v$v-ubuntu24.04-amd64.tar.gz"
+          if [[ -n "$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"vps-offline-v$v\" and .draft == false) | .id")" ]]; then
+            gh release download "vps-offline-v$v" --pattern "$archive" --dir "$RUNNER_TEMP/baci-bundle"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" \
+              | jq -e --arg digest "sha256:$digest" 'any(.artifacts[]; .name == "classroom-vps-offline-verified" and .expired == false and .digest == $digest)'
+            gh run download "$run" -n classroom-vps-offline-verified -D "$RUNNER_TEMP/baci-bundle"
+          fi
+          printf '%s  %s\n' "$sha" "$RUNNER_TEMP/baci-bundle/$archive" | sha256sum --strict -c
+          echo "BACI_ARCHIVE=$RUNNER_TEMP/baci-bundle/$archive" >> "$GITHUB_ENV"
+      - name: Check offline profile selection, managed swap and real TCP ICE on 512 MiB
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/resilience.log"
+          trap 'proof=$(grep -E "^QA_|^VM |^Baci |TCP fixture failed|[Ee]rror:|Failed to|^oom_kill" "$log" | tail -22 | paste -sd "|"); echo "::error title=Offline preparation and ICE fallback::${proof:0:3800}"' ERR
+          BACI_QA_RESILIENCE=1 bash scripts/test-vps-offline-vm.sh "$BACI_ARCHIVE" files 512 '' compact '' '' 512 2>&1 | tee "$log"
+          grep -Fq 'QA_RESILIENCE managed swap applied offline;' "$log"
+          grep -Fq 'QA_RESILIENCE offline launcher selected compact recording and local HTTPS files.' "$log"
+          grep -Fq 'QA_RESILIENCE local launcher completed the compact install without Internet.' "$log"
+          grep -Fq 'QA_RESILIENCE Trusted Caddy HTTPS: valid listener 200; expired listener 403 without a CORS header.' "$log"
+          grep -Fq 'QA_RESILIENCE Chrome peers exchanged Opus and decoded VP8 with UDP blocked; selected TCP ICE port 7881.' "$log"
+          grep -Fq 'QA_RESILIENCE With UDP 7882 and TCP 7881 blocked, trusted WSS joined signaling but no ICE connection was possible.' "$log"
+          grep -Fq 'QA_RESILIENCE managed swap active after reboot.' "$log"
+          proof=$(grep -E '^QA_RESILIENCE|^VM memory|^VM passed' "$log" | paste -sd '|')
+          echo "::notice title=Offline preparation and ICE fallback::$proof"
+          sha256sum install-vps.sh scripts/prepare-vps-swap.sh | while IFS= read -r line; do echo "::notice title=Setup helper digest::$line"; done

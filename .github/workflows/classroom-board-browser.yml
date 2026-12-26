@@ -1,0 +1,131 @@
+name: Packaged classroom entry and board over actual WebRTC
+# The release rehearsal for the packaged site: real peers over WebRTC in a browser.
+# Failing page assertions here are retried before they gate the release manifest.
+# Browser timing tests need the runner to themselves; avoid parallel heavy jobs.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/classroom-board-browser.yml
+      - tests/classroom-board-livekit-browser.cjs
+      - tests/classroom-entry-browser.cjs
+      - tests/classroom-screen-browser.cjs
+      - tests/classroom-pdf-browser.cjs
+      - tests/classroom-textbooks.php
+      - tests/fixtures/classroom-entry-request.php
+      - tests/fixtures/classroom-browser.cjs
+      - tests/fixtures/classroom-board-docs.cjs
+      - artifacts/SHA256SUMS-v0.4.44.txt
+      - artifacts/school-classroom-plugin-v0.4.44.zip
+permissions:
+  contents: read
+jobs:
+  real-peers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Prepare the pinned SFU and actual Chromium
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -q -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+          sudo apt-get -qy -o Acquire::Retries=3 install --no-install-recommends php8.3-cli php8.3-sqlite3
+          w="$RUNNER_TEMP/board-browser"
+          mkdir -p "$w/site/assets/fonts/screen" "$w/sfu"
+          cp server/recorder/fonts/*.woff2 "$w/site/assets/fonts/screen/"
+          npm --prefix "$w" install --no-save --ignore-scripts playwright-core@1.60.0
+          sfu=livekit_1.13.11_linux_amd64.tar.gz
+          if ! gh release download v1.13.11 --repo livekit/livekit --pattern "$sfu" --dir "$w"; then
+            base=baci-classroom-vps-offline-v1.3.3-ubuntu24.04-amd64.tar.gz
+            gh release download vps-offline-v1.3.3 --repo Maxess/bacirat-function --pattern "$base" --dir "$w"
+            printf '%s  %s\n' 33f90e0fa350078bdfaa487adda3ba66f0182eb272f0f15e1b67a927ad3fe176 "$w/$base" | sha256sum --strict -c
+            tar -xzf "$w/$base" -O "baci-classroom-vps-offline/payload/$sfu" > "$w/$sfu"
+          fi
+          printf '%s  %s\n' 1e9ee90ca301e1842b2887fc77cb122759756a9c8aeb4334ee91de3325ec43fb "$w/$sfu" | sha256sum --strict -c
+          tar -xzf "$w/$sfu" -C "$w/sfu"
+          bin=$(find "$w/sfu" -type f -name livekit-server -print -quit)
+          test -x "$bin"
+          printf 'MPM_TEST_LIVEKIT=%s\nMPM_TEST_CHROMIUM=%s\nMPM_TEST_BACI=%s\nMPM_TEST_PLAYWRIGHT=%s\n' \
+            "$bin" "$(command -v google-chrome)" "$w/site" "$w/node_modules/playwright-core" >> "$GITHUB_ENV"
+      - name: Verify the packaged classroom with a real teacher and pupil
+        run: |
+          set -euo pipefail
+          export MPM_TEST_CLASSROOM_ZIP="$GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.44.zip" MPM_TEST_PHP=php8.3
+          log="$RUNNER_TEMP/board-chromium.log"
+          report_failure() {
+            local proof=""
+            if [[ -s "$log" ]]; then
+              proof=$(grep -A13 -E '^not ok|^# Error:' "$log" | tail -45 | paste -sd '|' || true)
+              if [[ -z "$proof" ]]; then proof=$(tail -25 "$log" | paste -sd '|'); fi
+            fi
+            echo "::error title=Chromium board::${proof:0:3700}"
+          }
+          trap report_failure ERR
+          (cd artifacts && sha256sum --strict -c SHA256SUMS-v0.4.44.txt)
+          php8.3 tests/classroom-textbooks.php
+          node --test --test-concurrency=1 tests/classroom-entry-browser.cjs tests/classroom-board-livekit-browser.cjs \
+            tests/classroom-screen-browser.cjs tests/classroom-pdf-browser.cjs 2>&1 | tee "$log"
+          grep -E 'BACI_(BOARD_RTC|ENTRY|PAGE) ' "$log" | while read -r line; do echo "::notice title=Real WebRTC board::$line"; done
+          grep -Fxq '# skipped 0' "$log"
+  windows-edge:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Use the installed Microsoft Edge and pinned Windows SFU
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          if (!(Test-Path -LiteralPath $edge)) { throw 'Windows fixture requires Microsoft Edge' }
+          Write-Host "::notice title=Microsoft Edge on Windows::$((Get-Item -LiteralPath $edge).VersionInfo.ProductVersion)"
+          $php = (Get-Command php.exe).Source
+          $w = Join-Path $env:RUNNER_TEMP classroom-edge
+          New-Item -ItemType Directory -Force "$w/site/assets/fonts/screen", "$w/sfu" | Out-Null
+          Copy-Item server/recorder/fonts/*.woff2 "$w/site/assets/fonts/screen/"
+          if ((& $php -m) -notcontains 'pdo_sqlite') {
+            $ext = Join-Path (Split-Path $php) ext
+            @("extension_dir=`"$ext`"",'extension=pdo_sqlite','extension=mbstring') | Set-Content -Encoding ascii "$w/php.ini"
+            $env:PHPRC = "$w/php.ini"
+            "PHPRC=$w/php.ini" | Out-File $env:GITHUB_ENV -Append
+          }
+          if ((& $php -m) -notcontains 'pdo_sqlite') { throw 'Windows test PHP lacks PDO SQLite' }
+          npm.cmd --prefix $w install --no-save --ignore-scripts playwright-core@1.60.0
+          $sfu = 'livekit_1.13.11_windows_amd64.zip'
+          gh release download v1.13.11 --repo livekit/livekit --pattern $sfu --dir $w
+          if ((Get-FileHash "$w/$sfu" -Algorithm SHA256).Hash -ne '5d071ea43339f0140d24a66f0b2ff8a7bf6c4d0dceb19b30abca835670213667') { throw 'Unreviewed Windows SFU' }
+          Expand-Archive "$w/$sfu" "$w/sfu"
+          $server = Get-ChildItem "$w/sfu" -Recurse -Filter livekit-server.exe | Select-Object -First 1
+          if (!$server) { throw 'Missing pinned Windows LiveKit executable' }
+          @("MPM_TEST_CHROMIUM=$edge", "MPM_TEST_PHP=$php", "MPM_TEST_BACI=$w/site", "MPM_TEST_LIVEKIT=$($server.FullName)",
+            "MPM_TEST_PLAYWRIGHT=$w/node_modules/playwright-core") | Out-File $env:GITHUB_ENV -Append
+      - name: Rehearse entry failures and real recovery with Microsoft Edge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:MPM_TEST_CLASSROOM_ZIP = "$env:GITHUB_WORKSPACE/artifacts/school-classroom-plugin-v0.4.43.zip"
+          foreach ($line in Get-Content artifacts/SHA256SUMS-v0.4.43.txt) {
+            $hash,$name = $line -split '  ',2
+            if ((Get-FileHash "artifacts/$name" -Algorithm SHA256).Hash -ne $hash) { throw "Unreviewed $name" }
+          }
+          $log = "$env:RUNNER_TEMP/edge-classroom.log"
+          $PSNativeCommandUseErrorActionPreference = $false
+          node --test --test-concurrency=1 tests/classroom-entry-browser.cjs tests/classroom-board-livekit-browser.cjs 2>&1 | Tee-Object -FilePath $log
+          $result = $LASTEXITCODE
+          Select-String -Path $log -Pattern 'BACI_(BOARD_RTC|ENTRY|PAGE) ' | ForEach-Object { Write-Host "::notice title=Windows Edge rehearsal::$($_.Line)" }
+          if ($result -ne 0) {
+            $failures = (Select-String -Path $log -Pattern '^not ok|^Error:|^# Error:|^# fail' -Context 0,16 | ForEach-Object { $_.Line; $_.Context.PostContext }) -join ' | '
+            if (!$failures) { $failures = (Get-Content $log -Tail 20) -join ' | ' }
+            Write-Host "::error title=Windows Edge fixture::$($failures.Substring(0,[Math]::Min(4200,$failures.Length)))"
+            throw 'Packaged classroom failed on Microsoft Edge'
+          }
+          if ((Get-Content $log) -notcontains '# skipped 0') { throw 'Browser tests were skipped' }

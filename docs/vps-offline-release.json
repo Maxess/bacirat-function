@@ -1,0 +1,12 @@
+{
+  "artifact_sha256": "c5730f26ed03752f9c43ad8168274cf8b0b9147bcec0f135ae80df5ab2616863",
+  "checksums_sha256": "8294dc2b5a0a46c9658f43e5e9a1ce7c9dfa269e32d607ec411760cc21b5a0f5",
+  "commit": "4e1b50426268416dac5a30d69d73910355489091",
+  "entry_commit": "4e1b50426268416dac5a30d69d73910355489091",
+  "entry_run_id": 49100149354,
+  "installer_sha256": "8a22858afb70566006cfe40b02c84ae264c1218ca0e71acb0b814aac5153804a",
+  "run_id": 49100149226,
+  "setup_commit": "6bbbe757cc62992f67212f93da766e55eb25c448",
+  "setup_run_id": 49104037317,
+  "version": "1.3.7"
+}

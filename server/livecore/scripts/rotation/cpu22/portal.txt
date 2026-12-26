@@ -1,0 +1,79 @@
+PASS fullscreen join and message preview, unsupported sharing hidden
+PASS live preview with author and swatches before pointer up
+PASS real pointer stroke and remote undo
+PASS linked screens with injected RTT: high, low, high [ 16, 4, 128, 4 ]
+PASS remote file presentation
+PASS active microphone on one three-track Opus transport
+camera tile / decoded width 240 256
+camera tile / decoded width 640 480
+camera tile / decoded width 240 256
+camera tile / decoded width 640 480
+screen frames { painted: 284, decoded: 292, total: 292 }
+[
+  [
+    'outbound-rtp',
+    960,
+    273,
+    null,
+    null,
+    'bandwidth',
+    null,
+    0.000048,
+    290
+  ],
+  [
+    'outbound-rtp',
+    480,
+    494,
+    null,
+    null,
+    'none',
+    null,
+    0.051056,
+    1170
+  ],
+  [ 'outbound-rtp', 256, 265, null, null, 'none', null, 0.021027, 400 ],
+  [
+    'outbound-rtp',
+    960,
+    294,
+    null,
+    null,
+    'none',
+    null,
+    0.054251999999999995,
+    709
+  ]
+]
+[
+  [ 'inbound-rtp', 480, null, 372, 1, null, 0, null, null ],
+  [ 'inbound-rtp', 960, null, 292, 1, null, 0, null, null ]
+]
+PASS portal close and Go attendance summary
+PASS portal template: chat, page, grant, microphone, camera, audio only; bell start + two admissions, no status polling
+[
+  {
+    "room": "pion-browser-xLuQrQ",
+    "seconds": 34.47,
+    "tail_s": 0.013,
+    "brightness": 12,
+    "audio": 12,
+    "video_minus_audio_ms": [
+      100,
+      80,
+      120,
+      120,
+      140,
+      53,
+      93,
+      53,
+      113,
+      73,
+      100,
+      80
+    ],
+    "ok": true
+  }
+]
+
+PASS deferred class MP4 7 segments

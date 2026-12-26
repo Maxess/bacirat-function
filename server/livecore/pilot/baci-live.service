@@ -1,0 +1,24 @@
+[Unit]
+Description=Baci Live Core (isolated pilot)
+After=network.target
+[Service]
+User=baci-live
+Group=www-data
+EnvironmentFile=/etc/baci/live-pilot.env
+RuntimeDirectory=baci-live
+RuntimeDirectoryMode=0750
+StateDirectory=baci-live
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/libexec/baci-live -origin ${PORTAL_ORIGIN} -journal /var/lib/baci-live
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+LimitCORE=0
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,206 @@
+{
+  "server": {
+    "mean_cpu": 50.4,
+    "peak_cpu": 68.92,
+    "avg_rss": 513.0,
+    "peak_rss": 519.91,
+    "peak_fd": 309.0
+  },
+  "client": {
+    "mean_cpu": 80.51,
+    "peak_cpu": 102.3,
+    "avg_rss": 946.12,
+    "peak_rss": 1001.59,
+    "peak_fd": 9306.0
+  },
+  "host_rcvbuf_errors": 28983.0,
+  "socket_drops": 28983.0,
+  "seconds_sampled": 5398.214000000001,
+  "blocks": [
+    {
+      "server": {
+        "mean_cpu": 45.2,
+        "peak_cpu": 52.78,
+        "avg_rss": 491.52,
+        "peak_rss": 505.46,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 69.18,
+        "peak_cpu": 80.77,
+        "avg_rss": 801.23,
+        "peak_rss": 884.92,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 243.0,
+      "socket_drops": 243.0
+    },
+    {
+      "server": {
+        "mean_cpu": 47.71,
+        "peak_cpu": 55.31,
+        "avg_rss": 506.71,
+        "peak_rss": 509.84,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 75.15,
+        "peak_cpu": 94.25,
+        "avg_rss": 905.72,
+        "peak_rss": 977.49,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 1898.0,
+      "socket_drops": 1898.0
+    },
+    {
+      "server": {
+        "mean_cpu": 50.32,
+        "peak_cpu": 68.92,
+        "avg_rss": 512.66,
+        "peak_rss": 513.66,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 79.09,
+        "peak_cpu": 100.24,
+        "avg_rss": 948.93,
+        "peak_rss": 977.49,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 1771.0,
+      "socket_drops": 1771.0
+    },
+    {
+      "server": {
+        "mean_cpu": 49.25,
+        "peak_cpu": 63.39,
+        "avg_rss": 514.31,
+        "peak_rss": 514.95,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 78.44,
+        "peak_cpu": 92.38,
+        "avg_rss": 958.69,
+        "peak_rss": 983.52,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 3137.0,
+      "socket_drops": 3137.0
+    },
+    {
+      "server": {
+        "mean_cpu": 54.4,
+        "peak_cpu": 68.09,
+        "avg_rss": 516.31,
+        "peak_rss": 516.6,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 86.96,
+        "peak_cpu": 101.91,
+        "avg_rss": 980.08,
+        "peak_rss": 1001.59,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 7102.0,
+      "socket_drops": 7102.0
+    },
+    {
+      "server": {
+        "mean_cpu": 53.17,
+        "peak_cpu": 67.11,
+        "avg_rss": 517.99,
+        "peak_rss": 518.38,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 85.95,
+        "peak_cpu": 99.56,
+        "avg_rss": 986.59,
+        "peak_rss": 991.92,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 4274.0,
+      "socket_drops": 4274.0
+    },
+    {
+      "server": {
+        "mean_cpu": 51.34,
+        "peak_cpu": 60.52,
+        "avg_rss": 518.38,
+        "peak_rss": 518.38,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 83.54,
+        "peak_cpu": 97.47,
+        "avg_rss": 976.69,
+        "peak_rss": 989.08,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 3406.0,
+      "socket_drops": 3406.0
+    },
+    {
+      "server": {
+        "mean_cpu": 50.64,
+        "peak_cpu": 62.31,
+        "avg_rss": 519.41,
+        "peak_rss": 519.91,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 81.83,
+        "peak_cpu": 100.95,
+        "avg_rss": 978.05,
+        "peak_rss": 986.18,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 4801.0,
+      "socket_drops": 4801.0
+    },
+    {
+      "server": {
+        "mean_cpu": 51.51,
+        "peak_cpu": 65.48,
+        "avg_rss": 519.91,
+        "peak_rss": 519.91,
+        "peak_fd": 309.0
+      },
+      "client": {
+        "mean_cpu": 84.43,
+        "peak_cpu": 102.3,
+        "avg_rss": 981.0,
+        "peak_rss": 988.82,
+        "peak_fd": 9306.0
+      },
+      "host_rcvbuf_errors": 2351.0,
+      "socket_drops": 2351.0
+    }
+  ],
+  "final": {
+    "audio": 156925543,
+    "closed": 0,
+    "connections": 5505,
+    "errors": 0,
+    "events": 0,
+    "grants": 36,
+    "impaired": 0,
+    "injectedDrops": 0,
+    "late": 32350,
+    "minA": 5998,
+    "minV": 1275,
+    "missed": 0,
+    "payload": 46375092915,
+    "recoveredAudio": 0,
+    "recoveredVideo": 32343,
+    "rejoins": 801,
+    "revokes": 0,
+    "seqGaps": 243718,
+    "video": 33359125,
+    "zeroA": 0,
+    "zeroV": 0
+  }
+}

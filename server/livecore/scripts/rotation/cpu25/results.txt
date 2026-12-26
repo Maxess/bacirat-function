@@ -1,0 +1,69 @@
+galbin
+2026/12/17 06:35:40 Relay test failed: i/o timeout
+2026/12/17 06:35:40 Perhaps you didn't configure a TURN server?
+{
+  pupils: 30,
+  receiverPCs: 30,
+  seconds: 30.008852879,
+  additionalTicketRequests: 0,
+  peakKiB: 26772,
+  peakFD: 110,
+  coreCPUPercent: 4.698613458119583,
+  minFPS: 11.996459893071277,
+  minAudioPlayback: 29.999999999999996,
+  aggregatePayloadMbps: 1.2795104216352675,
+  lost: 0
+}
+TOTAL {"classes":1,"browserReceivers":30,"users":31,"peakKiB":26772,"cpu":4.698613458119583,"minFPS":11.996459893071277,"minPlayback":29.999999999999996,"Mbps":1.2795104216352675,"lost":0}
+release25
+2026/12/17 06:35:58 UDP port=19871 SO_RCVBUF=425984 SO_SNDBUF=425984 requested=4194304/2097152
+{
+  pupils: 30,
+  receiverPCs: 60,
+  seconds: 30.025288019000005,
+  additionalTicketRequests: 29,
+  peakKiB: 36196,
+  peakFD: 39,
+  coreCPUPercent: 5.2622309534555525,
+  minFPS: 11.956588052471796,
+  minAudioPlayback: 30.02,
+  aggregatePayloadMbps: 1.2793296096174909,
+  lost: 0
+}
+TOTAL {"classes":1,"browserReceivers":30,"users":31,"peakKiB":36196,"cpu":5.2622309534555525,"minFPS":11.956588052471796,"minPlayback":30.02,"Mbps":1.2793296096174909,"lost":0}
+release25
+2026/12/17 06:36:35 UDP port=19871 SO_RCVBUF=425984 SO_SNDBUF=425984 requested=4194304/2097152
+{
+  pupils: 30,
+  receiverPCs: 60,
+  seconds: 30.010565858,
+  additionalTicketRequests: 29,
+  peakKiB: 35304,
+  peakFD: 39,
+  coreCPUPercent: 4.898274850782722,
+  minFPS: 11.962453547149641,
+  minAudioPlayback: 30,
+  aggregatePayloadMbps: 1.2783521704164462,
+  lost: 0
+}
+TOTAL {"classes":1,"browserReceivers":30,"users":31,"peakKiB":35304,"cpu":4.898274850782722,"minFPS":11.962453547149641,"minPlayback":30,"Mbps":1.2783521704164462,"lost":0}
+galbin
+Error: unknown stream
+    at ServerConnection.gotRemoteIce (https://127.0.0.1:36187/media.mjs:1041:15)
+    at socket.onmessage (https://127.0.0.1:36187/media.mjs:422:16)
+2026/12/17 06:37:32 Relay test failed: i/o timeout
+2026/12/17 06:37:32 Perhaps you didn't configure a TURN server?
+{
+  pupils: 30,
+  receiverPCs: 30,
+  seconds: 30.011193044,
+  additionalTicketRequests: 0,
+  peakKiB: 26936,
+  peakFD: 100,
+  coreCPUPercent: 4.131791755769296,
+  minFPS: 11.995524452233436,
+  minAudioPlayback: 30.005999999999997,
+  aggregatePayloadMbps: 1.2777240792720284,
+  lost: 0
+}
+TOTAL {"classes":1,"browserReceivers":30,"users":31,"peakKiB":26936,"cpu":4.131791755769296,"minFPS":11.995524452233436,"minPlayback":30.005999999999997,"Mbps":1.2777240792720284,"lost":0}

@@ -1,0 +1,26 @@
+<h1>مانیتور کلاس‌ها</h1>
+<h2>وضعیت زندهٔ کلاس‌ها</h2><p id="pulse" role="status">در حال دریافت آمار…</p>
+<section class="capacity" aria-labelledby="estimate-title">
+<div><h2 id="estimate-title">تخمین ظرفیت</h2>
+<div class="big-count"><bdi id="extra">—</bdi> دانش‌آموز دیگر روی سرور</div>
+<p id="estimate-note">منتظر دریافت آمار زنده…</p></div>
+<div><div id="limits"></div>
+<label for="port-speed">سرعت تضمینی خروجی سرور (مگابیت‌ بر ثانیه)</label>
+<input type="number" min="0.1" step="any" id="port-speed" dir="ltr" placeholder="مثلاً 500">
+<small>فقط در همین مرورگر ذخیره می‌شود. بدون این عدد، تخمین شبکه لحاظ نمی‌شود.</small></div>
+<small>حداکثر ۱۲ نمونهٔ اخیر، با ۲۰٪ ذخیرهٔ منابع. جای خالی در تخمین منابع دخالت ندارد. ظرفیت هر کلاس از تنظیمات خوانده می‌شود (با احتساب مدرس، حداکثر ۲۲۰ نفر). تخمین منابع مجوز ورود نیست و با تغییر تعداد دوربین‌ها یا اشتراک صفحه تغییر می‌کند.</small>
+</section>
+<details open><summary>پیش‌بینی کلاس و هزینهٔ فعالیت‌ها</summary><div id="forecast"></div></details>
+<div class="grid" id="health"></div>
+<details><summary>کیفیت ارتباط هر کاربر · ۳۰ ثانیهٔ اخیر</summary>
+<p>دریافت و ارسال از دید مرورگر کاربر است. افت هر نفر بیشترین افت مسیرهای اوست؛ میانگین کلاس بر اساس همین مقادیر است. خط تیره یعنی جهت مورد نظر اندازه‌گیری نشده است.</p>
+<div style="overflow-x:auto"><table><thead><tr><th>کلاس</th><th>نام و نقش</th><th>رفت‌وبرگشت</th><th>افت دریافت</th><th>افت ارسال</th><th>بیشینه</th><th>وضعیت</th></tr></thead><tbody id="people-health"></tbody></table></div>
+<small>هشدار از ۲٫۵٪ افت یا ۲۵۰ میلی‌ثانیه؛ ضعیف بالاتر از ۷٪ یا ۴۵۰ میلی‌ثانیه. نبود گزارش تازه به معنی خروج کاربر نیست. تاریخچهٔ پردازنده در حافظهٔ موتور نگهداری می‌شود.</small></details>
+<small>هر ۵ ثانیه · تعداد میکروفون‌ها و تصویرها نشان‌دهندهٔ منابع متصل است، نه تعداد گویندگان. کیفیت از گزارش مرورگرها در ۳۰ ثانیهٔ اخیر است، نه معیار حضور. خط تیره یعنی داده در دسترس نیست. وضعیت ارسال نهایی پیام در پنل مدرسه است.</small>
+
+<h2>عملیات و صف‌ها</h2>
+<section><p id="queues" role="status">در حال بررسی…</p><div id="sessions"></div>
+<template id="close-form"><form method="post" action="/admin/close" class="line"><bdi></bdi><input type="hidden" name="epoch"><label><input type="checkbox" required name="confirm" value="yes"> پایان این زنگ و ثبت گزارش را تأیید می‌کنم</label><button class="danger">توقف کلاس</button></form></template>
+<div class="actions"><a href="/admin/films">صف ساخت، تلاش مجدد و رسید فیلم‌ها ←</a><a href="/portal?view=reports">بررسی و ارسال گزارش‌ها ←</a></div></section>
+<h2>گروه‌های دریافتی از مدرسه</h2><div class="grid">{{range $provider,$count:=.Bots}}<section><strong>{{$provider}}</strong><p>{{$count}} گروه در دسترس</p></section>{{end}}</div>
+<script defer src="/web/pulse.js"></script>

@@ -1,0 +1,18 @@
+goos: linux
+goarch: amd64
+pkg: baci/livecore
+cpu: Intel(R) Xeon(R) Processor @ 2.60GHz
+BenchmarkMonitorCounters-2   	    8380	     50100 ns/op	   15016 B/op	      39 allocs/op
+BenchmarkMonitorCounters-2   	    9678	     45198 ns/op	   15016 B/op	      39 allocs/op
+BenchmarkMonitorCounters-2   	    7635	     46288 ns/op	   15016 B/op	      39 allocs/op
+BenchmarkMonitorSnapshot/false-2         	    8469	     46114 ns/op	    4400 B/op	      33 allocs/op
+BenchmarkMonitorSnapshot/false-2         	    8253	     46037 ns/op	    4400 B/op	      33 allocs/op
+BenchmarkMonitorSnapshot/false-2         	    8980	     44609 ns/op	    4400 B/op	      33 allocs/op
+BenchmarkMonitorSnapshot/true-2          	     986	    367456 ns/op	  202472 B/op	     117 allocs/op
+BenchmarkMonitorSnapshot/true-2          	    1032	    435013 ns/op	  202342 B/op	     117 allocs/op
+BenchmarkMonitorSnapshot/true-2          	    1099	    377073 ns/op	  202171 B/op	     117 allocs/op
+BenchmarkLanePacket-2                    	  227449	      1831 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLanePacket-2                    	  224742	      1819 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLanePacket-2                    	  208225	      1874 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	baci/livecore	5.879s

@@ -1,0 +1,5 @@
+1d66223bbdf2b904af08bd1e4cb7bde63961edd57747ea8239252c13f9dd79f1  baci-bridge-manager-patch-v0.1.59.zip
+088a1d4eec86674e1ba71164b115be035259b1d6e50f398917e9e4179818949a  baci-classroom-site-upgrade-v0.5.1.zip
+4242e6309f9a8883165ef8a1942d439c7898493e697957b80fdfb79c8a5f05a2  baci-plugin-manager-update-v0.1.59.zip
+b855ec08639d9da8c32f4e67cf6024c108e471783229a982793e657f8d24ec59  baci-plugin-manager-v0.1.59.zip
+86d59480df84189e502a861fad12dc2bc75e07b0bcfd06e18257dc6b9c0bbbdc  school-classroom-plugin-v0.5.1.zip

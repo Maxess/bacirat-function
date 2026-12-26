@@ -1,0 +1,12 @@
+[Unit]
+Description=Deferred Pion teacher film processing and verified delivery
+After=baci-live.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/baci-portal/server/livecore/scripts/movie_queue.py
+Nice=15
+CPUQuota=100%
+IOWeight=5
+PrivateTmp=true
+ProtectHome=true
+UMask=0077

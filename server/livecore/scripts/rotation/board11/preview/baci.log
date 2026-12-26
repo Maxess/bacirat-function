@@ -1,0 +1,4 @@
+2026/12/16 17:58:52 UDP port=19183 SO_RCVBUF=8388608 SO_SNDBUF=425984 requested=4194304/2097152
+ice ERROR: 2026/12/16 18:04:24 Failed to write packet: io: read/write on closed pipe
+ice ERROR: 2026/12/16 18:04:24 Failed to write packet: io: read/write on closed pipe
+ice ERROR: 2026/12/16 18:04:24 Failed to write packet: io: read/write on closed pipe

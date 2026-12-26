@@ -1,0 +1,186 @@
+{
+  "baci": {
+    "audio": 24471534,
+    "chatReceipts": 37080,
+    "closed": 0,
+    "connections": 2508,
+    "drawReceipts": 370800,
+    "errors": 0,
+    "events": 0,
+    "grants": 54,
+    "impaired": 0,
+    "injectedDrops": 0,
+    "late": 0,
+    "minA": 67614,
+    "minV": 8246,
+    "missed": 0,
+    "pageReceipts": 74160,
+    "payload": 7496856063,
+    "previewReceipts": 892005,
+    "receivedBytes": 9494113555,
+    "recoveredAudio": 0,
+    "recoveredVideo": 0,
+    "rejoins": 0,
+    "revokes": 9,
+    "sentBytes": 932215426,
+    "seqGaps": 1161830,
+    "video": 6050234,
+    "zeroA": 0,
+    "zeroV": 0,
+    "ready": "READY 309 2508 0 0",
+    "samples": 572,
+    "sample_span_s": 600.908659097,
+    "server": {
+      "cpu": 73.35391050320123,
+      "p95_cpu": 87.88442374118077,
+      "peak_cpu": 96.12840973834548,
+      "avg_rss": 843.7080965909091,
+      "max_rss": 867.30078125,
+      "first30_rss": 716.1893229166667,
+      "last30_rss": 867.2946614583333,
+      "max_fd": 426,
+      "max_threads": 14
+    },
+    "generator": {
+      "cpu": 92.46996054858049,
+      "p95_cpu": 97.98728347230102,
+      "peak_cpu": 105.50504464713916,
+      "avg_rss": 1365.915284910402,
+      "max_rss": 1562.4609375,
+      "first30_rss": 1081.2529947916667,
+      "last30_rss": 1544.906640625,
+      "max_fd": 5333,
+      "max_threads": 12
+    },
+    "first_packet_ms": {
+      "n": 517746,
+      "median": 77,
+      "p95": 731,
+      "p99": 1032,
+      "maximum": 1643
+    },
+    "payload_mbps": 99.95808084,
+    "driver_lag_ms_p95": 417,
+    "ingress_mbps": {
+      "mean": 12.429539013333333,
+      "p95_10s": 12.791563772330703,
+      "max_10s": 13.292180560131795
+    },
+    "egress_mbps": {
+      "mean": 126.58818073333333,
+      "p95_10s": 133.61659568315605,
+      "max_10s": 138.909837671609
+    },
+    "host_udp_errors": 0,
+    "socket_drops": 0,
+    "audio_fraction": 0.9063531111111112
+  },
+  "attendance": [
+    {
+      "room": 1,
+      "active": 626,
+      "first": 34,
+      "students": 34,
+      "minimum": 625,
+      "maximum": 626,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    },
+    {
+      "room": 2,
+      "active": 624,
+      "first": 34,
+      "students": 34,
+      "minimum": 623,
+      "maximum": 624,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    },
+    {
+      "room": 3,
+      "active": 623,
+      "first": 34,
+      "students": 34,
+      "minimum": 622,
+      "maximum": 623,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    },
+    {
+      "room": 4,
+      "active": 622,
+      "first": 33,
+      "students": 33,
+      "minimum": 620,
+      "maximum": 622,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    },
+    {
+      "room": 5,
+      "active": 620,
+      "first": 33,
+      "students": 33,
+      "minimum": 619,
+      "maximum": 620,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    },
+    {
+      "room": 6,
+      "active": 619,
+      "first": 33,
+      "students": 33,
+      "minimum": 617,
+      "maximum": 619,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    },
+    {
+      "room": 7,
+      "active": 617,
+      "first": 33,
+      "students": 33,
+      "minimum": 616,
+      "maximum": 617,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    },
+    {
+      "room": 8,
+      "active": 616,
+      "first": 33,
+      "students": 33,
+      "minimum": 614,
+      "maximum": 616,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    },
+    {
+      "room": 9,
+      "active": 614,
+      "first": 33,
+      "students": 33,
+      "minimum": 612,
+      "maximum": 614,
+      "posts": 120,
+      "draws": 1200,
+      "pages": 240
+    }
+  ],
+  "book": {
+    "pages": 120,
+    "bytes": 146180,
+    "downloads": 300,
+    "seconds": 0.3903416959999504,
+    "cpu_seconds": 0.21445299800000006
+  }
+}
